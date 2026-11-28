@@ -388,7 +388,7 @@ jobs:
           cp "$evidence/trivy-report.json" "$PUBLISH_EVIDENCE_DIR/pre-push-trivy-report.json"
           printf '%s  %s\n' "$actual_archive_sha256" "$OCI_ARCHIVE" > "$PUBLISH_EVIDENCE_DIR/oci-archive.sha256"
 
-      - name: Check OIDC inputs are configured without printing their values
+      - name: Fail closed unless the approved production OIDC identity is pinned
         shell: bash
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -396,10 +396,7 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           set -euo pipefail
-          test -n "$AZURE_CLIENT_ID"
-          test -n "$AZURE_TENANT_ID"
-          test -n "$AZURE_SUBSCRIPTION_ID"
-          printf 'Required OIDC identifiers are configured; values withheld.\n'
+          node scripts/production-inspector-release-guard.mjs pre-login
 
       - name: Authenticate to Azure with the protected environment OIDC identity
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
@@ -408,15 +405,33 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Verify subscription and registry target without querying secrets
+      - name: Verify authenticated Azure principal and production subscription
         shell: bash
-        env:
-          EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           set -euo pipefail
-          actual_subscription="$(az account show --query id --output tsv)"
-          test "$actual_subscription" = "$EXPECTED_SUBSCRIPTION_ID"
-          printf 'OIDC subscription matches the configured production subscription.\n'
+          umask 077
+          account_file="$RUNNER_TEMP/production-inspector-account.json"
+          trap 'rm -f "$account_file"' EXIT
+          az account show \
+            --query '{id:id,tenantId:tenantId,user:{name:user.name,type:user.type}}' \
+            --output json > "$account_file"
+          node scripts/production-inspector-release-guard.mjs post-login-identity \
+            --account "$account_file"
+
+      - name: Verify exact ACR resource and ABAC permission mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          registry_file="$RUNNER_TEMP/production-inspector-registry.json"
+          trap 'rm -f "$registry_file"' EXIT
+          az acr show \
+            --name scrolithprodsea2026 \
+            --resource-group rg-scrolith-sea-prod \
+            --query '{id:id,roleAssignmentMode:roleAssignmentMode}' \
+            --output json > "$registry_file"
+          node scripts/production-inspector-release-guard.mjs post-login-registry \
+            --registry "$registry_file"
 
       - name: Install Skopeo and authenticate to the exact production registry
         id: acr-auth
