@@ -3,14 +3,16 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const PRODUCTION_REGISTRY_HOST = 'scrolithprodsea2026.azurecr.io';
+export const INSPECTOR_STAGING_REGISTRY_HOST = 'scrolithinspstg20261129.azurecr.io';
 export const ACR_AUTH_FAILURE = 'Direct ACR OAuth authentication failed; credential and response details withheld.';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACR_AUTH_USERNAME = '00000000-0000-0000-0000-000000000000';
+const APPROVED_REGISTRY_HOSTS = new Set([PRODUCTION_REGISTRY_HOST, INSPECTOR_STAGING_REGISTRY_HOST]);
 
 function validateExchangeInputs({ registryHost, tenantId, accessToken, fetchImpl }) {
-  if (registryHost !== PRODUCTION_REGISTRY_HOST) {
-    throw new Error('Registry host is not the source-pinned production endpoint.');
+  if (!APPROVED_REGISTRY_HOSTS.has(registryHost)) {
+    throw new Error('Registry host is not pinned for an approved workflow.');
   }
   if (typeof tenantId !== 'string' || !UUID_PATTERN.test(tenantId)) {
     throw new Error('Tenant identifier is missing or invalid.');

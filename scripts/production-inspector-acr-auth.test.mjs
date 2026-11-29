@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   ACR_AUTH_FAILURE,
+  INSPECTOR_STAGING_REGISTRY_HOST,
   PRODUCTION_REGISTRY_HOST,
   cleanupAcrAuthFiles,
   prepareSkopeoAuthFile,
@@ -83,6 +84,29 @@ test('uses the documented URL-encoded ACR OAuth exchange and creates a private S
 
   await cleanupAcrAuthFiles(files.authFile);
   await assertMissing(files.authFile);
+});
+
+test('supports the exact source-pinned inspector staging registry through the same OAuth helper', async (t) => {
+  const files = await makeFiles(t);
+  const { logger } = createLogger();
+  await writeFile(files.tokenFile, accessToken, { mode: 0o600 });
+  let requestUrl;
+
+  await prepareSkopeoAuthFile({
+    registryHost: INSPECTOR_STAGING_REGISTRY_HOST,
+    tenantId,
+    ...files,
+    logger,
+    fetchImpl: async (url) => {
+      requestUrl = url;
+      return { ok: true, json: async () => ({ refresh_token: refreshToken }) };
+    },
+  });
+
+  assert.equal(requestUrl, `https://${INSPECTOR_STAGING_REGISTRY_HOST}/oauth2/exchange`);
+  const config = JSON.parse(await readFile(files.authFile, 'utf8'));
+  assert.deepEqual(Object.keys(config.auths), [INSPECTOR_STAGING_REGISTRY_HOST]);
+  await assertMissing(files.tokenFile);
 });
 
 test('rejects an HTTP exchange failure without reading or logging the response body and cleans token files', async (t) => {
