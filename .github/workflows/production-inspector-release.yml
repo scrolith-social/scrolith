@@ -388,7 +388,7 @@ jobs:
           cp "$evidence/trivy-report.json" "$PUBLISH_EVIDENCE_DIR/pre-push-trivy-report.json"
           printf '%s  %s\n' "$actual_archive_sha256" "$OCI_ARCHIVE" > "$PUBLISH_EVIDENCE_DIR/oci-archive.sha256"
 
-      - name: Check OIDC inputs are configured without printing their values
+      - name: Fail closed unless the approved production OIDC identity is pinned
         shell: bash
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -396,10 +396,7 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           set -euo pipefail
-          test -n "$AZURE_CLIENT_ID"
-          test -n "$AZURE_TENANT_ID"
-          test -n "$AZURE_SUBSCRIPTION_ID"
-          printf 'Required OIDC identifiers are configured; values withheld.\n'
+          node scripts/production-inspector-release-guard.mjs pre-login
 
       - name: Authenticate to Azure with the protected environment OIDC identity
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
@@ -408,47 +405,69 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Verify subscription and registry target without querying secrets
+      - name: Verify authenticated Azure principal and production subscription
         shell: bash
-        env:
-          EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           set -euo pipefail
-          actual_subscription="$(az account show --query id --output tsv)"
-          test "$actual_subscription" = "$EXPECTED_SUBSCRIPTION_ID"
-          printf 'OIDC subscription matches the configured production subscription.\n'
+          umask 077
+          account_file="$RUNNER_TEMP/production-inspector-account.json"
+          trap 'rm -f "$account_file"' EXIT
+          az account show \
+            --query '{id:id,tenantId:tenantId,user:{name:user.name,type:user.type}}' \
+            --output json > "$account_file"
+          node scripts/production-inspector-release-guard.mjs post-login-identity \
+            --account "$account_file"
 
-      - name: Install Skopeo and authenticate to the exact production registry
-        id: acr-auth
+      - name: Verify exact ACR resource and ABAC permission mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          registry_file="$RUNNER_TEMP/production-inspector-registry.json"
+          trap 'rm -f "$registry_file"' EXIT
+          az acr show \
+            --name scrolithprodsea2026 \
+            --resource-group rg-scrolith-sea-prod \
+            --query '{id:id,roleAssignmentMode:roleAssignmentMode}' \
+            --output json > "$registry_file"
+          node scripts/production-inspector-release-guard.mjs post-login-registry \
+            --registry "$registry_file"
+
+      - name: Install Skopeo and record its version
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install --yes --no-install-recommends skopeo
           skopeo --version | tee "$PUBLISH_EVIDENCE_DIR/skopeo-version.txt"
-          token_file="$RUNNER_TEMP/acr-access-token"
-          trap 'rm -f "$token_file" "$DOCKER_CONFIG/config.json"' EXIT
-          umask 077
-          az acr login --name scrolithprodsea2026 --expose-token --query accessToken --output tsv > "$token_file"
-          test -s "$token_file"
-          REGISTRY_AUTH_FILE="$DOCKER_CONFIG/config.json" TOKEN_FILE="$token_file" REGISTRY_HOST="$REGISTRY" python3 - <<'PY'
-          import base64
-          import json
-          import os
-          import pathlib
 
-          token = pathlib.Path(os.environ['TOKEN_FILE']).read_text(encoding='utf-8').strip()
-          if not token or any(ch.isspace() for ch in token):
-              raise SystemExit('Registry token response was empty or malformed')
-          auth = base64.b64encode(('00000000-0000-0000-0000-000000000000:' + token).encode()).decode()
-          path = pathlib.Path(os.environ['REGISTRY_AUTH_FILE'])
-          path.write_text(json.dumps({'auths': {os.environ['REGISTRY_HOST']: {'auth': auth}}}), encoding='utf-8')
-          path.chmod(0o600)
-          PY
-          rm -f "$token_file"
-          printf 'Authenticated to the fixed production registry; token remains in a mode-0600 temporary auth file.\n'
+      - name: Exchange an ACR-scoped Entra token for a registry refresh token
+        id: acr-auth
+        shell: bash
+        env:
+          ACR_AAD_RESOURCE: https://containerregistry.azure.net
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          token_file="$RUNNER_TEMP/acr-access-token"
+          trap 'rm -f -- "$token_file"' EXIT
+          if ! az account get-access-token \
+            --resource "$ACR_AAD_RESOURCE" \
+            --query accessToken --output tsv > "$token_file" 2>/dev/null; then
+            printf 'Could not obtain the ACR-scoped Entra token; CLI details withheld.\n' >&2
+            exit 1
+          fi
+          chmod 600 "$token_file"
+          REGISTRY_HOST="$REGISTRY" \
+            ACR_ENTRA_TOKEN_FILE="$token_file" \
+            ACR_AUTH_FILE="$DOCKER_CONFIG/config.json" \
+            node scripts/production-inspector-acr-auth.mjs
+          test ! -e "$token_file"
           trap - EXIT
-          echo "authfile=$DOCKER_CONFIG/config.json" >> "$GITHUB_OUTPUT"
+          printf 'authfile=%s\n' "$DOCKER_CONFIG/config.json" >> "$GITHUB_OUTPUT"
+          printf 'Registry auth prepared in a restricted temporary file; token material was not logged.\n'
 
       - name: Push only the verified OCI artifact under a unique source/run tag
         id: push
@@ -463,11 +482,15 @@ jobs:
           printf 'sourceSHA=%s\nreleaseTag=%s\nexpectedDigest=%s\n' \
             "$SOURCE_SHA" "$release_tag" "$EXPECTED_IMAGE_DIGEST" \
             > "$PUBLISH_EVIDENCE_DIR/publish-request.txt"
-          skopeo copy --all --preserve-digests \
+          if ! skopeo copy --all --preserve-digests \
             --src-authfile "$AUTH_FILE" --dest-authfile "$AUTH_FILE" \
             --digestfile "$PUBLISH_EVIDENCE_DIR/skopeo-pushed-digest.txt" \
             "oci-archive:$OCI_ARCHIVE:$source_tag" "$destination" \
-            2>&1 | tee "$PUBLISH_EVIDENCE_DIR/skopeo-push.log"
+            >/dev/null 2>&1; then
+            printf 'Skopeo push failed; registry diagnostics were withheld to protect credentials.\n' >&2
+            exit 1
+          fi
+          printf 'Skopeo push completed; registry credential material was not logged.\n'
           pushed_digest="$(tr -d '\r\n' < "$PUBLISH_EVIDENCE_DIR/skopeo-pushed-digest.txt")"
           if [[ ! "$pushed_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo 'Skopeo did not return a complete OCI SHA-256 digest.' >&2
@@ -477,8 +500,7 @@ jobs:
           printf '%s\n' "$release_tag" > "$PUBLISH_EVIDENCE_DIR/release-tag.txt"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           echo "pushed_digest=$pushed_digest" >> "$GITHUB_OUTPUT"
-
-      - name: Verify the digest served by ACR for the unique release tag
+      - name: Verify the exact pushed manifest through the ACR data plane
         id: registry-digest
         shell: bash
         env:
@@ -487,25 +509,23 @@ jobs:
           PUSHED_DIGEST: ${{ steps.push.outputs.pushed_digest }}
         run: |
           set -euo pipefail
-          acr_digest="$(az acr repository show \
-            --name scrolithprodsea2026 \
-            --image "${REPOSITORY}:${RELEASE_TAG}" \
-            --query digest --output tsv)"
-          test "$acr_digest" = "$PUSHED_DIGEST"
-          skopeo inspect --raw --authfile "$AUTH_FILE" \
+          manifest_file="$PUBLISH_EVIDENCE_DIR/acr-manifest.json"
+          if ! skopeo inspect --raw --authfile "$AUTH_FILE" \
             "docker://${REGISTRY}/${REPOSITORY}:${RELEASE_TAG}" \
-            > "$PUBLISH_EVIDENCE_DIR/acr-manifest.json"
-          served_digest="sha256:$(sha256sum "$PUBLISH_EVIDENCE_DIR/acr-manifest.json" | awk '{print $1}')"
-          test "$served_digest" = "$acr_digest"
+            > "$manifest_file" 2>/dev/null; then
+            rm -f -- "$manifest_file"
+            printf 'Could not read the pushed manifest through ACR; registry diagnostics were withheld.\n' >&2
+            exit 1
+          fi
+          served_digest="sha256:$(sha256sum "$manifest_file" | awk '{print $1}')"
           test "$served_digest" = "$PUSHED_DIGEST"
           test "$served_digest" = "$EXPECTED_IMAGE_DIGEST"
           printf '{"registry":"%s","repository":"%s","tag":"%s","digest":"%s","sourceCommit":"%s"}\n' \
             "$REGISTRY" "$REPOSITORY" "$RELEASE_TAG" "$served_digest" "$SOURCE_SHA" \
             > "$PUBLISH_EVIDENCE_DIR/acr-image-identity.json"
-          printf 'acrMetadataDigest=%s\nservedManifestDigest=%s\n' \
-            "$acr_digest" "$served_digest" > "$PUBLISH_EVIDENCE_DIR/acr-digest-verification.txt"
+          printf 'skopeoPushedDigest=%s\nservedManifestDigest=%s\n' \
+            "$PUSHED_DIGEST" "$served_digest" > "$PUBLISH_EVIDENCE_DIR/acr-digest-verification.txt"
           echo "registry_digest=$served_digest" >> "$GITHUB_OUTPUT"
-
       - name: Install verified Trivy and refresh its vulnerability database
         shell: bash
         run: |
@@ -610,7 +630,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -f "$RUNNER_TEMP/acr-access-token" "$DOCKER_CONFIG/config.json"
-          rmdir "$DOCKER_CONFIG" 2>/dev/null || true
+          auth_dir="${DOCKER_CONFIG:-$RUNNER_TEMP/production-inspector-registry-auth}"
+          rm -f -- "$RUNNER_TEMP/acr-access-token" "$auth_dir/config.json"
+          rmdir "$auth_dir" 2>/dev/null || true
           az logout >/dev/null 2>&1 || true
           printf 'Temporary registry authentication files removed; ephemeral runner session logged out.\n'
