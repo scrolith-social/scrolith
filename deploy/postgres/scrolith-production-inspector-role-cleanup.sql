@@ -64,21 +64,21 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'inspector has an unapproved SECURITY DEFINER function or sequence privilege; refuse cleanup';
   END IF;
-  SELECT COALESCE(array_agg(att.attname ORDER BY att.attnum), ARRAY[]::name[])
+  SELECT COALESCE(array_agg(att.attname ORDER BY att.attname::text COLLATE "C"), ARRAY[]::name[])
     INTO marker_columns
     FROM pg_attribute att
    WHERE att.attrelid = marker_oid AND att.attnum > 0 AND NOT att.attisdropped
      AND has_column_privilege('scrolith_inspector', marker_oid, att.attname, 'SELECT');
-  SELECT COALESCE(array_agg(att.attname ORDER BY att.attnum), ARRAY[]::name[])
+  SELECT COALESCE(array_agg(att.attname ORDER BY att.attname::text COLLATE "C"), ARRAY[]::name[])
     INTO ledger_columns
     FROM pg_attribute att
    WHERE att.attrelid = ledger_oid AND att.attnum > 0 AND NOT att.attisdropped
      AND has_column_privilege('scrolith_inspector', ledger_oid, att.attname, 'SELECT');
   IF marker_columns <> ARRAY[
-       'singleton', 'source_commit', 'migration_count', 'last_migration',
-       'ownership_verified', 'finalized', 'finalized_at', 'bootstrap_admin_role'
+       'bootstrap_admin_role', 'finalized', 'finalized_at', 'last_migration',
+       'migration_count', 'ownership_verified', 'singleton', 'source_commit'
      ]::name[]
-     OR ledger_columns <> ARRAY['migration_name', 'finished_at', 'rolled_back_at']::name[]
+     OR ledger_columns <> ARRAY['finished_at', 'migration_name', 'rolled_back_at']::name[]
      OR has_table_privilege('scrolith_inspector', marker_oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
      OR has_table_privilege('scrolith_inspector', ledger_oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
      OR has_table_privilege('scrolith_inspector', 'public."User"', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
