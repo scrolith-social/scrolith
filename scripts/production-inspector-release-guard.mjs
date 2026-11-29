@@ -13,7 +13,7 @@ export const PRODUCTION_TARGET = Object.freeze({
 
 // The production publisher app/client ID has not been independently verified.
 // Keep publication blocked until a reviewed source change replaces this sentinel.
-export const APPROVED_PRODUCTION_CLIENT_ID = 'UNVERIFIED';
+export const APPROVED_PRODUCTION_CLIENT_ID = '2d9c3f95-74d6-4de9-83ce-c5b20596e3ec';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

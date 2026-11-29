@@ -37,7 +37,7 @@ test('pre-login rejects a missing client ID', () => {
 });
 
 test('pre-login rejects an unverified or wrong client ID', () => {
-  assert.throws(() => validatePreLogin({ ...inputs, approvedClientId: APPROVED_PRODUCTION_CLIENT_ID }), /not independently verified/i);
+  assert.throws(() => validatePreLogin({ ...inputs, approvedClientId: 'UNVERIFIED' }), /not independently verified/i);
   assert.throws(() => validatePreLogin({ ...inputs, clientId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' }), /does not match/i);
 });
 
@@ -113,10 +113,10 @@ test('publisher has fail-closed gates before login, registry auth, and push', as
   assert.doesNotMatch(publisher, /EXPECTED_SUBSCRIPTION_ID:\s*\$\{\{\s*vars\.AZURE_SUBSCRIPTION_ID/);
 });
 
-test('production target is source-pinned and production client ID remains unverified', () => {
+test('production target and owner-reported publisher client ID are source-pinned', () => {
   assert.equal(PRODUCTION_TARGET.tenantId, '3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5');
   assert.equal(PRODUCTION_TARGET.subscriptionId, 'd256e51d-950a-4141-9209-462302844a14');
   assert.equal(PRODUCTION_TARGET.registryResourceId, '/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-sea-prod/providers/Microsoft.ContainerRegistry/registries/scrolithprodsea2026');
   assert.equal(PRODUCTION_TARGET.roleAssignmentMode, 'AbacRepositoryPermissions');
-  assert.equal(APPROVED_PRODUCTION_CLIENT_ID, 'UNVERIFIED');
+  assert.equal(APPROVED_PRODUCTION_CLIENT_ID, '2d9c3f95-74d6-4de9-83ce-c5b20596e3ec');
 });
