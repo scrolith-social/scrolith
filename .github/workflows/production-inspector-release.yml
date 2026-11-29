@@ -388,6 +388,13 @@ jobs:
           cp "$evidence/trivy-report.json" "$PUBLISH_EVIDENCE_DIR/pre-push-trivy-report.json"
           printf '%s  %s\n' "$actual_archive_sha256" "$OCI_ARCHIVE" > "$PUBLISH_EVIDENCE_DIR/oci-archive.sha256"
 
+      - name: Check out release workflow scripts from the dispatch commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
       - name: Fail closed unless the approved production OIDC identity is pinned
         shell: bash
         env:
