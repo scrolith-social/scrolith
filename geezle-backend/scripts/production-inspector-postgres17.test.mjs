@@ -22,15 +22,15 @@ const testFixtureSql = String.raw`
 CREATE TABLE public.scrolith_runtime_policy_state (
   singleton boolean PRIMARY KEY,
   source_commit text NOT NULL,
+  bootstrap_admin_role text NOT NULL,
   migration_count integer NOT NULL,
   last_migration text NOT NULL,
   ownership_verified boolean NOT NULL,
   finalized boolean NOT NULL,
-  finalized_at timestamptz,
-  bootstrap_admin_role text NOT NULL
+  finalized_at timestamptz
 );
 INSERT INTO public.scrolith_runtime_policy_state VALUES
-  (true, '${syntheticReleaseSha}', 143, '${finalMigration}', true, true, now(), 'synthetic_inspector_admin');
+  (true, '${syntheticReleaseSha}', 'synthetic_inspector_admin', 143, '${finalMigration}', true, true, now());
 
 CREATE TABLE public."_prisma_migrations" (
   id text PRIMARY KEY,
