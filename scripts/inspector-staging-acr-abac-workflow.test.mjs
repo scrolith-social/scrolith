@@ -31,19 +31,23 @@ test('staging subscription, tenant, registry, resource ID, and repositories are 
   assert.doesNotMatch(workflow, /acrscrolithstaging8098|scrolithprodsea2026|scrolithkyccand|ollama/i);
 });
 
-test('Azure login requires dedicated environment identifiers and an independently pinned client ID', () => {
-  assert.match(workflow, /EXPECTED_STAGING_CLIENT_ID: UNVERIFIED/);
+test('Azure login requires the verified staging client pin and dedicated environment identifiers', () => {
+  assert.match(workflow, /EXPECTED_STAGING_CLIENT_ID: 70e83181-e856-4948-a5d3-255c75e79046/);
   assert.match(workflow, /vars\.INSPECTOR_STAGING_AZURE_CLIENT_ID/);
   assert.match(workflow, /vars\.INSPECTOR_STAGING_AZURE_TENANT_ID/);
   assert.match(workflow, /vars\.INSPECTOR_STAGING_AZURE_SUBSCRIPTION_ID/);
   assert.doesNotMatch(workflow, /vars\.AZURE_CLIENT_ID|vars\.AZURE_TENANT_ID|vars\.AZURE_SUBSCRIPTION_ID/);
   assert.doesNotMatch(workflow, /secrets\./);
-  assert.match(workflow, /Dedicated staging publisher client ID is not source-verified; Azure login blocked/);
   assert.ok(
-    workflow.indexOf('Fail closed until the dedicated staging OIDC identity is pinned')
+    workflow.indexOf('Verify pinned staging OIDC identifiers before login')
       < workflow.indexOf('Authenticate to the isolated staging subscription with GitHub OIDC'),
     'identity gate must run before azure/login',
   );
+  assert.match(workflow, /"\$EXPECTED_STAGING_CLIENT_ID" == "UNVERIFIED"/);
+  assert.match(workflow, /"\$INSPECTOR_STAGING_AZURE_CLIENT_ID" != "\$EXPECTED_STAGING_CLIENT_ID"/);
+  assert.match(workflow, /"\$INSPECTOR_STAGING_AZURE_TENANT_ID" != "\$EXPECTED_STAGING_TENANT_ID"/);
+  assert.match(workflow, /"\$INSPECTOR_STAGING_AZURE_SUBSCRIPTION_ID" != "\$EXPECTED_STAGING_SUBSCRIPTION_ID"/);
+  assert.match(workflow, /Staging OIDC identifiers do not match independent source pins; Azure login blocked/);
   assert.match(workflow, /uses: azure\/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2\.3\.0/);
   assert.match(workflow, /uses: actions\/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4\.2\.2/);
   assert.match(workflow, /uses: actions\/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4\.4\.0/);
