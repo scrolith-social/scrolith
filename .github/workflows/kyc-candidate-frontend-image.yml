@@ -25,7 +25,7 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       REGISTRY: scrolithkyccand20261126.azurecr.io
       IMAGE_REPOSITORY: scrolith/kyc-frontend-candidate
-      SOURCE_ROOT_SHA: a54e57f7d5cc279fbf817241edaf004bfa78b500
+      SOURCE_ROOT_SHA: 804336d6b5915c42261cd3336ee86ff1fa31b937
       SOURCE_FRONTEND_SHA: 48d807666e4d59477e931c5452dd6f80a8f9740f
 
     defaults:
@@ -36,13 +36,14 @@ jobs:
       - name: Check out the exact approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a54e57f7d5cc279fbf817241edaf004bfa78b500
+          ref: 804336d6b5915c42261cd3336ee86ff1fa31b937
           path: source
           fetch-depth: 0
           submodules: false
           persist-credentials: false
 
       - name: Verify source and initialize the pinned frontend
+        id: source
         working-directory: source
         run: |
           set -euo pipefail
@@ -54,10 +55,13 @@ jobs:
           git submodule update --init --depth 1 geezle
           actual_frontend="$(git -C geezle rev-parse HEAD)"
           test "$actual_frontend" = "$SOURCE_FRONTEND_SHA"
-          root_parent="$(git rev-parse "${SOURCE_ROOT_SHA}^1")"
+          root_parents="$(git show -s --format=%P "$SOURCE_ROOT_SHA")"
           dockerfile_sha256="$(sha256sum deploy/docker/frontend.Dockerfile | cut -c1-64)"
-          printf 'root_commit=%s\nroot_parent=%s\ngeezle_gitlink=%s\ngeezle_commit=%s\ndockerfile_sha256=%s\n' \
-            "$actual_root" "$root_parent" "$gitlink" "$actual_frontend" "$dockerfile_sha256" | tee "$RUNNER_TEMP/kyc-candidate-evidence/source-verification.txt"
+          source_short="${SOURCE_ROOT_SHA:0:8}"
+          image_tag="${REGISTRY}/${IMAGE_REPOSITORY}:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${source_short}"
+          printf 'image_tag=%s\n' "$image_tag" >> "$GITHUB_OUTPUT"
+          printf 'root_commit=%s\nroot_parents=%s\ngeezle_gitlink=%s\ngeezle_commit=%s\ndockerfile_sha256=%s\nimage_tag=%s\n' \
+            "$actual_root" "$root_parents" "$gitlink" "$actual_frontend" "$dockerfile_sha256" "$image_tag" | tee "$RUNNER_TEMP/kyc-candidate-evidence/source-verification.txt"
 
       - name: Prepare isolated runner evidence and Docker configuration
         id: runner-state
@@ -65,10 +69,13 @@ jobs:
           set -euo pipefail
           evidence_dir="$RUNNER_TEMP/kyc-candidate-evidence"
           docker_config="$(mktemp -d "$RUNNER_TEMP/kyc-candidate-docker-config.XXXXXX")"
+          private_scan_dir="$(mktemp -d "$RUNNER_TEMP/kyc-candidate-private-scan.XXXXXX")"
           chmod 700 "$docker_config"
+          chmod 700 "$private_scan_dir"
           mkdir -p "$RUNNER_TEMP/kyc-candidate-trivy-cache-$GITHUB_RUN_ID"
           printf 'EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
           printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
+          printf 'PRIVATE_SCAN_DIR=%s\n' "$private_scan_dir" >> "$GITHUB_ENV"
           printf 'TRIVY_CACHE_DIR=%s\n' "$RUNNER_TEMP/kyc-candidate-trivy-cache-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
 
       - name: Set up Buildx
@@ -151,7 +158,7 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_REPOSITORY }}:kyc-${{ github.run_id }}-${{ github.run_attempt }}-a54e57f7
+          tags: ${{ steps.source.outputs.image_tag }}
           build-args: |
             VITE_API_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io/api
             VITE_BACKEND_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io
@@ -159,13 +166,20 @@ jobs:
             VITE_PUBLIC_APP_DOMAIN=kyc-candidate.invalid
             VITE_MESSAGES_TRACE_DEBUG=false
             VITE_INSTANT_GRAPH_ENABLED=false
-          metadata-file: ${{ runner.temp }}/kyc-candidate-evidence/build-metadata.json
+
+      - name: Save Buildx metadata
+        env:
+          BUILD_METADATA: ${{ steps.build.outputs.metadata }}
+        run: |
+          set -euo pipefail
+          test -n "$BUILD_METADATA"
+          printf '%s\n' "$BUILD_METADATA" > "$EVIDENCE_DIR/build-metadata.json"
 
       - name: Verify the immutable registry digest
         id: registry
         env:
           BUILD_DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_TAG: ${{ env.REGISTRY }}/${{ env.IMAGE_REPOSITORY }}:kyc-${{ github.run_id }}-${{ github.run_attempt }}-a54e57f7
+          IMAGE_TAG: ${{ steps.source.outputs.image_tag }}
         run: |
           set -euo pipefail
           test -n "$BUILD_DIGEST"
@@ -211,27 +225,118 @@ jobs:
 
       - name: Scan the verified immutable image without suppressions
         id: scan
+        continue-on-error: true
         env:
           IMAGE_REF: ${{ steps.registry.outputs.image_ref }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           test -n "$IMAGE_REF"
           set +e
           trivy --cache-dir "$TRIVY_CACHE_DIR" image \
             --skip-db-update \
             --timeout 30m \
-            --scanners vuln \
+            --scanners vuln,misconfig,secret \
+            --image-config-scanners misconfig,secret \
             --ignorefile /dev/null \
             --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
             --exit-code 1 \
             --format json \
-            --output "$EVIDENCE_DIR/trivy-image-report.json" \
-            "$IMAGE_REF" 2>&1 | tee "$EVIDENCE_DIR/trivy-image-scan.log"
-          scan_status="${PIPESTATUS[0]}"
-          printf '%s\n' "$scan_status" > "$EVIDENCE_DIR/trivy-scan-exit-code.txt"
+            --output "$PRIVATE_SCAN_DIR/image-scan.raw.json" \
+            "$IMAGE_REF" > "$PRIVATE_SCAN_DIR/image-scan.log" 2>&1
+          scan_status="$?"
+          printf 'exit_code=%s\nimage_ref=%s\n' "$scan_status" "$IMAGE_REF" > "$EVIDENCE_DIR/image-scan-status.txt"
+          echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
+          if [[ -s "$PRIVATE_SCAN_DIR/image-scan.raw.json" ]]; then
+            node "$GITHUB_WORKSPACE/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$EVIDENCE_DIR/image-scan-redacted.json"
+            rm -f -- "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$PRIVATE_SCAN_DIR/image-scan.log"
+          else
+            echo "Trivy image scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
+            exit 1
+          fi
           exit "$scan_status"
 
-      - name: Upload raw scan and build evidence
+      - name: Scan the pinned frontend Dockerfile for misconfiguration
+        id: config-scan
+        continue-on-error: true
+        working-directory: source
+        run: |
+          set -euo pipefail
+          set +e
+          trivy --cache-dir "$TRIVY_CACHE_DIR" config \
+            --timeout 30m \
+            --ignorefile /dev/null \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" \
+            deploy/docker/frontend.Dockerfile > "$PRIVATE_SCAN_DIR/dockerfile-config.log" 2>&1
+          scan_status="$?"
+          printf 'exit_code=%s\ntarget=deploy/docker/frontend.Dockerfile\n' \
+            "$scan_status" > "$EVIDENCE_DIR/dockerfile-config-scan-status.txt"
+          echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
+          if [[ -s "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" ]]; then
+            node "$GITHUB_WORKSPACE/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$EVIDENCE_DIR/dockerfile-config-scan-redacted.json"
+            rm -f -- "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$PRIVATE_SCAN_DIR/dockerfile-config.log"
+          else
+            echo "Trivy Dockerfile scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
+            exit 1
+          fi
+          exit "$scan_status"
+
+      - name: Scan the exact pinned source for secrets
+        id: source-secret-scan
+        continue-on-error: true
+        working-directory: source
+        run: |
+          set -euo pipefail
+          set +e
+          trivy --cache-dir "$TRIVY_CACHE_DIR" fs \
+            --skip-db-update \
+            --timeout 30m \
+            --scanners secret \
+            --skip-dirs .git \
+            --ignorefile /dev/null \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output "$PRIVATE_SCAN_DIR/source-secrets.raw.json" \
+            . > "$PRIVATE_SCAN_DIR/source-secrets.log" 2>&1
+          scan_status="$?"
+          printf 'exit_code=%s\nsource_root_sha=%s\nsource_frontend_sha=%s\n' \
+            "$scan_status" "$SOURCE_ROOT_SHA" "$SOURCE_FRONTEND_SHA" > "$EVIDENCE_DIR/source-secret-scan-status.txt"
+          echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
+          if [[ -s "$PRIVATE_SCAN_DIR/source-secrets.raw.json" ]]; then
+            node "$GITHUB_WORKSPACE/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$EVIDENCE_DIR/source-secret-scan-redacted.json"
+            rm -f -- "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$PRIVATE_SCAN_DIR/source-secrets.log"
+          else
+            echo "Trivy source secret scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
+            exit 1
+          fi
+          exit "$scan_status"
+
+      - name: Enforce all scan results
+        if: always()
+        env:
+          IMAGE_SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          CONFIG_SCAN_OUTCOME: ${{ steps.config-scan.outcome }}
+          SOURCE_SECRET_SCAN_OUTCOME: ${{ steps.source-secret-scan.outcome }}
+          IMAGE_SCAN_EXIT: ${{ steps.scan.outputs.exit_code }}
+          CONFIG_SCAN_EXIT: ${{ steps.config-scan.outputs.exit_code }}
+          SOURCE_SECRET_SCAN_EXIT: ${{ steps.source-secret-scan.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          test "$IMAGE_SCAN_OUTCOME" = success
+          test "$CONFIG_SCAN_OUTCOME" = success
+          test "$SOURCE_SECRET_SCAN_OUTCOME" = success
+          test "$IMAGE_SCAN_EXIT" = 0
+          test "$CONFIG_SCAN_EXIT" = 0
+          test "$SOURCE_SECRET_SCAN_EXIT" = 0
+          echo 'All unsuppressed Trivy scans completed with zero findings.'
+
+      - name: Upload redacted scan summaries and build evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -247,4 +352,8 @@ jobs:
           docker logout "$REGISTRY" >/dev/null 2>&1
           if [[ -n "${DOCKER_CONFIG:-}" && "$DOCKER_CONFIG" == "$RUNNER_TEMP"/kyc-candidate-docker-config.* ]]; then
             rm -f -- "$DOCKER_CONFIG/config.json"
+          fi
+          if [[ -n "${PRIVATE_SCAN_DIR:-}" && "$PRIVATE_SCAN_DIR" == "$RUNNER_TEMP"/kyc-candidate-private-scan.* ]]; then
+            rm -f -- "$PRIVATE_SCAN_DIR"/*
+            rmdir -- "$PRIVATE_SCAN_DIR"
           fi
