@@ -38,6 +38,7 @@ FROM alpine:3.24.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee2
 # URLs are immutable package artifacts; using an empty APK repository list avoids
 # resolving through a mutable APKINDEX. apk still verifies each archive's Alpine
 # signing key against the trusted keys shipped in the digest-pinned base image.
+# xz-libs supplies liblzma required by the pinned libxml2 runtime package.
 RUN set -eux; \
   fetch_apk() { \
     url="$1"; dest="$2"; attempt=1; \
@@ -57,6 +58,7 @@ RUN set -eux; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxslt-1.1.43-r4.apk /tmp/libxslt-1.1.43-r4.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-2.13.9-r5.apk /tmp/libxml2-2.13.9-r5.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libexpat-2.11.0-r0.apk /tmp/libexpat-2.11.0-r0.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-libs-5.8.4-r0.apk /tmp/xz-libs-5.8.4-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.9-r1.apk /tmp/libssl3-3.5.9-r1.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk; \
   echo '2C32E7A8771D468DBB05738779E5DCB992CB46C655F8DB459B509A08DAE9A9FCE942E6321EFE7635E0A43CA1CE9E92C67068E6123C798E8C552F937726DF4949  /tmp/nginx-1.30.8-r0.apk' | sha512sum -c -; \
@@ -65,12 +67,13 @@ RUN set -eux; \
   echo '682BAF3D62F2CA2DD28C09DE72627E3967BBE9AD13D87CE3B0AF1940BF400F2BF43039B78D422A389C31E497E24C59F71E2B020FC6811D8FAAB7A8D9695C6145  /tmp/libxslt-1.1.43-r4.apk' | sha512sum -c -; \
   echo 'EB934C534299DB9E4A3FA8A113FA52E765C80439834CB1BBF3F54A80222B947E500EA4CA91F419C99633B96B7C27FC97E9D0391AF240D8006DF1C16AA40CFAC1  /tmp/libxml2-2.13.9-r5.apk' | sha512sum -c -; \
   echo 'D1E0C1A05604580CF15C0CB668FE1B8D316053DD63474A2E7CA6D37D6477B65FBA2824AAB814DC67B611754D519A85414850B778CA5E859BB251AFF57E46ED9C  /tmp/libexpat-2.11.0-r0.apk' | sha512sum -c -; \
+  echo '1B44037E6C5A974B579F17165A61425E1CA9B8B7B4908E8FE03A3C7F993728C2AD7D2E2BB28EEB9BE6DF94FD7870A7EF00BAC72EA5E176A387EF743A1E0EBC71  /tmp/xz-libs-5.8.4-r0.apk' | sha512sum -c -; \
   echo 'A0B0CC88EC040D18AE8373C240A10132E3D21A7350FAEFC54327D21DC739D17CC773D68D2D0667174B64B2F1A5610AB61DC8B7317D0E0714723D275A41B38636  /tmp/libssl3-3.5.9-r1.apk' | sha512sum -c -; \
   echo '605130CBC99DAB98DE459BDDCAD4DDEC8B1AD963FE438EEA593A28858B4144F90A154E295C08FAD7E176B3D978B2408EF3F327BDF7215790B4F37EB947FCBE3B  /tmp/libcrypto3-3.5.9-r1.apk' | sha512sum -c -; \
   apk --repositories-file /dev/null add --no-cache \
     /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
-    /tmp/libexpat-2.11.0-r0.apk \
+    /tmp/libexpat-2.11.0-r0.apk /tmp/xz-libs-5.8.4-r0.apk \
     /tmp/libssl3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk; \
   apk list -I | grep -F 'zlib-1.4-r0 '; \
   apk list -I | grep -F 'nginx-1.30.8-r0 '; \
@@ -78,11 +81,12 @@ RUN set -eux; \
   apk list -I | grep -F 'libxslt-1.1.43-r4 '; \
   apk list -I | grep -F 'libxml2-2.13.9-r5 '; \
   apk list -I | grep -F 'libexpat-2.11.0-r0 '; \
+  apk list -I | grep -F 'xz-libs-5.8.4-r0 '; \
   apk list -I | grep -F 'libssl3-3.5.9-r1 '; \
   apk list -I | grep -F 'libcrypto3-3.5.9-r1 '; \
   rm -f /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
-    /tmp/libexpat-2.11.0-r0.apk \
+    /tmp/libexpat-2.11.0-r0.apk /tmp/xz-libs-5.8.4-r0.apk \
     /tmp/libssl3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk
 
 # Alpine's packaged nginx.conf loads virtual hosts from http.d (conf.d is a

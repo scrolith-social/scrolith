@@ -46,6 +46,10 @@ test('frontend runtime uses the pinned Alpine base and signed, hash-pinned Nginx
       'pcre2-10.49-r0.apk',
       'F62D0F11946845D5D1D43FF9A14D1ED69CE5601742CD65783D060ACEBF55999A2813A701C794C47FC25FFA0E03B39481302FD2A20EDB22340E672A9F80795C5A',
     ],
+    [
+      'xz-libs-5.8.4-r0.apk',
+      '1B44037E6C5A974B579F17165A61425E1CA9B8B7B4908E8FE03A3C7F993728C2AD7D2E2BB28EEB9BE6DF94FD7870A7EF00BAC72EA5E176A387EF743A1E0EBC71',
+    ],
   ]);
 
   for (const [filename, checksum] of pinnedPackages) {
@@ -56,7 +60,14 @@ test('frontend runtime uses the pinned Alpine base and signed, hash-pinned Nginx
     );
     assert.match(dockerfile, new RegExp(`/v3\\.24/main/x86_64/${filename.replaceAll('.', '\\.')}`));
     assert.match(dockerfile, new RegExp(`/tmp/${filename.replaceAll('.', '\\.')}`));
+    assert.match(
+      dockerfile,
+      new RegExp(`apk --repositories-file /dev/null add --no-cache[\\s\\S]*?/tmp/${filename.replaceAll('.', '\\.')}`),
+      `${filename} must be installed from the verified local APK`,
+    );
   }
+
+  assert.match(dockerfile, /apk list -I \| grep -F 'xz-libs-5\.8\.4-r0 '/);
 });
 
 test('Alpine Nginx loads the site config and retains the unprivileged health contract', () => {
