@@ -1,0 +1,292 @@
+name: Inspector staging ACR ABAC rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inspector-staging-acr-abac-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  rehearsal:
+    name: Exercise repository-scoped staging ACR access
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: inspector-staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      EXPECTED_STAGING_TENANT_ID: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+      EXPECTED_STAGING_SUBSCRIPTION_ID: d256e51d-950a-4141-9209-462302844a14
+      EXPECTED_STAGING_REGISTRY: scrolithinspstg20261129.azurecr.io
+      EXPECTED_STAGING_RESOURCE_GROUP: rg-scrolith-inspector-staging-20261129
+      EXPECTED_STAGING_REGISTRY_ID: /subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-inspector-staging-20261129/providers/Microsoft.ContainerRegistry/registries/scrolithinspstg20261129
+      ALLOWED_REPOSITORY: scrolith-tools/inspector-auth-rehearsal
+      DENIED_REPOSITORY: scrolith-tools/inspector-auth-denied
+      EXPECTED_STAGING_CLIENT_ID: 70e83181-e856-4948-a5d3-255c75e79046
+      ACR_AAD_RESOURCE: https://containerregistry.azure.net
+
+    steps:
+      - name: Checkout main source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Node.js for the shared OAuth helper
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Create isolated private runner directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          run_dir="$RUNNER_TEMP/inspector-staging-acr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          azure_dir="$RUNNER_TEMP/inspector-staging-azure-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          install -d -m 700 "$run_dir" "$azure_dir"
+          printf 'INSPECTOR_STAGING_RUN_DIR=%s\n' "$run_dir" >> "$GITHUB_ENV"
+          printf 'AZURE_CONFIG_DIR=%s\n' "$azure_dir" >> "$GITHUB_ENV"
+
+      - name: Verify pinned staging OIDC identifiers before login
+        shell: bash
+        env:
+          INSPECTOR_STAGING_AZURE_CLIENT_ID: ${{ vars.INSPECTOR_STAGING_AZURE_CLIENT_ID }}
+          INSPECTOR_STAGING_AZURE_TENANT_ID: ${{ vars.INSPECTOR_STAGING_AZURE_TENANT_ID }}
+          INSPECTOR_STAGING_AZURE_SUBSCRIPTION_ID: ${{ vars.INSPECTOR_STAGING_AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [[ "$EXPECTED_STAGING_CLIENT_ID" == "UNVERIFIED" ]]; then
+            printf 'Dedicated staging publisher client ID is not source-verified; Azure login blocked.\n' >&2
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_STAGING_CLIENT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ || \
+                "$INSPECTOR_STAGING_AZURE_CLIENT_ID" != "$EXPECTED_STAGING_CLIENT_ID" || \
+                "$INSPECTOR_STAGING_AZURE_TENANT_ID" != "$EXPECTED_STAGING_TENANT_ID" || \
+                "$INSPECTOR_STAGING_AZURE_SUBSCRIPTION_ID" != "$EXPECTED_STAGING_SUBSCRIPTION_ID" ]]; then
+            printf 'Staging OIDC identifiers do not match independent source pins; Azure login blocked.\n' >&2
+            exit 1
+          fi
+
+      - name: Authenticate to the isolated staging subscription with GitHub OIDC
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.INSPECTOR_STAGING_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.INSPECTOR_STAGING_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.INSPECTOR_STAGING_AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify the authenticated identity and exact staging registry metadata
+        shell: bash
+        env:
+          INSPECTOR_STAGING_AZURE_CLIENT_ID: ${{ vars.INSPECTOR_STAGING_AZURE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          set +x
+          account_file="$INSPECTOR_STAGING_RUN_DIR/account.json"
+          registry_file="$INSPECTOR_STAGING_RUN_DIR/registry.json"
+          trap 'rm -f -- "$account_file" "$registry_file"' EXIT
+          if ! az account show \
+            --query '{id:id,tenantId:tenantId,user:{name:user.name,type:user.type}}' \
+            --output json > "$account_file" 2>/dev/null; then
+            printf 'Could not verify the active Azure identity; details withheld.\n' >&2
+            exit 1
+          fi
+          if ! jq --exit-status \
+            --arg subscription "$EXPECTED_STAGING_SUBSCRIPTION_ID" \
+            --arg tenant "$EXPECTED_STAGING_TENANT_ID" \
+            --arg client "$INSPECTOR_STAGING_AZURE_CLIENT_ID" \
+            '.id == $subscription and .tenantId == $tenant and .user.type == "servicePrincipal" and .user.name == $client' \
+            "$account_file" >/dev/null; then
+            printf 'Authenticated Azure identity does not match the staging pins.\n' >&2
+            exit 1
+          fi
+          if ! az acr show \
+            --name scrolithinspstg20261129 \
+            --resource-group "$EXPECTED_STAGING_RESOURCE_GROUP" \
+            --query '{id:id,roleAssignmentMode:roleAssignmentMode}' \
+            --output json > "$registry_file" 2>/dev/null; then
+            printf 'Could not read the pinned staging registry metadata; details withheld.\n' >&2
+            exit 1
+          fi
+          if ! jq --exit-status \
+            --arg id "$EXPECTED_STAGING_REGISTRY_ID" \
+            '.id == $id and .roleAssignmentMode == "AbacRepositoryPermissions"' \
+            "$registry_file" >/dev/null; then
+            printf 'Staging registry identity or ABAC mode does not match the reviewed pins.\n' >&2
+            exit 1
+          fi
+
+      - name: Install Skopeo for data-plane tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends skopeo
+
+      - name: Build a tiny synthetic image with no application or database content
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          image_dir="$INSPECTOR_STAGING_RUN_DIR/image-context"
+          local_image="localhost/inspector-auth-rehearsal:run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          install -d -m 700 "$image_dir"
+          printf 'Synthetic ACR auth rehearsal image. No application data.\n' > "$image_dir/payload.txt"
+          cat > "$image_dir/Dockerfile" <<'DOCKERFILE'
+          FROM scratch
+          COPY payload.txt /payload.txt
+          DOCKERFILE
+          if ! docker buildx build --platform linux/amd64 --no-cache --load \
+            --tag "$local_image" "$image_dir" >/dev/null 2>&1; then
+            printf 'Synthetic image build failed; build diagnostics withheld.\n' >&2
+            exit 1
+          fi
+          printf 'Synthetic image built for the isolated staging permission test.\n'
+
+      - name: Exchange an ACR-scoped Entra token using the shared helper
+        shell: bash
+        env:
+          INSPECTOR_STAGING_AZURE_TENANT_ID: ${{ vars.INSPECTOR_STAGING_AZURE_TENANT_ID }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          token_file="$INSPECTOR_STAGING_RUN_DIR/entra-access-token"
+          auth_file="$INSPECTOR_STAGING_RUN_DIR/skopeo-auth.json"
+          trap 'rm -f -- "$token_file"' EXIT
+          if ! az account get-access-token \
+            --resource "$ACR_AAD_RESOURCE" \
+            --query accessToken --output tsv > "$token_file" 2>/dev/null; then
+            printf 'Could not obtain the staging ACR-scoped Entra token; details withheld.\n' >&2
+            exit 1
+          fi
+          chmod 600 "$token_file"
+          REGISTRY_HOST="$EXPECTED_STAGING_REGISTRY" \
+            AZURE_TENANT_ID="$INSPECTOR_STAGING_AZURE_TENANT_ID" \
+            ACR_ENTRA_TOKEN_FILE="$token_file" \
+            ACR_AUTH_FILE="$auth_file" \
+            node scripts/production-inspector-acr-auth.mjs
+          test ! -e "$token_file"
+          trap - EXIT
+          printf 'Direct staging ACR OAuth exchange completed; token material was not logged.\n'
+
+      - name: Push and read the synthetic image in the conditioned repository
+        id: allowed-repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          auth_file="$INSPECTOR_STAGING_RUN_DIR/skopeo-auth.json"
+          local_image="localhost/inspector-auth-rehearsal:run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tag="auth-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image_ref="docker://$EXPECTED_STAGING_REGISTRY/$ALLOWED_REPOSITORY:$tag"
+          if ! skopeo copy --all --dest-authfile "$auth_file" \
+            --digestfile "$INSPECTOR_STAGING_RUN_DIR/pushed.digest" \
+            "docker-daemon:$local_image" "$image_ref" >/dev/null 2>&1; then
+            printf 'Conditioned-repository push failed; registry diagnostics withheld.\n' >&2
+            exit 1
+          fi
+          pushed_digest="$(tr -d '\r\n' < "$INSPECTOR_STAGING_RUN_DIR/pushed.digest")"
+          if [[ ! "$pushed_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf 'Registry push returned no valid image digest.\n' >&2
+            exit 1
+          fi
+          if ! skopeo inspect --raw --authfile "$auth_file" "$image_ref" \
+            > "$INSPECTOR_STAGING_RUN_DIR/manifest.json" 2>/dev/null; then
+            printf 'Manifest read in the conditioned repository failed; diagnostics withheld.\n' >&2
+            exit 1
+          fi
+          served_digest="sha256:$(sha256sum "$INSPECTOR_STAGING_RUN_DIR/manifest.json" | awk '{print $1}')"
+          if [[ "$served_digest" != "$pushed_digest" ]]; then
+            printf 'Manifest digest did not match the successful push result.\n' >&2
+            exit 1
+          fi
+          printf 'Synthetic image push and manifest read succeeded for the conditioned repository.\n'
+          printf 'registry=%s\nrepository=%s\ntag=%s\ndigest=%s\n' \
+            "$EXPECTED_STAGING_REGISTRY" "$ALLOWED_REPOSITORY" "$tag" "$served_digest" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify write access to another repository is denied
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          auth_file="$INSPECTOR_STAGING_RUN_DIR/skopeo-auth.json"
+          local_image="localhost/inspector-auth-rehearsal:run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tag="auth-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          denied_log="$INSPECTOR_STAGING_RUN_DIR/denied-write.log"
+          trap 'rm -f -- "$denied_log"' EXIT
+          if skopeo copy --all --dest-authfile "$auth_file" \
+            "docker-daemon:$local_image" \
+            "docker://$EXPECTED_STAGING_REGISTRY/$DENIED_REPOSITORY:$tag" \
+            >/dev/null 2>"$denied_log"; then
+            printf 'Staging identity unexpectedly wrote to a repository outside its ABAC condition.\n' >&2
+            exit 1
+          fi
+          if ! grep --ignore-case --extended-regexp --quiet \
+            '(denied|unauthorized|forbidden|insufficient[_ -]scope|403)' "$denied_log"; then
+            printf 'Out-of-scope push failed for an unverified reason; diagnostics withheld.\n' >&2
+            exit 1
+          fi
+          printf 'Write to a repository outside the ABAC condition was denied.\n'
+
+      - name: Verify delete access is denied and the test image remains readable
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          auth_file="$INSPECTOR_STAGING_RUN_DIR/skopeo-auth.json"
+          tag="auth-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          pushed_digest="$(tr -d '\r\n' < "$INSPECTOR_STAGING_RUN_DIR/pushed.digest")"
+          image_ref="docker://$EXPECTED_STAGING_REGISTRY/$ALLOWED_REPOSITORY:$tag"
+          denied_log="$INSPECTOR_STAGING_RUN_DIR/denied-delete.log"
+          trap 'rm -f -- "$denied_log"' EXIT
+          if skopeo delete --authfile "$auth_file" \
+            "docker://$EXPECTED_STAGING_REGISTRY/$ALLOWED_REPOSITORY@$pushed_digest" \
+            >/dev/null 2>"$denied_log"; then
+            printf 'Staging identity unexpectedly deleted the synthetic test image.\n' >&2
+            exit 1
+          fi
+          if ! grep --ignore-case --extended-regexp --quiet \
+            '(denied|unauthorized|forbidden|insufficient[_ -]scope|403)' "$denied_log"; then
+            printf 'Delete attempt failed for an unverified reason; diagnostics withheld.\n' >&2
+            exit 1
+          fi
+          if ! skopeo inspect --raw --authfile "$auth_file" "$image_ref" \
+            > "$INSPECTOR_STAGING_RUN_DIR/manifest-after-delete-test.json" 2>/dev/null; then
+            printf 'Synthetic image is no longer readable after the denied-delete check.\n' >&2
+            exit 1
+          fi
+          after_digest="sha256:$(sha256sum "$INSPECTOR_STAGING_RUN_DIR/manifest-after-delete-test.json" | awk '{print $1}')"
+          if [[ "$after_digest" != "$pushed_digest" ]]; then
+            printf 'Synthetic image digest changed during the denied-delete check.\n' >&2
+            exit 1
+          fi
+          printf 'Delete was denied and the synthetic image remains readable.\n' \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove local credentials and runner files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          local_image="localhost/inspector-auth-rehearsal:run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          run_dir="$RUNNER_TEMP/inspector-staging-acr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          azure_dir="$RUNNER_TEMP/inspector-staging-azure-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          az logout >/dev/null 2>&1 || true
+          az account clear >/dev/null 2>&1 || true
+          docker image rm "$local_image" >/dev/null 2>&1 || true
+          rm -rf -- "$run_dir" "$azure_dir"
+          printf 'Temporary Azure credentials, registry auth, and synthetic local image removed.\n'
