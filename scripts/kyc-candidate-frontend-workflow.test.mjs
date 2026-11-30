@@ -30,6 +30,18 @@ test('workflow checks out the exact PR #179 source and its pinned frontend gitli
   assert.match(workflow, /persist-credentials: false/);
 });
 
+test('workflow checks out its own pinned report helper separately from candidate source', () => {
+  const checkout = workflow.match(/- name: Check out workflow tools for scan report redaction([\s\S]*?)(?=\n      - name:)/)?.[1];
+  assert.ok(checkout, 'workflow-tool checkout step must exist');
+  assert.match(checkout, /ref: \$\{\{ github\.sha \}\}/);
+  assert.match(checkout, /path: workflow-tools/);
+  assert.match(checkout, /submodules: false/);
+  assert.match(checkout, /persist-credentials: false/);
+  assert.match(workflow, /path: source/);
+  assert.doesNotMatch(workflow, /\$GITHUB_WORKSPACE\/scripts\/kyc-candidate-trivy-report\.mjs/);
+  assert.equal((workflow.match(/\$GITHUB_WORKSPACE\/workflow-tools\/scripts\/kyc-candidate-trivy-report\.mjs/g) ?? []).length, 3);
+});
+
 test('candidate build and manifest verification share one unique, pin-derived tag', () => {
   assert.match(workflow, /REGISTRY: scrolithkyccand20261126\.azurecr\.io/);
   assert.match(workflow, /IMAGE_REPOSITORY: scrolith\/kyc-frontend-candidate/);
@@ -73,6 +85,50 @@ test('secret-bearing raw scan reports stay private and artifacts contain redacte
   assert.match(workflow, /rm -f -- "\$PRIVATE_SCAN_DIR\/image-scan\.raw\.json"/);
   assert.match(workflow, /path: \$\{\{ runner\.temp \}\}\/kyc-candidate-evidence\//);
   assert.match(workflow, /PRIVATE_SCAN_DIR.*kyc-candidate-private-scan/);
+});
+
+test('each scan fails closed on redaction errors and deletes raw files only after success', () => {
+  const scanSteps = [
+    { name: 'Scan the verified immutable image without suppressions', raw: 'image-scan.raw.json', log: 'image-scan.log', redaction: 'image-scan-redaction.log', summary: 'image-scan-redacted.json', evidence: 'image-scan-redacted.json' },
+    { name: 'Scan the pinned frontend Dockerfile for misconfiguration', raw: 'dockerfile-config.raw.json', log: 'dockerfile-config.log', redaction: 'dockerfile-config-redaction.log', summary: 'dockerfile-config-scan-redacted.json', evidence: 'dockerfile-config-scan-redacted.json' },
+    { name: 'Scan the exact pinned source for secrets', raw: 'source-secrets.raw.json', log: 'source-secrets.log', redaction: 'source-secrets-redaction.log', summary: 'source-secret-scan-redacted.json', evidence: 'source-secret-scan-redacted.json' }
+  ];
+
+  for (const { name, raw, log, redaction, summary, evidence } of scanSteps) {
+    const start = workflow.indexOf(`      - name: ${name}\n`);
+    assert.notEqual(start, -1, `${name} step must exist`);
+    const end = workflow.indexOf('\n      - name:', start + 1);
+    const step = workflow.slice(start, end === -1 ? workflow.length : end);
+    const redactAt = step.indexOf('if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs"');
+    const removeAt = step.indexOf(`rm -f -- "$PRIVATE_SCAN_DIR/${raw}" "$PRIVATE_SCAN_DIR/${log}" "$PRIVATE_SCAN_DIR/${redaction}"`);
+    assert.notEqual(redactAt, -1, `${name} must call the workflow-commit helper`);
+    assert.notEqual(removeAt, -1, `${name} must clean private files after redaction`);
+    const redactionElseAt = step.indexOf('\n            else\n', redactAt);
+    assert.ok(removeAt > redactAt && redactionElseAt > removeAt, `${name} must remove raw files only in the successful redaction branch`);
+    const redactionBlock = step.slice(redactAt, redactionElseAt);
+    assert.match(redactionBlock, new RegExp(`"\\$PRIVATE_SCAN_DIR/${summary}"`));
+    assert.match(redactionBlock, new RegExp(`mv -- "\\$PRIVATE_SCAN_DIR/${summary}" "\\$EVIDENCE_DIR/${evidence}"`));
+    assert.match(redactionBlock, /redaction\.log/);
+    assert.doesNotMatch(step.slice(0, redactAt), new RegExp(`rm -f -- "\\$PRIVATE_SCAN_DIR/${raw}"`));
+
+    const failureEnd = step.indexOf('\n            fi\n', redactionElseAt);
+    const redactionFailure = step.slice(redactionElseAt, failureEnd);
+    assert.match(redactionFailure, /KYC_SCAN_PRIVATE_FILES_RETAINED=true/);
+    assert.match(redactionFailure, /exit 1/);
+
+    const noReportAt = step.indexOf('\n          else\n', failureEnd);
+    const noReportBranch = step.slice(noReportAt);
+    assert.match(noReportBranch, /KYC_SCAN_PRIVATE_FILES_RETAINED=true/);
+    assert.match(noReportBranch, /exit 1/);
+  }
+
+  const cleanupStart = workflow.indexOf('      - name: Remove temporary registry login\n');
+  const cleanup = workflow.slice(cleanupStart);
+  const retainGuardAt = cleanup.indexOf('if [[ "${KYC_SCAN_PRIVATE_FILES_RETAINED:-false}" != "true" ]]; then');
+  const cleanupFilesAt = cleanup.indexOf('rm -f -- "$PRIVATE_SCAN_DIR"/*', retainGuardAt);
+  const retainElseAt = cleanup.indexOf('\n            else\n', cleanupFilesAt);
+  assert.ok(retainGuardAt !== -1 && cleanupFilesAt > retainGuardAt && retainElseAt > cleanupFilesAt);
+  assert.match(cleanup.slice(retainElseAt), /remain private on the ephemeral runner/);
 });
 
 test('candidate contract tests run in PR-safe CI without weakening PR #184 protections', () => {

@@ -33,6 +33,15 @@ jobs:
         shell: bash
 
     steps:
+      - name: Check out workflow tools for scan report redaction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
       - name: Check out the exact approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,10 +256,19 @@ jobs:
           printf 'exit_code=%s\nimage_ref=%s\n' "$scan_status" "$IMAGE_REF" > "$EVIDENCE_DIR/image-scan-status.txt"
           echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
           if [[ -s "$PRIVATE_SCAN_DIR/image-scan.raw.json" ]]; then
-            node "$GITHUB_WORKSPACE/scripts/kyc-candidate-trivy-report.mjs" \
-              "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$EVIDENCE_DIR/image-scan-redacted.json"
-            rm -f -- "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$PRIVATE_SCAN_DIR/image-scan.log"
+            if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$PRIVATE_SCAN_DIR/image-scan-redacted.json" \
+              > "$PRIVATE_SCAN_DIR/image-scan-redaction.log" 2>&1 \
+              && [[ -s "$PRIVATE_SCAN_DIR/image-scan-redacted.json" ]] \
+              && mv -- "$PRIVATE_SCAN_DIR/image-scan-redacted.json" "$EVIDENCE_DIR/image-scan-redacted.json"; then
+              rm -f -- "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$PRIVATE_SCAN_DIR/image-scan.log" "$PRIVATE_SCAN_DIR/image-scan-redaction.log"
+            else
+              printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+              echo "Trivy image report redaction failed or produced no sanitized summary; raw report and diagnostics remain private on the ephemeral runner."
+              exit 1
+            fi
           else
+            printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
             echo "Trivy image scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
             exit 1
           fi
@@ -276,10 +294,19 @@ jobs:
             "$scan_status" > "$EVIDENCE_DIR/dockerfile-config-scan-status.txt"
           echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
           if [[ -s "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" ]]; then
-            node "$GITHUB_WORKSPACE/scripts/kyc-candidate-trivy-report.mjs" \
-              "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$EVIDENCE_DIR/dockerfile-config-scan-redacted.json"
-            rm -f -- "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$PRIVATE_SCAN_DIR/dockerfile-config.log"
+            if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$PRIVATE_SCAN_DIR/dockerfile-config-scan-redacted.json" \
+              > "$PRIVATE_SCAN_DIR/dockerfile-config-redaction.log" 2>&1 \
+              && [[ -s "$PRIVATE_SCAN_DIR/dockerfile-config-scan-redacted.json" ]] \
+              && mv -- "$PRIVATE_SCAN_DIR/dockerfile-config-scan-redacted.json" "$EVIDENCE_DIR/dockerfile-config-scan-redacted.json"; then
+              rm -f -- "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$PRIVATE_SCAN_DIR/dockerfile-config.log" "$PRIVATE_SCAN_DIR/dockerfile-config-redaction.log"
+            else
+              printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+              echo "Trivy Dockerfile report redaction failed or produced no sanitized summary; raw report and diagnostics remain private on the ephemeral runner."
+              exit 1
+            fi
           else
+            printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
             echo "Trivy Dockerfile scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
             exit 1
           fi
@@ -308,10 +335,19 @@ jobs:
             "$scan_status" "$SOURCE_ROOT_SHA" "$SOURCE_FRONTEND_SHA" > "$EVIDENCE_DIR/source-secret-scan-status.txt"
           echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
           if [[ -s "$PRIVATE_SCAN_DIR/source-secrets.raw.json" ]]; then
-            node "$GITHUB_WORKSPACE/scripts/kyc-candidate-trivy-report.mjs" \
-              "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$EVIDENCE_DIR/source-secret-scan-redacted.json"
-            rm -f -- "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$PRIVATE_SCAN_DIR/source-secrets.log"
+            if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$PRIVATE_SCAN_DIR/source-secret-scan-redacted.json" \
+              > "$PRIVATE_SCAN_DIR/source-secrets-redaction.log" 2>&1 \
+              && [[ -s "$PRIVATE_SCAN_DIR/source-secret-scan-redacted.json" ]] \
+              && mv -- "$PRIVATE_SCAN_DIR/source-secret-scan-redacted.json" "$EVIDENCE_DIR/source-secret-scan-redacted.json"; then
+              rm -f -- "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$PRIVATE_SCAN_DIR/source-secrets.log" "$PRIVATE_SCAN_DIR/source-secrets-redaction.log"
+            else
+              printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+              echo "Trivy source secret report redaction failed or produced no sanitized summary; raw report and diagnostics remain private on the ephemeral runner."
+              exit 1
+            fi
           else
+            printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
             echo "Trivy source secret scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
             exit 1
           fi
@@ -354,6 +390,10 @@ jobs:
             rm -f -- "$DOCKER_CONFIG/config.json"
           fi
           if [[ -n "${PRIVATE_SCAN_DIR:-}" && "$PRIVATE_SCAN_DIR" == "$RUNNER_TEMP"/kyc-candidate-private-scan.* ]]; then
-            rm -f -- "$PRIVATE_SCAN_DIR"/*
-            rmdir -- "$PRIVATE_SCAN_DIR"
+            if [[ "${KYC_SCAN_PRIVATE_FILES_RETAINED:-false}" != "true" ]]; then
+              rm -f -- "$PRIVATE_SCAN_DIR"/*
+              rmdir -- "$PRIVATE_SCAN_DIR"
+            else
+              echo "Unredacted scan files remain private on the ephemeral runner and will be removed when the runner is destroyed."
+            fi
           fi
