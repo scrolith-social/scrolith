@@ -15,6 +15,9 @@ owner approve both the session design and a concrete execution path.
 | PostgreSQL host | `psql-scrolith-prod-sea-2026.postgres.database.azure.com` |
 | Existing policy marker expected by the preflight | `7a331e133e0a560652ca77c0d9975d4cbf3bef0e` |
 | Procedure source commit | `c3f5a072b26dc404b7003f652e2ee28075c8aabd` |
+| Temporary migrator session scripts | `deploy/postgres/scrolith-production-migrator-session-open.sql` and `deploy/postgres/scrolith-production-migrator-session-close.sql` |
+| Admin session wrapper | `deploy/postgres/run-production-language-preferences-admin-session.sh` |
+| Migrator change wrapper | `deploy/postgres/run-production-language-preferences-change.sh` |
 | Apply entrypoint | `deploy/postgres/scrolith-production-user-language-preferences-apply.sql` |
 | Read-only preflight | `deploy/postgres/scrolith-production-user-language-preferences-inspect.sql` |
 | Guarded rollback | `deploy/postgres/scrolith-production-user-language-preferences-rollback.sql` |
@@ -62,8 +65,8 @@ non-superuser migrator role, that administrator may temporarily change only
 `scrolith_migrator` to `LOGIN`. The operator then connects directly as
 `scrolith_migrator`, so `current_user` satisfies the guarded procedure without
 adding any role membership or database privilege. Immediately after the
-one-shot script exits, the separate administrator session restores `NOLOGIN`,
-drains any remaining sessions, and verifies both conditions. PostgreSQL
+one-shot script exits, the administrator wrapper reconnects, restores
+`NOLOGIN`, and verifies the active-session count. PostgreSQL
 documents `LOGIN`/`NOLOGIN` and the `CREATEROLE` plus `ADMIN OPTION` requirements
 for modifying a non-superuser role; Azure Flexible Server is managed and does
 not grant customers true superuser access. The exact production administrator
@@ -76,39 +79,62 @@ for `scrolith_migrator`, but its repository-documented configuration uses the
 command or argument override. Starting it is not an invocation of this SQL
 entrypoint and could run migrations. Do not start it.
 
-No dedicated `psql` runner, pinned runner digest, fixed command, secret-reference
-identity/scope, or operator authorization for such a runner is established by
-the issue or this checkout. Container Apps supports per-execution template
-overrides; the caller can replace the job template. Microsoft also warns that
-job-start permissions can be used with such overrides to reference secrets and
-available managed identities. For that reason, neither an ad hoc override of
-the existing migrator job nor broad built-in Jobs Operator/Contributor access
-is approved by this runbook.
+**Proposed operator host, pending review:** reuse the existing
+`ca-pg-role-admin-session` Container App's `psql` container through the already
+used `az containerapp exec` path. Operator-provided evidence showed the app
+Running with no container environment variables and a `psql` image; a prior
+session connected to the canonical database hostname with `sslmode=verify-full`,
+which resolved to `10.40.4.4`. This is historical evidence, not a fresh
+production preflight. Before use, the owner must recheck the app's image,
+command, environment, attached identities, private DNS result, effective
+Container Apps exec permissions, and the identities' Key Vault/ACR scopes. The
+named DBA must be the only person allowed to exec during the change window. The
+container is an interactive shell, so anyone with exec access can run arbitrary
+commands and use identities attached to that container; this host is acceptable
+only if its operator and identity permissions are explicitly trusted and
+reviewed. No new job, job-start permission, identity, secret, or Azure resource
+is proposed by this path.
 
-Before execution, the owner must choose and separately review one concrete
-private path, preferably a dedicated single-purpose `psql` runner with an
-immutable image, fixed allowlisted script, one replica, no retries, bounded
-execution timeout, private-only database connectivity, and no general outbound
-access. Its credential path must be a versioned Key Vault reference for the
-existing migrator connection, resolved only by an explicitly approved identity
-with the narrow secret-read scope. A reviewed wrapper must pass credentials to
-libpq through a protected file/descriptor or an ephemeral mode-`0600`
-`PGPASSFILE`; it must not put the connection URL in a `psql -d` argument, a
-general environment dump, shell history, logs, artifacts, or diagnostics. No
-such wrapper is present or approved in this checkout, so the secret-to-libpq
-handoff is also unresolved. Its start authority must be restricted to the
-named, trusted operator and reviewed workflow; no unreviewed
-execution-template override is permitted. Alternatively, the owner may identify
-an already-approved private operator host and secure prompt-based credential
-path and provide evidence that it meets these same controls.
+The proposed helper pair is intended for that interactive host. The
+`run-production-language-preferences-admin-session.sh` wrapper accepts only
+`open` or `close`, fixes the administrator connection to the recorded
+`scrolith_bootstrap` login and canonical target, forces `verify-full` TLS, and
+uses psql's hidden `-W` prompt. It blocks the default `.pgpass` and inherited
+credential environment variables. Its SQL scripts verify the marker-recorded
+administrator identity, `CREATEROLE`, the exact admin-only migrator membership,
+the migrator's non-elevated attributes, and visibility of all active sessions.
+The fresh Inspector separately confirms that no unexpected membership exists.
+`open` changes only the migrator's `LOGIN` flag; `close` restores `NOLOGIN` and
+fails if any other migrator session remains. It does not set or rotate a
+password, grant a membership, or terminate sessions.
+
+The `run-production-language-preferences-change.sh` wrapper accepts only
+`apply` or `rollback`, downloads the guarded SQL files from the fixed PR #185
+procedure commit, verifies each SHA-256, and forces the canonical host,
+database, login, and `verify-full` TLS settings. It prompts for the existing
+versioned Key Vault `DATABASE_URL` with terminal echo disabled, validates that
+the URI names only the expected production target and `scrolith_migrator`, and
+writes the decoded password only to an ephemeral mode-`0600` `PGPASSFILE`. It
+does not pass the URI/password as a command-line argument, export it as an
+environment variable, or print it to logs. The file is removed on exit or
+signal. The helper does not fetch the secret itself; only the named operator
+may retrieve the approved secret version in Azure Portal and paste it at the
+hidden prompt. Clear the clipboard afterward.
+
+The helper and this host-based credential handoff are **proposed for review**;
+they are not approved for production use yet. If the fresh host, identity,
+network, exec-permission, SQL-source-hash, or secret-scope check differs from
+the reviewed evidence, stop. Do not replace this path with an ad hoc override
+of the Prisma migrator job. If the owner or reviewer rejects the interactive
+host, a separate dedicated runner design must be reviewed before execution.
 
 The existing job's Key Vault `DATABASE_URL` reference is evidence of a secret
 reference on that job only. Its secret name/version, managed identity, Key Vault
-scope, and suitability for another runner must be confirmed by read-only
-metadata inspection; never retrieve or copy its value for this review. If no
-approved private runner and credential path can be established, **stop here**.
-The database grant itself is narrowly scoped, but the `scrolith_migrator` role
-owns application objects and must not be exposed to an arbitrary command.
+scope, and suitability for the named operator must be confirmed by read-only
+metadata inspection. Never include its value in a review comment, command,
+environment dump, screenshot, artifact, or diagnostic. The database grant is
+narrow, but `scrolith_migrator` owns application objects and must not be exposed
+to an untrusted operator or host.
 
 ## Preconditions and abort conditions
 
@@ -119,8 +145,8 @@ enabling login, freshly run the read-only inspector and preserve a redacted
 report. Abort unless all of the following match the reviewed procedure:
 
 1. The connected target is database `scrolith`, the canonical host resolves
-   privately from the approved runner, PostgreSQL is 17, and TLS verifies the
-   hostname. The inspector's SQL TLS flag alone does not verify the certificate
+   privately from the approved operator host, PostgreSQL is 17, and TLS verifies
+   the hostname. The inspector's SQL TLS flag alone does not verify the certificate
    hostname; the client must enforce `verify-full`.
 2. Exactly one finalized policy marker matches
    `7a331e133e0a560652ca77c0d9975d4cbf3bef0e`; all **143** migrations are
@@ -135,12 +161,20 @@ report. Abort unless all of the following match the reviewed procedure:
    Table-wide User `UPDATE`, `DELETE`, `TRUNCATE`, unexpected column updates,
    and PUBLIC User ACL entries remain absent.
 5. The operator identity is the marker's approved administrator and currently
-   has the required role-management authority. A separate administrator
-   connection is ready to restore `NOLOGIN`; its credential is not placed in
-   the runner.
-6. The dedicated execution path is pinned, private, single-run, command-fixed,
-   has no active execution, and exposes only the approved secret reference. The
-   ordinary Prisma migration job is stopped and is not used for this grant.
+   has the required role-management authority. The operator has the approved
+   admin credential available for psql's hidden prompt; it is never placed in
+   command arguments, environment variables, or a helper file. The change
+   session's versioned migrator URL is separately available for its hidden
+   prompt. The admin role can inspect all active sessions through membership in
+   `pg_read_all_stats` or `pg_monitor`. The owner has confirmed a second admin
+   connection can be opened to restore `NOLOGIN` if the first operator process
+   fails.
+6. The reviewed `ca-pg-role-admin-session` host still matches its approved
+   image, command, environment, and identity state; only the named DBA can exec;
+   the host resolves the canonical database FQDN privately and verifies TLS.
+   Its attached identities have only the reviewed ACR and secret scopes. No
+   other operator session is active, and the ordinary Prisma migration job is
+   not used for this grant.
 
 Any target, marker, ledger, owner, role, membership, ACL, TLS, runner, or secret
 metadata mismatch is an abort. Do not repair drift ad hoc, re-run bootstrap,
@@ -149,9 +183,10 @@ continue after an ambiguous/partial result.
 
 ## Apply procedure contract (pending approval)
 
-This section records the parameters required by the reviewed script; it is not
-a ready-to-run production command. Execution remains blocked until the owner and
-reviewer approve the exact runner and operator identity above.
+This section records the parameters required by the reviewed scripts; it is
+not an authorization to run them. Execution remains blocked until the owner and
+reviewer approve the exact host, wrappers, operator identity, and credential
+handoff above.
 
 The approved `psql` process must use `-X`, `ON_ERROR_STOP=1`, libpq
 `PGSSLMODE=verify-full`, `PGSSLROOTCERT=<approved current root CA bundle>`,
@@ -166,33 +201,110 @@ the canonical host, and the script file from exact source commit
 | `expected_source_commit` | `c3f5a072b26dc404b7003f652e2ee28075c8aabd` |
 | `expected_policy_source_commit` | `7a331e133e0a560652ca77c0d9975d4cbf3bef0e` |
 
-Connection properties must resolve to `-U scrolith_migrator -d scrolith` and
-`current_user` must be confirmed as `scrolith_migrator` immediately before the
-entrypoint. No password, URL, or access token may be passed as a command-line
-argument. The script includes the production target guard and shared preflight;
-it verifies the complete baseline, grants exactly the three listed column
-privileges in a transaction, rechecks the ACL, and commits only if assertions
-pass. Do not execute the helper preflight by itself as a substitute for the
-guarded entrypoint.
+Fetch all required scripts from the exact merged helper-PR commit recorded in
+the approved change record, never a branch or mutable tag. Keep the SQL files,
+AWK parser, and wrappers together in a private mode-`0700` directory on the
+approved host. After the owner and reviewer approve this exact path, open two
+Cloud Shell terminals and attach both to the existing private psql container.
+Keep one terminal available for the administrator wrapper while the other runs
+the migrator wrapper. Fetch the reviewed files in the operator terminal:
+
+```sh
+sub_id='d256e51d-950a-4141-9209-462302844a14'
+rg='rg-scrolith-sea-prod'
+operator_commit='<exact merged helper-PR commit from the approved change record>'
+work='/tmp/scrolith-language-preferences-change'
+
+az account set --subscription "$sub_id"
+az containerapp exec \
+  --subscription "$sub_id" \
+  --resource-group "$rg" \
+  --name 'ca-pg-role-admin-session' \
+  --container 'psql'
+```
+
+Then, inside the container shell:
+
+```sh
+set -eu
+umask 077
+operator_commit='<exact merged helper-PR commit from the approved change record>'
+work='/tmp/scrolith-language-preferences-change'
+mkdir -m 700 -p "$work"
+cd "$work"
+base="https://raw.githubusercontent.com/scrolith-social/scrolith/$operator_commit/deploy/postgres"
+for file in \
+  scrolith-production-target-guard.sql \
+  scrolith-production-migrator-session-open.sql \
+  scrolith-production-migrator-session-close.sql \
+  run-production-language-preferences-admin-session.sh \
+  run-production-language-preferences-change.sh \
+  production-migrator-url-to-pgpass.awk
+do
+  /bin/busybox wget -q -O "$file" "$base/$file"
+done
+chmod 600 ./*
+```
+
+Replace the placeholder only with the 40-character commit recorded in the
+approved change record. Do not put credentials in these commands or shell
+history. The approved sequence is:
+
+1. Complete the fresh read-only Inspector and host/identity checks above. Keep
+   a separate terminal available for the admin wrapper so `NOLOGIN` can be
+   restored if the migrator connection or SQL process fails.
+2. Run `sh run-production-language-preferences-admin-session.sh open`. At
+   psql's hidden prompt, enter the current approved DBA password. Continue only
+   if the guarded script reports the temporary `LOGIN` transition committed.
+3. Run `sh run-production-language-preferences-change.sh apply`. At the hidden
+   prompt, enter the exact versioned migrator `DATABASE_URL` value from the
+   approved Key Vault secret version. Do not type it at the normal shell prompt
+   or put it in a command. The helper fixes
+   `-U scrolith_migrator -d scrolith`,
+   `verify-full` TLS, and both source/marker SHAs. The guarded entrypoint
+   verifies the full baseline, grants only the three listed column privileges
+   in a transaction, rechecks the ACL, and commits only if every assertion
+   passes.
+4. Immediately run `sh run-production-language-preferences-admin-session.sh close`
+   and enter the DBA password at psql's hidden prompt. Require `NOLOGIN` to be
+   restored and zero remaining migrator sessions. If the wrapper reports any
+   session remains or any post-close check fails, keep the incident open,
+   independently confirm `rolcanlogin = false`, and drain sessions only under
+   the pre-approved DBA session-management procedure. The close script commits
+   `NOLOGIN` before its post-close checks, so a nonzero result does not imply
+   that the login flag is still enabled.
+5. Run the read-only Inspector again and complete the synthetic-account check
+   in **Post-change verification**.
+6. Remove the downloaded scripts from the interactive container with
+   `cd / && rm -rf /tmp/scrolith-language-preferences-change`, then exit both
+   container sessions.
+
+For an explicitly approved rollback, first perform a fresh Inspector check,
+then repeat the same `open` → `rollback` → `close` sequence. Do not run both
+`apply` and `rollback` in one login window. On any failure or ambiguous result,
+run `close` immediately; do not retry apply until the owner reviews the
+read-only state. Do not execute the shared preflight by itself as a substitute
+for the guarded entrypoint.
 
 ## Restore and verify `NOLOGIN`
 
-Keep the separate authorized administrator connection open before temporarily
-enabling migrator login. The operator must restore `NOLOGIN` immediately on
-success, failure, timeout, or unexpected output. `NOLOGIN` prevents new
-connections; it does **not** terminate sessions already connected. After
-stopping/confirming the runner process has exited, the administrator must
-terminate any remaining `scrolith_migrator` sessions using only the approved
-session-management authority, then verify:
+Keep a separate administrator terminal available before temporarily enabling
+migrator login; the admin wrapper opens a new psql connection for each action.
+The operator must restore `NOLOGIN` immediately on success, failure, timeout,
+or unexpected output. `NOLOGIN` prevents new connections; it does **not**
+terminate sessions already connected. After stopping/confirming the change
+wrapper process has exited, the administrator must terminate any remaining
+`scrolith_migrator` sessions using only the approved session-management
+authority, then verify:
 
 - `pg_roles.rolcanlogin = false` for `scrolith_migrator`;
 - `pg_stat_activity` contains no sessions with `usename = 'scrolith_migrator'`;
-- the runner execution is stopped/completed and no retry is scheduled.
+- the change wrapper process is stopped/completed and no retry is scheduled.
 
-If the administrator session is lost, the runner is interrupted, or a migrator
-session cannot be drained, use the separately named DBA recovery contact and
-keep the change open. Do not claim closure based only on a successful SQL file
-exit code. PostgreSQL role login has no automatic short-lived lease in this
+If admin authentication becomes unavailable, a change wrapper is interrupted,
+or a migrator session cannot be drained, use the separately named DBA recovery
+contact and keep the change open. Do not claim closure based only on a successful
+SQL file exit code. PostgreSQL role login has no automatic short-lived lease in this
 procedure; the 15-minute bound depends on the operator restoring it and is not
 enforced by the SQL grant script.
 
@@ -200,7 +312,7 @@ enforced by the SQL grant script.
 
 - **Before login is enabled:** no database change has been made; cancel the
   window.
-- **Login enabled, script not committed:** stop the runner, restore `NOLOGIN`,
+- **Login enabled, script not committed:** stop the change wrapper, restore `NOLOGIN`,
   drain and verify sessions. The apply entrypoint uses `ON_ERROR_STOP` and a
   transaction around the grant and post-grant assertions; a failed transaction
   must not be retried until the owner reviews its redacted failure state.
@@ -242,7 +354,7 @@ and follow the failure path above.
 ## Evidence to retain
 
 Record the change ticket, operator/reviewer identities, approved window, exact
-source commit and SQL file hashes, runner image digest and execution identifier,
+helper PR head SHA and SQL file hashes, operator-host image/identity evidence,
 target host/database, PostgreSQL version, TLS verification result, marker SHA,
 143-migration summary, role states before/after, active-session count, ACL
 before/after summaries, script exit status, synthetic flow result, and redacted
@@ -254,10 +366,12 @@ application rows, request bodies, and unredacted connection diagnostics.
 1. Approve or reject temporary direct `LOGIN` for `scrolith_migrator`; confirm
    the exact marker-recorded DBA identity has the required Azure Flexible Server
    and PostgreSQL role authority. Do not add `SET ROLE` membership.
-2. Identify and approve a concrete private `psql` runner/host, immutable source,
-   fixed command, secret-reference identity/scope/version, network restrictions,
-   operator start permissions, and fail-safe recovery contact. The current
-   Prisma migration job is not that runner.
+2. Approve or reject `ca-pg-role-admin-session` as the private operator host.
+   Verify its immutable image, command, environment, attached identity scopes,
+   private DNS/TLS result, named-operator exec permissions, and the hidden
+   `psql -W` and prompt-to-`PGPASSFILE` handoffs. If rejected, require a
+   separately reviewed dedicated runner. The current Prisma migration job is
+   not a SQL runner.
 3. Approve the proposed 15-minute login window and 30-minute overall window,
    including who will restore `NOLOGIN` and drain sessions if the operator or
    runner fails.

@@ -32,7 +32,9 @@ const scriptNames = [
   'scrolith-production-user-language-preferences-inspect.sql',
   'scrolith-production-user-language-preferences-apply.sql',
   'scrolith-production-user-language-preferences-preflight.sql',
-  'scrolith-production-user-language-preferences-rollback.sql'
+  'scrolith-production-user-language-preferences-rollback.sql',
+  'scrolith-production-migrator-session-open.sql',
+  'scrolith-production-migrator-session-close.sql'
 ];
 
 const redact = (value) => String(value)
@@ -204,7 +206,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       'exec', '-i', '-e', 'PGSSLMODE=require', containerName,
       'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-d', 'postgres'
     ], {
-      input: `CREATE ROLE azure_pg_admin NOLOGIN;\nCREATE ROLE synthetic_bootstrap_admin LOGIN CREATEROLE CREATEDB NOINHERIT;\nGRANT azure_pg_admin TO synthetic_bootstrap_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;\nCREATE DATABASE scrolith OWNER synthetic_bootstrap_admin;\n`
+      input: `CREATE ROLE azure_pg_admin NOLOGIN;\nCREATE ROLE synthetic_bootstrap_admin LOGIN CREATEROLE CREATEDB NOINHERIT;\nGRANT azure_pg_admin TO synthetic_bootstrap_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;\nGRANT pg_read_all_stats TO synthetic_bootstrap_admin;\nCREATE DATABASE scrolith OWNER synthetic_bootstrap_admin;\n`
     });
 
     const normalDir = await makeSqlCopy('role-sql-normal');
@@ -800,7 +802,26 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       ['expected_source_commit', incrementalReleaseSha],
       ['expected_policy_source_commit', sourceSha]
     ]);
-    psql('restore migrator NOLOGIN after disposable existing-database permission test', 'synthetic_bootstrap_admin', 'scrolith', 'ALTER ROLE scrolith_migrator NOLOGIN;');
+    psql('set migrator NOLOGIN before disposable temporary-session test', 'synthetic_bootstrap_admin', 'scrolith', 'ALTER ROLE scrolith_migrator NOLOGIN;');
+    assert.equal(query('verify session test starts from the expected NOLOGIN baseline', 'synthetic_bootstrap_admin', `SELECT rolcanlogin::text FROM pg_roles WHERE rolname='scrolith_migrator';`), 'false');
+    psqlFile('open a temporary direct migrator login with the guarded admin session script', 'synthetic_bootstrap_admin', `${normalDir}/scrolith-production-migrator-session-open.sql`, [
+      ['expected_policy_source_commit', sourceSha]
+    ]);
+    assert.equal(query('verify only the migrator login flag changed after open', 'synthetic_bootstrap_admin', `
+      SELECT string_agg(rolname || '=' || CASE WHEN rolcanlogin THEN 'LOGIN' ELSE 'NOLOGIN' END, ',' ORDER BY rolname)
+        FROM pg_roles WHERE rolname IN ('scrolith_runtime','scrolith_migrator','scrolith_backup');
+    `), 'scrolith_backup=NOLOGIN,scrolith_migrator=LOGIN,scrolith_runtime=LOGIN');
+    const duplicateOpen = docker('reject opening a second temporary migrator login window', psqlArgs('synthetic_bootstrap_admin', 'scrolith', [
+      '-v', `expected_policy_source_commit=${sourceSha}`,
+      '-f', `${normalDir}/scrolith-production-migrator-session-open.sql`
+    ]), { expectFailure: true });
+    assert.match(duplicateOpen.output, /migrator role state differs from the expected NOLOGIN baseline/);
+    assert.equal(query('verify rejected duplicate open keeps the existing LOGIN state unchanged', 'synthetic_bootstrap_admin', `SELECT rolcanlogin::text FROM pg_roles WHERE rolname='scrolith_migrator';`), 'true');
+    psqlFile('restore migrator NOLOGIN and verify zero sessions with the guarded close script', 'synthetic_bootstrap_admin', `${normalDir}/scrolith-production-migrator-session-close.sql`, [
+      ['expected_policy_source_commit', sourceSha]
+    ]);
+    assert.equal(query('verify the close script restored migrator NOLOGIN', 'synthetic_bootstrap_admin', `SELECT rolcanlogin::text FROM pg_roles WHERE rolname='scrolith_migrator';`), 'false');
+    resultSummary.migratorSessionTransition = 'guarded open changed only migrator LOGIN; duplicate open was rejected; guarded close committed NOLOGIN and verified zero remaining migrator sessions';
     psql('runtime can update exactly the three language-preference fields after the increment', 'scrolith_runtime', 'scrolith', `
       UPDATE public."User" SET "understoodLanguages"="understoodLanguages",
         "languagePreferencesConfirmed"="languagePreferencesConfirmed",
