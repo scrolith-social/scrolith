@@ -24,8 +24,15 @@ ARG VITE_INSTANT_GRAPH_ENABLED=false
 
 RUN npm run build -- --base=/
 
-# Official Nginx 1.30.8 on Alpine 3.24; immutable linux/amd64 manifest digest.
-FROM nginx:1.30.8-alpine3.24@sha256:0616b208d25086f7a903e993626c56193787307fec4423bf7d3ce77194d2b1c5 AS runtime
+# Official Alpine 3.24.4 linux/amd64 manifest digest, verified in Docker
+# Library's repo-info. Nginx 1.30.8-r0 is installed from signed Alpine
+# v3.24/main x86_64 APKs below; its package source commit is
+# fef45c5886183b25b05b2eb14885d6d62040bb29. APK signatures and SHA-512 hashes
+# are verified during the build. This avoids inheriting unrelated upstream
+# Dockerfile history from the official Nginx image.
+# Provenance: https://github.com/docker-library/repo-info/blob/master/repos/alpine/tag-details.md
+# https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/nginx
+FROM alpine:3.24.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b AS runtime
 
 # Pin the official Alpine v3.24 package archives by SHA-512. The fixed-version
 # URLs are immutable package artifacts; using an empty APK repository list avoids
@@ -44,12 +51,16 @@ RUN set -eux; \
     return 1; \
   }; \
   test "$(apk --print-arch)" = "x86_64"; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/nginx-1.30.8-r0.apk /tmp/nginx-1.30.8-r0.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/pcre2-10.49-r0.apk /tmp/pcre2-10.49-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zlib-1.4-r0.apk /tmp/zlib-1.4-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxslt-1.1.43-r4.apk /tmp/libxslt-1.1.43-r4.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-2.13.9-r5.apk /tmp/libxml2-2.13.9-r5.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libexpat-2.11.0-r0.apk /tmp/libexpat-2.11.0-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.9-r1.apk /tmp/libssl3-3.5.9-r1.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk; \
+  echo '2C32E7A8771D468DBB05738779E5DCB992CB46C655F8DB459B509A08DAE9A9FCE942E6321EFE7635E0A43CA1CE9E92C67068E6123C798E8C552F937726DF4949  /tmp/nginx-1.30.8-r0.apk' | sha512sum -c -; \
+  echo 'F62D0F11946845D5D1D43FF9A14D1ED69CE5601742CD65783D060ACEBF55999A2813A701C794C47FC25FFA0E03B39481302FD2A20EDB22340E672A9F80795C5A  /tmp/pcre2-10.49-r0.apk' | sha512sum -c -; \
   echo '34F0FEE4793044C61680139BDAF635D425E25FF3A363FD3B516FE43882A35AC2361C881257748870CE9DF08B5A1352932106C73295DE097D830C6DD0A45D7F59  /tmp/zlib-1.4-r0.apk' | sha512sum -c -; \
   echo '682BAF3D62F2CA2DD28C09DE72627E3967BBE9AD13D87CE3B0AF1940BF400F2BF43039B78D422A389C31E497E24C59F71E2B020FC6811D8FAAB7A8D9695C6145  /tmp/libxslt-1.1.43-r4.apk' | sha512sum -c -; \
   echo 'EB934C534299DB9E4A3FA8A113FA52E765C80439834CB1BBF3F54A80222B947E500EA4CA91F419C99633B96B7C27FC97E9D0391AF240D8006DF1C16AA40CFAC1  /tmp/libxml2-2.13.9-r5.apk' | sha512sum -c -; \
@@ -57,23 +68,31 @@ RUN set -eux; \
   echo 'A0B0CC88EC040D18AE8373C240A10132E3D21A7350FAEFC54327D21DC739D17CC773D68D2D0667174B64B2F1A5610AB61DC8B7317D0E0714723D275A41B38636  /tmp/libssl3-3.5.9-r1.apk' | sha512sum -c -; \
   echo '605130CBC99DAB98DE459BDDCAD4DDEC8B1AD963FE438EEA593A28858B4144F90A154E295C08FAD7E176B3D978B2408EF3F327BDF7215790B4F37EB947FCBE3B  /tmp/libcrypto3-3.5.9-r1.apk' | sha512sum -c -; \
   apk --repositories-file /dev/null add --no-cache \
+    /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
     /tmp/libexpat-2.11.0-r0.apk \
     /tmp/libssl3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk; \
   apk list -I | grep -F 'zlib-1.4-r0 '; \
+  apk list -I | grep -F 'nginx-1.30.8-r0 '; \
+  apk list -I | grep -F 'pcre2-10.49-r0 '; \
   apk list -I | grep -F 'libxslt-1.1.43-r4 '; \
   apk list -I | grep -F 'libxml2-2.13.9-r5 '; \
   apk list -I | grep -F 'libexpat-2.11.0-r0 '; \
   apk list -I | grep -F 'libssl3-3.5.9-r1 '; \
   apk list -I | grep -F 'libcrypto3-3.5.9-r1 '; \
-  rm -f /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
+  rm -f /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
+    /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
     /tmp/libexpat-2.11.0-r0.apk \
     /tmp/libssl3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk
 
-COPY deploy/nginx/frontend.conf /etc/nginx/conf.d/default.conf
+# Alpine's packaged nginx.conf loads virtual hosts from http.d (conf.d is a
+# root-context include), so place the frontend server block in http.d.
+COPY deploy/nginx/frontend.conf /etc/nginx/http.d/default.conf
 COPY --from=build /workspace/geezle/dist /usr/share/nginx/html
 
 RUN mkdir -p /var/cache/nginx /var/log/nginx /var/lib/nginx /run \
+  && ln -sf /dev/stdout /var/log/nginx/access.log \
+  && ln -sf /dev/stderr /var/log/nginx/error.log \
   && chown -R nginx:nginx /var/cache/nginx /var/log/nginx /var/lib/nginx /run /usr/share/nginx/html
 
 USER nginx

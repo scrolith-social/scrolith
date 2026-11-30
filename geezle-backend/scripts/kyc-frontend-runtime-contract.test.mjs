@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const dockerfile = readFileSync(
+  resolve(repositoryRoot, 'deploy/docker/frontend.Dockerfile'),
+  'utf8',
+);
+const runInstructions = [];
+let currentRunInstruction = '';
+let readingRunInstruction = false;
+
+for (const line of dockerfile.split(/\r?\n/)) {
+  if (!readingRunInstruction && /^\s*RUN\b/.test(line)) {
+    currentRunInstruction = line;
+    readingRunInstruction = /\\\s*$/.test(line);
+  } else if (readingRunInstruction) {
+    currentRunInstruction += `\n${line}`;
+    readingRunInstruction = /\\\s*$/.test(line);
+  }
+
+  if (currentRunInstruction && !readingRunInstruction) {
+    runInstructions.push(currentRunInstruction);
+    currentRunInstruction = '';
+  }
+}
+
+test('frontend runtime uses the pinned Alpine base and signed, hash-pinned Nginx packages', () => {
+  assert.match(
+    dockerfile,
+    /^FROM alpine:3\.24\.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b AS runtime$/m,
+  );
+  assert.doesNotMatch(runInstructions.join('\n'), /\bcd\s+\S+/i);
+  assert.match(dockerfile, /apk --repositories-file \/dev\/null add --no-cache/);
+  assert.doesNotMatch(dockerfile, /--allow-untrusted|--no-check-certificate/);
+
+  const pinnedPackages = new Map([
+    [
+      'nginx-1.30.8-r0.apk',
+      '2C32E7A8771D468DBB05738779E5DCB992CB46C655F8DB459B509A08DAE9A9FCE942E6321EFE7635E0A43CA1CE9E92C67068E6123C798E8C552F937726DF4949',
+    ],
+    [
+      'pcre2-10.49-r0.apk',
+      'F62D0F11946845D5D1D43FF9A14D1ED69CE5601742CD65783D060ACEBF55999A2813A701C794C47FC25FFA0E03B39481302FD2A20EDB22340E672A9F80795C5A',
+    ],
+  ]);
+
+  for (const [filename, checksum] of pinnedPackages) {
+    assert.match(
+      dockerfile,
+      new RegExp(`${checksum}\\s+/tmp/${filename.replaceAll('.', '\\.')}`),
+      `${filename} must retain its reviewed SHA-512 checksum`,
+    );
+    assert.match(dockerfile, new RegExp(`/v3\\.24/main/x86_64/${filename.replaceAll('.', '\\.')}`));
+    assert.match(dockerfile, new RegExp(`/tmp/${filename.replaceAll('.', '\\.')}`));
+  }
+});
+
+test('Alpine Nginx loads the site config and retains the unprivileged health contract', () => {
+  assert.match(
+    dockerfile,
+    /COPY deploy\/nginx\/frontend\.conf \/etc\/nginx\/http\.d\/default\.conf/,
+  );
+  assert.match(dockerfile, /ln -sf \/dev\/stdout \/var\/log\/nginx\/access\.log/);
+  assert.match(dockerfile, /ln -sf \/dev\/stderr \/var\/log\/nginx\/error\.log/);
+  assert.match(dockerfile, /^USER nginx$/m);
+  assert.match(dockerfile, /^EXPOSE 8080$/m);
+  assert.match(dockerfile, /HEALTHCHECK[\s\S]*?http:\/\/127\.0\.0\.1:8080\//);
+  assert.match(dockerfile, /CMD \["nginx", "-g", "daemon off;"\]/);
+});
