@@ -91,12 +91,16 @@ immutable image, fixed allowlisted script, one replica, no retries, bounded
 execution timeout, private-only database connectivity, and no general outbound
 access. Its credential path must be a versioned Key Vault reference for the
 existing migrator connection, resolved only by an explicitly approved identity
-with the narrow secret-read scope. The runner must not place the URL/password in
-arguments, shell history, logs, artifacts, or diagnostics. Its start authority
-must be restricted to the named, trusted operator and reviewed workflow; no
-unreviewed execution-template override is permitted. Alternatively, the owner
-may identify an already-approved private operator host and secure prompt-based
-credential path and provide evidence that it meets these same controls.
+with the narrow secret-read scope. A reviewed wrapper must pass credentials to
+libpq through a protected file/descriptor or an ephemeral mode-`0600`
+`PGPASSFILE`; it must not put the connection URL in a `psql -d` argument, a
+general environment dump, shell history, logs, artifacts, or diagnostics. No
+such wrapper is present or approved in this checkout, so the secret-to-libpq
+handoff is also unresolved. Its start authority must be restricted to the
+named, trusted operator and reviewed workflow; no unreviewed
+execution-template override is permitted. Alternatively, the owner may identify
+an already-approved private operator host and secure prompt-based credential
+path and provide evidence that it meets these same controls.
 
 The existing job's Key Vault `DATABASE_URL` reference is evidence of a secret
 reference on that job only. Its secret name/version, managed identity, Key Vault
@@ -149,8 +153,9 @@ This section records the parameters required by the reviewed script; it is not
 a ready-to-run production command. Execution remains blocked until the owner and
 reviewer approve the exact runner and operator identity above.
 
-The approved `psql` process must use `-X`, `ON_ERROR_STOP=1`, `verify-full`
-against the canonical FQDN, and the script file from exact source commit
+The approved `psql` process must use `-X`, `ON_ERROR_STOP=1`, libpq
+`PGSSLMODE=verify-full`, `PGSSLROOTCERT=<approved current root CA bundle>`,
+the canonical host, and the script file from exact source commit
 `c3f5a072b26dc404b7003f652e2ee28075c8aabd`. It must invoke only
 `scrolith-production-user-language-preferences-apply.sql` with:
 
