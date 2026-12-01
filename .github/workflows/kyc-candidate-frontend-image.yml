@@ -25,7 +25,7 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       REGISTRY: scrolithkyccand20261126.azurecr.io
       IMAGE_REPOSITORY: scrolith/kyc-frontend-candidate
-      SOURCE_ROOT_SHA: 804336d6b5915c42261cd3336ee86ff1fa31b937
+      SOURCE_ROOT_SHA: e97a565914263981dc838ca33462a8165399090f
       SOURCE_FRONTEND_SHA: 48d807666e4d59477e931c5452dd6f80a8f9740f
 
     defaults:
@@ -45,7 +45,7 @@ jobs:
       - name: Check out the exact approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 804336d6b5915c42261cd3336ee86ff1fa31b937
+          ref: e97a565914263981dc838ca33462a8165399090f
           path: source
           fetch-depth: 0
           submodules: false
