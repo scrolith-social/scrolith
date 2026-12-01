@@ -36,8 +36,21 @@ RUN set -eux; \
     test -r /etc/ssl/certs/ca-certificates.crt; \
     apk info -e postgresql17-client >/dev/null; \
     apk info -e ca-certificates-bundle >/dev/null; \
-    apk info -v libcrypto3 | grep -Fx "libcrypto3-${openssl_version}"; \
-    apk info -v libssl3 | grep -Fx "libssl3-${openssl_version}"; \
+    assert_apk_version() { \
+      awk -v package="$1" -v version="$2" ' \
+        /^P:/ { installed_package = substr($0, 3) } \
+        /^V:/ { installed_version = substr($0, 3) } \
+        /^$/ { \
+          if (installed_package == package && installed_version == version) matches++; \
+          installed_package = ""; installed_version = ""; \
+        } \
+        END { \
+          if (installed_package == package && installed_version == version) matches++; \
+          exit matches == 1 ? 0 : 1; \
+        }' /lib/apk/db/installed; \
+    }; \
+    assert_apk_version libcrypto3 "$openssl_version"; \
+    assert_apk_version libssl3 "$openssl_version"; \
     if apk info -e postgresql17 >/dev/null 2>&1; then exit 1; fi; \
     test ! -e /usr/libexec/postgresql17/postgres; \
     addgroup -S -g 10001 scrolith-inspector; \

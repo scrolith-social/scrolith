@@ -104,8 +104,9 @@ test('inspector image is a pinned non-root PostgreSQL 17 client-only runtime', a
   assert.match(dockerfile, /libcrypto3_sha512[\s\S]*sha512sum -c -/);
   assert.match(dockerfile, /libssl3_sha512[\s\S]*sha512sum -c -/);
   assert.match(dockerfile, /apk add --no-cache[\s\S]*"\$openssl_apk_dir\/libcrypto3\.apk"[\s\S]*"\$openssl_apk_dir\/libssl3\.apk"/);
-  assert.match(dockerfile, /apk info -v libcrypto3 \| grep -Fx "libcrypto3-\$\{openssl_version\}"/);
-  assert.match(dockerfile, /apk info -v libssl3 \| grep -Fx "libssl3-\$\{openssl_version\}"/);
+  assert.match(dockerfile, /assert_apk_version\(\)[\s\S]*\/lib\/apk\/db\/installed/);
+  assert.match(dockerfile, /assert_apk_version libcrypto3 "\$openssl_version"/);
+  assert.match(dockerfile, /assert_apk_version libssl3 "\$openssl_version"/);
   assert.doesNotMatch(dockerfile, /--allow-untrusted|--no-check-certificate/);
   assert.doesNotMatch(dockerfile, /3\.5\.9-r[01]/);
   assert.match(dockerfile, /"zlib=\$\{ZLIB_RUNTIME_VERSION\}"/);
