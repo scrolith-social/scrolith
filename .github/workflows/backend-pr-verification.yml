@@ -76,6 +76,23 @@ jobs:
           cache: npm
           cache-dependency-path: geezle-backend/package-lock.json
 
+      - name: Check the KYC frontend runtime Dockerfile contract
+        run: node --test scripts/kyc-frontend-runtime-contract.test.mjs
+
+      - name: Build the candidate frontend image without publishing
+        working-directory: .
+        run: |
+          set -euo pipefail
+          docker build --pull --no-cache --progress=plain \
+            --build-arg VITE_API_URL=http://127.0.0.1:5000/api \
+            --build-arg VITE_BACKEND_URL=http://127.0.0.1:5000 \
+            --build-arg VITE_SCROLITH_ENV=ci \
+            --build-arg VITE_PUBLIC_APP_DOMAIN=kyc-candidate.invalid \
+            --build-arg VITE_MESSAGES_TRACE_DEBUG=false \
+            --build-arg VITE_INSTANT_GRAPH_ENABLED=false \
+            --tag "scrolith-kyc-frontend-pr:${GITHUB_SHA}" \
+            --file deploy/docker/frontend.Dockerfile .
+
       - name: Install locked dependencies without install scripts
         run: npm ci --registry=https://registry.npmjs.org --fetch-retries=5 --fetch-retry-factor=2 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000 --ignore-scripts --no-audit --fund=false
 
