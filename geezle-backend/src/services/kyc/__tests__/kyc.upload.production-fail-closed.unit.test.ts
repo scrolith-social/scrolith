@@ -29,10 +29,10 @@ jest.mock('../kyc.storage.service', () => ({
 
 import prisma from '../../../utils/prismaClient';
 import { scanBufferWithClamAv } from '../kyc.clamav.service';
-import { promoteKycObject } from '../kyc.storage.service';
+import { moveToRejectedNamespace, promoteKycObject, uploadKycObject } from '../kyc.storage.service';
 import { processKycSecureUpload } from '../kyc.upload.service';
 
-describe('production KYC upload scanner outage policy', () => {
+describe('production KYC upload persists bytes only after a clean scanner verdict', () => {
   const originalEnv = { ...process.env };
 
   beforeEach(() => {
@@ -48,6 +48,10 @@ describe('production KYC upload scanner outage policy', () => {
       id: 'synthetic-kyc-document',
       status: 'pending'
     });
+    (uploadKycObject as jest.Mock).mockResolvedValue({
+      objectKey: 'kyc/quarantine/synthetic-object',
+      sha256: 'a'.repeat(64)
+    });
     (scanBufferWithClamAv as jest.Mock).mockResolvedValue({
       clean: false,
       infected: false,
@@ -61,7 +65,7 @@ describe('production KYC upload scanner outage policy', () => {
     process.env = { ...originalEnv };
   });
 
-  test('does not promote or accept a quarantined file when scanner is unavailable', async () => {
+  test('scanner outage rejects before creating a document or persisting any object', async () => {
     const harmlessPdfFixture = Buffer.from('%PDF-1.4\nsynthetic test fixture\n%%EOF\n');
 
     await expect(
@@ -74,14 +78,86 @@ describe('production KYC upload scanner outage policy', () => {
       })
     ).rejects.toMatchObject({ code: 'SCANNER_UNAVAILABLE', status: 503 });
 
-    expect(prisma.kYCDocument.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          quarantineStatus: 'SCAN_FAILED',
-          scanStatus: 'SCAN_FAILED'
-        })
-      })
-    );
+    expect(scanBufferWithClamAv).toHaveBeenCalledTimes(1);
+    expect(uploadKycObject).not.toHaveBeenCalled();
+    expect(prisma.kYCDocument.create).not.toHaveBeenCalled();
+    expect(prisma.kYCDocument.update).not.toHaveBeenCalled();
     expect(promoteKycObject).not.toHaveBeenCalled();
+    expect(moveToRejectedNamespace).not.toHaveBeenCalled();
+  });
+
+  test('infected content is rejected and never written to quarantine or rejected storage', async () => {
+    (scanBufferWithClamAv as jest.Mock).mockResolvedValue({
+      clean: false,
+      infected: true,
+      unavailable: false,
+      engine: 'clamav',
+      rawStatus: 'INFECTED',
+      signature: 'Eicar-Test-Signature'
+    });
+
+    await expect(processKycSecureUpload({
+      userId: 'synthetic-user',
+      documentType: 'identity-document',
+      buffer: Buffer.from('%PDF-1.4\nsynthetic EICAR fixture\n%%EOF\n'),
+      claimedMime: 'application/pdf',
+      originalName: 'synthetic-eicar.pdf'
+    })).rejects.toMatchObject({ code: 'MALWARE_DETECTED', status: 422 });
+
+    expect(uploadKycObject).not.toHaveBeenCalled();
+    expect(prisma.kYCDocument.create).not.toHaveBeenCalled();
+    expect(prisma.kYCDocument.update).not.toHaveBeenCalled();
+    expect(moveToRejectedNamespace).not.toHaveBeenCalled();
+    expect(promoteKycObject).not.toHaveBeenCalled();
+  });
+
+  test('clean content follows the existing private quarantine, promotion, and document flow', async () => {
+    (scanBufferWithClamAv as jest.Mock).mockResolvedValue({
+      clean: true,
+      infected: false,
+      unavailable: false,
+      engine: 'clamav',
+      rawStatus: 'CLEAN',
+      definitionVersion: 'synthetic-db'
+    });
+    (prisma.kYCDocument.create as jest.Mock).mockResolvedValue({
+      id: 'synthetic-kyc-document',
+      type: 'identity-document',
+      status: 'pending'
+    });
+    (promoteKycObject as jest.Mock).mockResolvedValue({
+      objectKey: 'kyc/clean/synthetic-object'
+    });
+    (prisma.kYCDocument.update as jest.Mock).mockResolvedValue({
+      id: 'synthetic-kyc-document',
+      type: 'identity-document',
+      status: 'pending',
+      quarantineStatus: 'CLEAN',
+      scanStatus: 'CLEAN',
+      contentType: 'application/pdf',
+      sizeBytes: 44n,
+      metadataStripped: false,
+      width: null,
+      height: null
+    });
+
+    const result = await processKycSecureUpload({
+      userId: 'synthetic-user',
+      documentType: 'identity-document',
+      buffer: Buffer.from('%PDF-1.4\nsynthetic clean fixture\n%%EOF\n'),
+      claimedMime: 'application/pdf',
+      originalName: 'synthetic.pdf'
+    });
+
+    expect(result).toMatchObject({
+      documentId: 'synthetic-kyc-document',
+      status: 'pending',
+      quarantineStatus: 'CLEAN',
+      scanStatus: 'CLEAN'
+    });
+    expect((scanBufferWithClamAv as jest.Mock).mock.invocationCallOrder[0])
+      .toBeLessThan((uploadKycObject as jest.Mock).mock.invocationCallOrder[0]);
+    expect(uploadKycObject).toHaveBeenCalledWith(expect.objectContaining({ namespace: 'quarantine' }));
+    expect(promoteKycObject).toHaveBeenCalledTimes(1);
   });
 });
