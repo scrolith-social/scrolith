@@ -1,28 +1,43 @@
 # Minimal PostgreSQL 17 client-only runner. Pin the official Alpine linux/amd64
-# child manifest and the directly installed client and CA-bundle versions.
+# child manifest, all installed package versions, and the OpenSSL APK artifacts.
 # Alpine v3.24 remains supported through 2028-06-01.
 FROM alpine:3.24.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
 
 ARG POSTGRESQL17_CLIENT_VERSION=17.12-r0
 ARG CA_CERTIFICATES_BUNDLE_VERSION=20261020-r0
-ARG OPENSSL_RUNTIME_VERSION=3.5.9-r1
 ARG ZLIB_RUNTIME_VERSION=1.4-r0
 
 LABEL org.opencontainers.image.title="Scrolith production metadata inspector"
 LABEL org.opencontainers.image.description="Runs only the checked-in read-only Scrolith PostgreSQL inspection report"
 
+# The signed package URLs and their hashes avoid dependence on mirror index timing.
 RUN set -eux; \
+    openssl_version='3.5.10-r0'; \
+    openssl_repository='https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64'; \
+    libcrypto3_sha512='120bf59132e9c31a55bb04ca520621d1a521f3f3936aaa5ccece9de4ed43b7e71326db91b2e5b4cc359e9486b7a526ae0b56bb9971c210ca0371de8ac7f78e17'; \
+    libssl3_sha512='aaabf6a796c42ebe151492b1ac122a839cddb44b5c499bdaaebbb6e9ab11ad744ad43559cd3be9b8ff57c0a97328819447253b16e1cc7e1f6e7473a24533d616'; \
+    test "$(apk --print-arch)" = x86_64; \
+    apk add --no-cache "ca-certificates-bundle=${CA_CERTIFICATES_BUNDLE_VERSION}"; \
+    openssl_apk_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$openssl_apk_dir"' EXIT; \
+    wget -O "$openssl_apk_dir/libcrypto3.apk" \
+      "${openssl_repository}/libcrypto3-${openssl_version}.apk"; \
+    wget -O "$openssl_apk_dir/libssl3.apk" \
+      "${openssl_repository}/libssl3-${openssl_version}.apk"; \
+    printf '%s  %s\n' "$libcrypto3_sha512" "$openssl_apk_dir/libcrypto3.apk" | sha512sum -c -; \
+    printf '%s  %s\n' "$libssl3_sha512" "$openssl_apk_dir/libssl3.apk" | sha512sum -c -; \
     apk add --no-cache \
       "postgresql17-client=${POSTGRESQL17_CLIENT_VERSION}" \
-      "ca-certificates-bundle=${CA_CERTIFICATES_BUNDLE_VERSION}" \
-      "libcrypto3=${OPENSSL_RUNTIME_VERSION}" \
-      "libssl3=${OPENSSL_RUNTIME_VERSION}" \
+      "$openssl_apk_dir/libcrypto3.apk" \
+      "$openssl_apk_dir/libssl3.apk" \
       "zlib=${ZLIB_RUNTIME_VERSION}"; \
     test -x /usr/libexec/postgresql17/psql; \
     psql --version | grep -F "${POSTGRESQL17_CLIENT_VERSION%-r*}"; \
     test -r /etc/ssl/certs/ca-certificates.crt; \
     apk info -e postgresql17-client >/dev/null; \
     apk info -e ca-certificates-bundle >/dev/null; \
+    apk info -v libcrypto3 | grep -Fx "libcrypto3-${openssl_version}"; \
+    apk info -v libssl3 | grep -Fx "libssl3-${openssl_version}"; \
     if apk info -e postgresql17 >/dev/null 2>&1; then exit 1; fi; \
     test ! -e /usr/libexec/postgresql17/postgres; \
     addgroup -S -g 10001 scrolith-inspector; \
