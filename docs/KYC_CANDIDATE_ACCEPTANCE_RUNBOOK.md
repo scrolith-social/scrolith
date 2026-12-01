@@ -14,13 +14,19 @@ This plan is limited to the isolated KYC candidate resources in subscription
 database, Redis, storage, DNS, or identity. The subscription's production apps
 and the separate Scrolitha candidate are out of scope.
 
-The reviewed source pins for this plan are root
-`e97a565914263981dc838ca33462a8165399090f` and frontend submodule
-`48d807666e4d59477e931c5452dd6f80a8f9740f`. The candidate frontend is pinned
-to
-`scrolithkyccand20261126.azurecr.io/scrolith/kyc-frontend-candidate@sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f`.
-Do not replace this digest with a tag or an older image. The frontend source
-allows only the candidate API host
+The PR #201 application baseline at the start of this follow-up is root
+`23e96dd642f5a06580ab4892397b962b54165fed` and frontend submodule
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. This follow-up changes only the
+candidate deployment inputs, validator, tests, and runbook; runtime application
+source is unchanged. Record the exact root commit used for API/migrator image
+build provenance, and keep the frontend source pin at the exact submodule
+commit below. The previously pinned frontend
+digest `sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f`
+was built from older frontend source and is not evidence for PR #201. The PR #201
+frontend image must be built and scanned from the exact submodule commit above.
+Its immutable digest is not yet recorded; the deployment template and parameter
+validator now require that digest plus the exact source commit. Do not use a tag
+or the older digest. The frontend source allows only the candidate API host
 `ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io`.
 The template output must match that exact origin before a browser test; if the
 existing environment's default domain has changed, this frontend image is not
@@ -36,7 +42,7 @@ The read-only inventory checked for this change found:
 | VNet `vnet-kyc-pr179-cand-20261127` | Exists; includes `owner-browser-vm` and private-endpoint subnets |
 | PostgreSQL Flexible Server `scrolithkycpg179sea27` | PostgreSQL 17, Ready, private network, no public access; existing candidate server |
 | Blob account `scrolithkycpr179b27` | Standard LRS, public access disabled, default-deny network, existing private endpoint |
-| Candidate ACR `scrolithkyccand20261126` | Basic, legacy registry permission mode; candidate frontend digest is present |
+| Candidate ACR `scrolithkyccand20261126` | Basic, legacy registry mode; located in separate resource group `rg-scrolith-kyc-private-candidate-20261126`; its previously observed frontend digest is stale for PR #201 |
 | Candidate API, frontend, scanner apps and migrator job | No Container Apps or jobs exist in the candidate resource group |
 | Private browser runner/VM | No VM/runner was found; the subnet exists but is not itself a browser runner |
 
@@ -45,6 +51,14 @@ candidate API, and no candidate scanner is present. Do not send a signup URL
 or begin acceptance requests until the candidate apps are deployed, healthy,
 reachable from an owner-approved private runner, and confirmed not to route to
 production.
+
+The current task's deployment boundary permits resource changes only in
+`rg-scrolith-kyc-pr179-candidate-20261127`. Building/pushing images to the
+candidate ACR would modify a registry in a different resource group. Do not
+publish there or deploy workloads until the owner separately authorizes that
+registry scope or supplies a candidate registry inside the approved resource
+group. The current ACR is also in legacy permission mode; do not change its
+permission mode as part of this acceptance task.
 
 ## Upload retention behavior included in this PR
 
@@ -152,10 +166,12 @@ were **not run** for this PR.
    VNet, PG server, Blob account, or ACR settings. Then deploy this phase only
    after separate owner authorization. No deployment is approved by this PR.
 3. Before workload deployment, obtain reviewed, built, scanned immutable
-   candidate ACR digests for API runtime, migrator, ClamAV, mTLS bridge, and
-   Redis. The currently existing API/scanner images were not verified as built
-   from this root SHA; do not reuse stale images. The FE digest above is already
-   pinned. Provision synthetic candidate secrets in the new per-purpose
+   candidate ACR digests for API runtime, migrator, frontend, ClamAV, mTLS
+   bridge, and Redis. Every application image must have provenance for the
+   exact root source; the frontend provenance must identify submodule commit
+   `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. The currently existing
+   frontend/API/scanner images were not all verified as built from these PR #201
+   pins; do not reuse stale images. Provision synthetic candidate secrets in the new per-purpose
    Key Vaults through the approved secure process. Use TLS-verified PostgreSQL
    URLs for the candidate database only. API runtime and migrator must have
    separate database principals. The production role scripts are guarded for
@@ -178,11 +194,13 @@ were **not run** for this PR.
      --parameters @<protected-workload-parameters.json>
    ```
 
-   Required settings are `deployWorkloads=true` and
-   `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS`. Bicep also requires five
+   Required settings are `deployWorkloads=true`,
+   `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS`, and
+   `frontendSourceCommit=4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Bicep also requires six
    64-character digest inputs and nine HTTPS secret references containing a
    `/secrets/` path. Before deployment, run the parameter validator above; it
-   enforces lowercase 64-character SHA-256 hex digests and versioned
+   enforces lowercase 64-character SHA-256 hex digests, the exact reviewed
+   frontend source commit, and versioned
    `*.vault.azure.net/secrets/<name>/<version>` references, and checks that
    each URI hostname matches its API, scanner, or migrator vault. Treat the
    protected parameter file and deployment record as sensitive metadata; never
