@@ -21,9 +21,9 @@ test('candidate image workflow is manual, main-only, protected, and uses read-on
 });
 
 test('workflow checks out the exact PR #179 source and its pinned frontend gitlink', () => {
-  assert.match(workflow, /SOURCE_ROOT_SHA: 804336d6b5915c42261cd3336ee86ff1fa31b937/);
+  assert.match(workflow, /SOURCE_ROOT_SHA: e97a565914263981dc838ca33462a8165399090f/);
   assert.match(workflow, /SOURCE_FRONTEND_SHA: 48d807666e4d59477e931c5452dd6f80a8f9740f/);
-  assert.match(workflow, /ref: 804336d6b5915c42261cd3336ee86ff1fa31b937/);
+  assert.match(workflow, /ref: e97a565914263981dc838ca33462a8165399090f/);
   assert.match(workflow, /gitlink="\$\(git ls-tree/);
   assert.match(workflow, /git submodule update --init --depth 1 geezle/);
   assert.match(workflow, /actual_frontend="\$\(git -C geezle rev-parse HEAD\)"/);
