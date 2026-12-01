@@ -115,8 +115,8 @@
       "mysql2": "3.23.1"
     },
     "socket.io-parser": "4.2.7",
-    "ws": "8.21.3",
-    "websocket-driver": "^0.7.5"
+    "ws": "8.23.1",
+    "websocket-driver": "0.8.3"
   },
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",
