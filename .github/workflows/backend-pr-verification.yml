@@ -79,6 +79,12 @@ jobs:
       - name: Check the KYC frontend runtime Dockerfile contract
         run: node --test scripts/kyc-frontend-runtime-contract.test.mjs
 
+      - name: Validate isolated KYC acceptance deployment contract
+        working-directory: .
+        run: |
+          node --check scripts/validate-kyc-candidate-params.mjs
+          node --test --test-reporter=spec scripts/kyc-candidate-acceptance-contract.test.mjs
+
       - name: Build the candidate frontend image without publishing
         working-directory: .
         run: |
