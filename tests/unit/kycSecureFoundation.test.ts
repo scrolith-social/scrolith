@@ -20,6 +20,17 @@ test('uses secure KYC upload endpoint /kyc/uploads', () => {
   assert.match(src, /uploadSecureDocument/);
 });
 
+test('secure upload retries carry one idempotency key and reload persisted KYC status after success', () => {
+  const service = kycService();
+  const user = userKyc();
+  assert.match(service, /headers:\s*uploadRequestId\s*\?\s*\{\s*['"]Idempotency-Key['"]:\s*uploadRequestId/);
+  assert.match(user, /getOrCreateUploadRetryKey\(retryScope\)/);
+  assert.match(user, /rotateUploadRetryKey\(retryScope\)/);
+  assert.match(user, /clearUploadRetryKey\(retryScope\)/);
+  assert.match(user, /void loadKYCStatus\(\)/);
+  assert.match(user, /status:\s*'pending'/);
+});
+
 test('lets the browser set the multipart boundary for secure KYC uploads', () => {
   const src = kycService();
   assert.match(src, /api\.post[\s\S]*\/kyc\/uploads[\s\S]*timeout:\s*180000/);

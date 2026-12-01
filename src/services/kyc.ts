@@ -422,14 +422,16 @@ export const kycApi = {
   uploadSecureDocument: async (
     type: string,
     file: File | Blob,
-    filename?: string
+    filename?: string,
+    uploadRequestId?: string
   ): Promise<KYCSecureUploadResult> => {
     const form = new FormData();
     form.append('type', type);
     form.append('document_type', type);
     form.append('file', file, filename || (file as File).name || 'document');
     const response = await api.post<ApiResponse<KYCSecureUploadResult>>('/kyc/uploads', form, {
-      timeout: 180000
+      timeout: 180000,
+      headers: uploadRequestId ? { 'Idempotency-Key': uploadRequestId } : undefined
     });
     const raw = handleApiResponse<any>(response) || {};
     // Normalize snake/camel shapes so submit always receives a durable documentId.

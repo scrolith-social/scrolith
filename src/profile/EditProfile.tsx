@@ -19,6 +19,8 @@ import { getPublicAppOrigin } from '../utils/siteUrl';
 import { resolveAssetUrl } from '../utils/assetUrl';
 import { resolvePostAttachmentMediaUrl } from '../utils/postAttachmentMedia';
 import { resolveUserAvatarUrl } from '../utils/userAvatar';
+import { requirePersistedProfilePhoto, saveProfilePhotoBeforeApplying } from './profilePhotoPersistence';
+import { clearUploadRetryKey, getOrCreateUploadRetryKey, rotateUploadRetryKey } from '../services/uploadRetryKey';
 import EnterpriseAvatar from '../components/common/EnterpriseAvatar';
 import EnterpriseImage from '../components/common/EnterpriseImage';
 import AIComposerAssist from '../components/ai/AIComposerAssist';
@@ -468,20 +470,30 @@ const EditProfile: React.FC<EditProfileProps> = ({ isEmbedded = false, activeRol
         if (!profile || !user) return;
         const durableUrl = resolveIdentityMediaUrl(file);
         const fileId = String(file.id || (file as any).fileId || '').trim();
-        updateUser({ avatar: durableUrl, profilePhotoFileId: fileId || undefined });
-        setProfile(prev => prev ? {
-            ...prev,
-            avatarUrl: durableUrl,
-            avatar_url: durableUrl,
-            profilePhotoFileId: fileId,
-            profile_photo_file_id: fileId
-        } : prev);
+        if (!fileId) {
+            showNotification('alert', 'Error', 'The uploaded image did not return a file reference. Please try again.');
+            return;
+        }
         try {
-            await UserService.updateCredentials(user.id, {
-                avatar: durableUrl,
-                profilePhotoFileId: fileId || undefined
-            });
-            notifyProfileUpdate(null, { avatar: durableUrl, profilePhotoFileId: fileId });
+            const persisted = { avatar: durableUrl, profilePhotoFileId: fileId };
+            await saveProfilePhotoBeforeApplying(
+                () => UserService.updateCredentials(user.id, persisted),
+                (saved) => {
+                    const confirmed = requirePersistedProfilePhoto(saved, fileId);
+                    const savedAvatar = confirmed.avatar;
+                    const savedFileId = confirmed.profilePhotoFileId;
+                    updateUser(confirmed);
+                    setProfile(prev => prev ? {
+                        ...prev,
+                        avatarUrl: savedAvatar,
+                        avatar_url: savedAvatar,
+                        profilePhotoFileId: savedFileId,
+                        profile_photo_file_id: savedFileId
+                    } : prev);
+                    notifyProfileUpdate(null, confirmed);
+                }
+            );
+            clearUploadRetryKey(`profile:${user.id}:avatar`);
             showNotification('success', 'Profile', 'Profile photo updated.');
         } catch (error) {
             showNotification('alert', 'Error', 'Failed to update profile photo.');
@@ -566,14 +578,17 @@ const EditProfile: React.FC<EditProfileProps> = ({ isEmbedded = false, activeRol
                     category: 'portfolio',
                     role: user.role,
                     visibility: 'public',
-                    userId: user.id
+                    userId: user.id,
+                    ...(target === 'avatar' ? {
+                        idempotencyKey: getOrCreateUploadRetryKey(`profile:${user.id}:avatar`),
+                        rotateIdempotencyKey: () => rotateUploadRetryKey(`profile:${user.id}:avatar`)
+                    } : {})
                 });
                 if (target === 'cover') {
                     await applyCoverPhoto(uploaded);
                 } else {
                     await applyProfilePhoto(uploaded);
                 }
-                showNotification('success', 'Profile', target === 'cover' ? 'Cover photo updated.' : 'Profile photo updated.');
                 return;
             }
         } catch (error) {
@@ -611,17 +626,30 @@ const EditProfile: React.FC<EditProfileProps> = ({ isEmbedded = false, activeRol
             if (!blob) return;
             try {
                 const file = new File([blob], `profile-${Date.now()}.png`, { type: blob.type || 'image/png' });
-                const uploaded = await FileService.uploadFile(file, 'portfolio', {
+                const options = {
                     role: user.role,
                     visibility: 'public',
-                    userId: user.id
-                });
+                    userId: user.id,
+                    ...(cameraTarget === 'avatar' ? {
+                        idempotencyKey: getOrCreateUploadRetryKey(`profile:${user.id}:avatar`)
+                    } : {})
+                };
+                let uploaded: UploadedFile;
+                try {
+                    uploaded = await FileService.uploadFile(file, 'portfolio', options);
+                } catch (error: any) {
+                    const code = String(error?.response?.data?.code || error?.code || '').toUpperCase();
+                    if (cameraTarget !== 'avatar' || code !== 'UPLOAD_IDEMPOTENCY_CONFLICT') throw error;
+                    uploaded = await FileService.uploadFile(file, 'portfolio', {
+                        ...options,
+                        idempotencyKey: rotateUploadRetryKey(`profile:${user.id}:avatar`)
+                    });
+                }
                 if (cameraTarget === 'cover') {
                     await applyCoverPhoto(uploaded);
                 } else {
                     await applyProfilePhoto(uploaded);
                 }
-                showNotification('success', 'Profile', cameraTarget === 'cover' ? 'Cover photo updated.' : 'Profile photo updated.');
             } catch (error) {
                 console.error(error);
                 showNotification('error', 'Camera', 'Capture upload failed.');
@@ -1619,6 +1647,7 @@ const EditProfile: React.FC<EditProfileProps> = ({ isEmbedded = false, activeRol
                 cameraCapture="user"
                 filterType={pickerTarget === 'video' ? 'video' : 'image'}
                 visibility="public"
+                idempotencyScope={pickerTarget === 'avatar' && user ? `profile:${user.id}:avatar` : undefined}
             />
             <FilePickerModal
                 isOpen={portfolioPickerOpen}

@@ -11,6 +11,7 @@ import {
 } from '../../services/kyc';
 import { useNotification } from '../../context/NotificationContext';
 import { useUser } from '../../context/UserContext';
+import { clearUploadRetryKey, getOrCreateUploadRetryKey, rotateUploadRetryKey } from '../../services/uploadRetryKey';
 import { StatusBadge } from './StatusBadge';
 import { Skeleton } from './Skeleton';
 import { ConfirmModal } from './ConfirmModal';
@@ -441,6 +442,9 @@ export const KYCVerification: React.FC<KYCVerificationProps> = ({ role = 'freela
     const status = Number(error?.response?.status || 0);
     if (code === 'MALWARE_DETECTED') return 'File failed security scanning and cannot be accepted.';
     if (code === 'SCANNER_UNAVAILABLE') return 'Security scanner is temporarily unavailable. Please try again in a few minutes.';
+    if (code === 'UPLOAD_IDEMPOTENCY_CONFLICT') return 'The retry key was already used for a different file. Please retry this selected file.';
+    if (code === 'UPLOAD_IN_PROGRESS') return 'This file is still processing. Wait briefly, then retry the same file.';
+    if (code === 'KYC_STORAGE_TIMEOUT' || code === 'KYC_STORAGE_FAILED' || code === 'KYC_STORAGE_CLEANUP_FAILED') return 'Private document storage did not complete. Retry the same file; the server will safely resume cleanup.';
     if (code === 'FILE_TOO_LARGE') return 'File is too large. Maximum size is 10MB.';
     if (code === 'UNSUPPORTED_TYPE' || code === 'MIME_MAGIC_MISMATCH') return 'Unsupported file type. Use JPEG, PNG, WEBP, or PDF.';
     if (code === 'DOCUMENT_OWNERSHIP') return 'Document ownership validation failed.';
@@ -453,7 +457,14 @@ export const KYCVerification: React.FC<KYCVerificationProps> = ({ role = 'freela
     if (code === 'CONSENT_VERSION_MISMATCH') return 'Consent text was updated. Refresh the page, re-accept consent, and submit again.';
     if (status === 401) return 'Your session expired. Please sign in again and resubmit KYC.';
     if (status === 429) return 'Too many KYC attempts. Please wait a moment and try again.';
-    if (status >= 500) return message || 'Verification service had a temporary issue. Please try again.';
+    if (error?.code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('timeout')) {
+      const rawId = String(error?.response?.headers?.['x-request-id'] || '').trim();
+      const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawId)
+        ? ` Reference: ${rawId}.`
+        : '';
+      return `The upload did not finish before the request timed out. Retry the same selected file; duplicate document creation is prevented.${requestId}`;
+    }
+    if (status >= 500) return 'Verification service had a temporary issue. Please try again.';
     return message;
   };
 
@@ -478,14 +489,25 @@ export const KYCVerification: React.FC<KYCVerificationProps> = ({ role = 'freela
       delete next[typeKey];
       return next;
     });
+    const retryScope = `kyc:${String(user?.id || 'current-user')}:${typeKey}`;
+    let retryKey = getOrCreateUploadRetryKey(retryScope);
     try {
-      const uploaded = await kycApi.uploadSecureDocument(type, file, file.name);
+      let uploaded;
+      try {
+        uploaded = await kycApi.uploadSecureDocument(type, file, file.name, retryKey);
+      } catch (error: any) {
+        const errorCode = String(error?.response?.data?.code || error?.code || '').toUpperCase();
+        if (errorCode !== 'UPLOAD_IDEMPOTENCY_CONFLICT') throw error;
+        retryKey = rotateUploadRetryKey(retryScope);
+        uploaded = await kycApi.uploadSecureDocument(type, file, file.name, retryKey);
+      }
       const documentId = String(
         uploaded?.documentId || (uploaded as any)?.document_id || (uploaded as any)?.id || ''
       ).trim();
       if (!documentId) {
         throw new Error('Upload completed without a document id. Please retry.');
       }
+      clearUploadRetryKey(retryScope);
       // Keep form option key as type so UI matching + submit validation stay aligned.
       const next: DraftDocument = {
         type,
@@ -506,6 +528,7 @@ export const KYCVerification: React.FC<KYCVerificationProps> = ({ role = 'freela
         'Document saved',
         `${file.name || 'Document'} is saved on this form. Upload all required slots, then submit.`
       );
+      void loadKYCStatus();
     } catch (error: any) {
       const msg = friendlyUploadError(error);
       setSlotErrors((prev) => ({ ...prev, [typeKey]: msg }));

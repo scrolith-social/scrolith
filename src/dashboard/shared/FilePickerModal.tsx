@@ -13,6 +13,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { CameraSource } from '@capacitor/camera';
 import { FileService } from '../../services/files';
+import { getOrCreateUploadRetryKey, rotateUploadRetryKey } from '../../services/uploadRetryKey';
 import { UploadedFile } from '../../types';
 import { useUser } from '../../context/UserContext';
 import { captureAndUpload } from '../../mobile/uploads';
@@ -43,6 +44,8 @@ type FilePickerModalProps = {
   title?: string;
   role?: string;
   visibility?: 'public' | 'private';
+  /** Persisted retry scope for identity/profile image uploads only. */
+  idempotencyScope?: string;
 };
 
 const tabFromFilterType = (filterType: FilePickerModalProps['filterType']): FilterTab => {
@@ -135,7 +138,8 @@ const FilePickerModal: React.FC<FilePickerModalProps> = ({
   acceptedTypes,
   title,
   role,
-  visibility = 'public'
+  visibility = 'public',
+  idempotencyScope
 }) => {
   const { user } = useUser();
   const isVisible = typeof open === 'boolean' ? open : Boolean(isOpen);
@@ -228,11 +232,22 @@ const FilePickerModal: React.FC<FilePickerModalProps> = ({
       const category: UploadedFile['category'] = file.type.startsWith('image/') || file.type.startsWith('video/')
         ? 'portfolio'
         : 'document';
-      const uploaded = await FileService.uploadFile(file, category, {
+      let idempotencyKey = idempotencyScope ? getOrCreateUploadRetryKey(idempotencyScope) : undefined;
+      const upload = () => FileService.uploadFile(file, category, {
         role: role || user?.role,
         visibility,
-        userId: user?.id
+        userId: user?.id,
+        idempotencyKey
       });
+      let uploaded: UploadedFile;
+      try {
+        uploaded = await upload();
+      } catch (error: any) {
+        const code = String(error?.response?.data?.code || error?.code || '').toUpperCase();
+        if (!idempotencyScope || code !== 'UPLOAD_IDEMPOTENCY_CONFLICT') throw error;
+        idempotencyKey = rotateUploadRetryKey(idempotencyScope);
+        uploaded = await upload();
+      }
 
       if (multiple) {
         setFiles((prev) => [uploaded, ...prev]);
@@ -270,7 +285,9 @@ const FilePickerModal: React.FC<FilePickerModalProps> = ({
           category: 'portfolio',
           role: role || user?.role,
           visibility,
-          userId: user?.id
+          userId: user?.id,
+          idempotencyKey: idempotencyScope ? getOrCreateUploadRetryKey(idempotencyScope) : undefined,
+          rotateIdempotencyKey: idempotencyScope ? () => rotateUploadRetryKey(idempotencyScope) : undefined
         });
         if (multiple) {
           setFiles((prev) => [uploaded, ...prev]);

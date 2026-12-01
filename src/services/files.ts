@@ -173,6 +173,7 @@ type UploadFileOptions =
       visibility?: VisibilityOption;
       userId?: string;
       user_id?: string;
+      idempotencyKey?: string;
       onProgress?: (percent: number, event: AxiosProgressEvent) => void;
       onRetry?: (attempt: number, delayMs: number, error: Error) => void;
     };
@@ -301,6 +302,9 @@ export const FileService = {
       try {
         const response = await api.post<ApiResponse<UploadedFile>>('/files/upload', formData, {
           timeout: uploadTimeout,
+          headers: typeof options === 'object' && options?.idempotencyKey
+            ? { 'Idempotency-Key': options.idempotencyKey }
+            : undefined,
           maxBodyLength: Infinity,
           maxContentLength: Infinity,
           onUploadProgress: onProgress

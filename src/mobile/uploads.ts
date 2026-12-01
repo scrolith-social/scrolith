@@ -9,6 +9,8 @@ type CaptureOptions = {
   role?: string;
   visibility?: 'public' | 'private';
   userId?: string;
+  idempotencyKey?: string;
+  rotateIdempotencyKey?: () => string;
   /** JPEG quality 1–100. Lower on constrained networks. */
   quality?: number;
   /** Soft client-side size guard before upload (bytes). */
@@ -92,11 +94,20 @@ export const captureAndUpload = async (options: CaptureOptions = {}) => {
   const file = blobToFile(blob, fileName);
 
   const category = options.category || (blob.type.startsWith('video/') ? 'portfolio' : 'portfolio');
-  const uploaded = await FileService.uploadFile(options.userId || '', file, category, {
+  const upload = (idempotencyKey?: string) => FileService.uploadFile(options.userId || '', file, category, {
     role: options.role,
     visibility: options.visibility,
-    onProgress: options.onProgress
+    onProgress: options.onProgress,
+    idempotencyKey
   });
+  let uploaded;
+  try {
+    uploaded = await upload(options.idempotencyKey);
+  } catch (error: any) {
+    const code = String(error?.response?.data?.code || error?.code || '').toUpperCase();
+    if (code !== 'UPLOAD_IDEMPOTENCY_CONFLICT' || !options.rotateIdempotencyKey) throw error;
+    uploaded = await upload(options.rotateIdempotencyKey());
+  }
   return { ...uploaded, qualityHint };
 };
 
