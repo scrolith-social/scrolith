@@ -10,6 +10,7 @@ import { serializeGig } from './gigs.controller';
 import { getStorefrontSettings, isUserStorefrontEnabled } from '../services/storefront.service';
 import { syncFileUsages } from '../utils/fileUsage';
 import { FileVisibility } from '@prisma/client';
+import { updateUserWithProfilePhoto } from '../services/profilePhotoPersistence.service';
 import { serializeProfessionalAvailability } from '../services/professionalAvailability.service';
 import { serializeClientHiringStatus } from '../services/clientHiringStatus.service';
 import { ENGAGEMENT_EVENT_TYPES, recordEngagementSignal } from '../services/engagementMilestones';
@@ -1091,7 +1092,11 @@ export const updateUserBasics = async (req: Request, res: Response) => {
     if (req.body?.name !== undefined) data.name = req.body.name;
     if (req.body?.email !== undefined) data.email = req.body.email;
     if (req.body?.avatar !== undefined) data.avatar = req.body.avatar;
-    if (req.body?.profilePhotoFileId !== undefined) data.profilePhotoFileId = req.body.profilePhotoFileId;
+    const hasProfilePhotoChange = req.body?.profilePhotoFileId !== undefined;
+    if (hasProfilePhotoChange) {
+      const requestedPhotoId = String(req.body.profilePhotoFileId || '').trim();
+      data.profilePhotoFileId = requestedPhotoId || null;
+    }
     if (req.body?.username !== undefined) {
       const normalized = normalizeUsername(req.body.username);
       if (!normalized) {
@@ -1107,30 +1112,17 @@ export const updateUserBasics = async (req: Request, res: Response) => {
       }
     }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data
-    });
+    const updated = hasProfilePhotoChange
+      ? await prisma.$transaction((tx) => updateUserWithProfilePhoto(tx, userId, data, true))
+      : await prisma.user.update({ where: { id: userId }, data });
 
-    // Profile photos are public identity assets — browsers cannot send bearer tokens on <img>.
-    if (data.profilePhotoFileId) {
-      const photoId = String(data.profilePhotoFileId || '').trim();
-      if (photoId && !photoId.toLowerCase().startsWith('disk:')) {
-        try {
-          await prisma.file
-            .updateMany({
-              where: { id: photoId },
-              data: { visibility: FileVisibility.PUBLIC }
-            })
-            .catch(() => undefined);
-          const { syncFileUsages } = await import('../utils/fileUsage');
-          await syncFileUsages('profile_photo', userId, [photoId], 'Profile Photo').catch(() => undefined);
-        } catch (usageError) {
-          console.warn(
-            'updateUserBasics profile photo publicize failed:',
-            (usageError as any)?.message || usageError
-          );
-        }
+    // Public identity assets are rendered by unauthenticated <img> requests.
+    const photoId = String(data.profilePhotoFileId || '').trim();
+    if (hasProfilePhotoChange && photoId && !photoId.toLowerCase().startsWith('disk:')) {
+      try {
+        await syncFileUsages('profile_photo', userId, [photoId], 'Profile Photo');
+      } catch {
+        // The User/File transaction is authoritative; usage indexing is repairable.
       }
     }
 
@@ -1144,6 +1136,9 @@ export const updateUserBasics = async (req: Request, res: Response) => {
       profilePhotoFileId: updated.profilePhotoFileId || null
     });
   } catch (error: any) {
+    if (Number(error?.status) >= 400 && Number(error?.status) < 500) {
+      return fail(res, Number(error.status), String(error.message || 'Invalid profile photo'), String(error.code || 'ERR_PROFILE_PHOTO'));
+    }
     console.error('updateUserBasics error:', error);
     return fail(res, 500, error?.message || 'Failed to update user', 'ERR_INTERNAL');
   }

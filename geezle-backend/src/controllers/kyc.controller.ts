@@ -372,6 +372,7 @@ export const getKycStatus = async (req: Request, res: Response) => {
       where: {
         userId,
         submissionId: null,
+        status: { not: 'uploading' },
         OR: [
           { quarantineStatus: 'CLEAN' },
           { scanStatus: 'CLEAN' }
@@ -424,10 +425,12 @@ export const uploadKycSecureDocument = async (req: Request, res: Response) => {
       documentType,
       buffer: file.buffer,
       claimedMime: file.mimetype,
-      originalName: file.originalname
+      originalName: file.originalname,
+      uploadRequestId: req.get('Idempotency-Key'),
+      correlationId: String((req as any).requestId || req.get('x-request-id') || '') || null
     });
 
-    return res.status(201).json({ success: true, data: result });
+    return res.status(result.replayed ? 200 : 201).json({ success: true, data: result });
   } catch (error: any) {
     return sendError(res, error, 'Failed to upload KYC document');
   }
