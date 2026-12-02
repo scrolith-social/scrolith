@@ -34,10 +34,10 @@ test('candidate image workflow is manual and main-only, with OIDC isolated to th
   assert.doesNotMatch(workflow, /scrolithprodsea2026|acrscrolithstaging8098|scrolithkyccand20261126/);
 });
 
-test('workflow checks out the exact PR #179 source and its pinned frontend gitlink', () => {
-  assert.match(workflow, /SOURCE_ROOT_SHA: e97a565914263981dc838ca33462a8165399090f/);
-  assert.match(workflow, /SOURCE_FRONTEND_SHA: 48d807666e4d59477e931c5452dd6f80a8f9740f/);
-  assert.match(workflow, /ref: e97a565914263981dc838ca33462a8165399090f/);
+test('workflow checks out the exact PR #201 source and its pinned frontend gitlink', () => {
+  assert.match(workflow, /SOURCE_ROOT_SHA: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb/);
+  assert.match(workflow, /SOURCE_FRONTEND_SHA: 4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e/);
+  assert.match(workflow, /ref: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb/);
   assert.match(workflow, /gitlink="\$\(git ls-tree/);
   assert.match(workflow, /git submodule update --init --depth 1 geezle/);
   assert.match(workflow, /actual_frontend="\$\(git -C geezle rev-parse HEAD\)"/);
@@ -71,6 +71,8 @@ test('candidate build and manifest verification share one unique, source-pinned 
   assert.match(workflow, /local_image_tag=%s\\nimage_tag=%s\\nimage_artifact_name=%s/);
   assert.match(workflow, /tags: \$\{\{ steps\.source\.outputs\.local_image_tag \}\}/);
   assert.match(candidatePublishJob, /IMAGE_TAG: \$\{\{ needs\.build-and-scan\.outputs\.registry_image_tag \}\}/);
+  assert.ok(candidatePublishJob.includes('SOURCE_ROOT_SHA: ${{ needs.build-and-scan.outputs.source_root_sha }}'));
+  assert.ok(candidatePublishJob.includes('test "$IMAGE_TAG" = "$REGISTRY/$IMAGE_REPOSITORY:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SOURCE_ROOT_SHA:0:8}"'));
   assert.doesNotMatch(workflow, /a54e57f7|8d3db0a5/);
   assert.match(candidatePublishJob, /test "\$registry_digest" = "\$pushed_digest"/);
   assert.match(candidatePublishJob, /test "\$registry_config_digest" = "\$LOCAL_IMAGE_ID"/);
@@ -99,8 +101,8 @@ test('the exact local image is scanned and the protected job publishes only afte
 });
 
 test('release documentation records the candidate source, destination, gates, and no-run status', () => {
-  assert.match(releaseDoc, /e97a565914263981dc838ca33462a8165399090f/);
-  assert.match(releaseDoc, /48d807666e4d59477e931c5452dd6f80a8f9740f/);
+  assert.match(releaseDoc, /eee4fa18f3a84d554aadea5ac0b2073f0dd51efb/);
+  assert.match(releaseDoc, /4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e/);
   assert.match(releaseDoc, /scrolithkycpr179cand20261203\.azurecr\.io\/scrolith\/kyc-frontend-candidate/);
   assert.match(releaseDoc, /kyc-candidate-image/);
   assert.match(releaseDoc, /has \*\*not\*\* been dispatched/);

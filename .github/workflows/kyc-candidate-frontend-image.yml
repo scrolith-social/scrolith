@@ -19,8 +19,8 @@ jobs:
     env:
       REGISTRY: scrolithkycpr179cand20261203.azurecr.io
       IMAGE_REPOSITORY: scrolith/kyc-frontend-candidate
-      SOURCE_ROOT_SHA: e97a565914263981dc838ca33462a8165399090f
-      SOURCE_FRONTEND_SHA: 48d807666e4d59477e931c5452dd6f80a8f9740f
+      SOURCE_ROOT_SHA: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb
+      SOURCE_FRONTEND_SHA: 4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e
 
     outputs:
       local_image_tag: ${{ steps.source.outputs.local_image_tag }}
@@ -47,7 +47,7 @@ jobs:
       - name: Check out the exact approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: e97a565914263981dc838ca33462a8165399090f
+          ref: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb
           path: source
           fetch-depth: 0
           submodules: false
@@ -362,6 +362,7 @@ jobs:
       LOCAL_IMAGE_TAG: ${{ needs.build-and-scan.outputs.local_image_tag }}
       LOCAL_IMAGE_ID: ${{ needs.build-and-scan.outputs.local_image_id }}
       IMAGE_TAG: ${{ needs.build-and-scan.outputs.registry_image_tag }}
+      SOURCE_ROOT_SHA: ${{ needs.build-and-scan.outputs.source_root_sha }}
       IMAGE_ARTIFACT_NAME: ${{ needs.build-and-scan.outputs.image_artifact_name }}
 
     defaults:
@@ -406,7 +407,7 @@ jobs:
           set -euo pipefail
           test "$REGISTRY" = "scrolithkycpr179cand20261203.azurecr.io"
           test "$IMAGE_REPOSITORY" = "scrolith/kyc-frontend-candidate"
-          test "$IMAGE_TAG" = "$REGISTRY/$IMAGE_REPOSITORY:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-e97a5659"
+          test "$IMAGE_TAG" = "$REGISTRY/$IMAGE_REPOSITORY:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SOURCE_ROOT_SHA:0:8}"
           test -n "$AZURE_CLIENT_ID"
           test -n "$AZURE_TENANT_ID"
           test -n "$AZURE_SUBSCRIPTION_ID"
