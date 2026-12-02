@@ -8,6 +8,8 @@ on:
       - .github/workflows/backend-api-production-release.yml
       - docs/BACKEND_API_PRODUCTION_RELEASE.md
       - geezle-backend/scripts/backend-api-production-release-workflow.test.mjs
+      - geezle-backend/scripts/backend_api_oci_metadata.py
+      - geezle-backend/scripts/test_backend_api_oci_metadata.py
       - deploy/docker/backend.Dockerfile
       - geezle-backend/**
   workflow_dispatch:
@@ -98,6 +100,11 @@ jobs:
         shell: bash
         run: node --test --test-reporter=spec geezle-backend/scripts/backend-api-production-release-workflow.test.mjs
 
+      - name: Test OCI metadata verification
+        working-directory: workflow-tools
+        shell: bash
+        run: python3 geezle-backend/scripts/test_backend_api_oci_metadata.py
+
       - name: Check out exact backend source without submodules or persisted credentials
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -172,80 +179,12 @@ jobs:
             --output "type=oci,dest=$OCI_ARCHIVE" \
             --file deploy/docker/backend.Dockerfile \
             . 2>&1 | tee "$EVIDENCE_DIR/image-build.log"
-          python3 - "$OCI_ARCHIVE" "$EVIDENCE_DIR" "$SOURCE_SHA" "$FRONTEND_GITLINK" <<'PY'
-          import hashlib
-          import json
-          import os
-          import pathlib
-          import re
-          import sys
-          import tarfile
-
-          archive_path = pathlib.Path(sys.argv[1])
-          evidence = pathlib.Path(sys.argv[2])
-          source_sha, frontend_gitlink = sys.argv[3:]
-          metadata = json.loads((evidence / 'build-metadata.json').read_text(encoding='utf-8'))
-          digest = metadata.get('containerimage.digest')
-          descriptor = metadata.get('containerimage.descriptor', {})
-          if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
-              raise SystemExit('Buildx metadata has no full immutable SHA-256 digest')
-          if descriptor.get('digest') != digest:
-              raise SystemExit('Buildx descriptor digest does not match the image digest')
-          with tarfile.open(archive_path, 'r:*') as archive:
-              index_member = archive.extractfile('index.json')
-              if index_member is None:
-                  raise SystemExit('OCI archive has no index.json')
-              index = json.loads(index_member.read())
-              manifests = []
-              for item in index.get('manifests', []):
-                  platform = item.get('platform') or {}
-                  if platform.get('os') == 'linux' and platform.get('architecture') == 'amd64':
-                      manifests.append(item)
-              if len(manifests) != 1:
-                  raise SystemExit(f'Expected exactly one linux/amd64 image manifest, found {len(manifests)}')
-              manifest_digest = manifests[0].get('digest', '')
-              if not re.fullmatch(r'sha256:[0-9a-f]{64}', manifest_digest):
-                  raise SystemExit('OCI platform manifest has an invalid digest')
-              blob = archive.extractfile('blobs/sha256/' + manifest_digest.split(':', 1)[1])
-              if blob is None:
-                  raise SystemExit('OCI platform manifest blob is missing')
-              manifest_bytes = blob.read()
-              if 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest() != manifest_digest:
-                  raise SystemExit('OCI platform manifest digest does not match its content')
-              config_digest = json.loads(manifest_bytes)['config']['digest']
-          archive_hasher = hashlib.sha256()
-          with archive_path.open('rb') as archive_file:
-              for chunk in iter(lambda: archive_file.read(1024 * 1024), b''):
-                  archive_hasher.update(chunk)
-          archive_sha = archive_hasher.hexdigest()
-          identity = {
-              'sourceCommit': source_sha,
-              'frontendGitlink': frontend_gitlink,
-              'platform': 'linux/amd64',
-              'imageDigest': digest,
-              'platformManifestDigest': manifest_digest,
-              'imageConfigDigest': config_digest,
-              'ociArchiveSha256': archive_sha,
-              'dockerfile': 'deploy/docker/backend.Dockerfile',
-          }
-          provenance = {
-              'builder': 'GitHub-hosted ubuntu-24.04 / Docker Buildx',
-              'workflowRunId': os.environ.get('GITHUB_RUN_ID'),
-              'workflowRunAttempt': os.environ.get('GITHUB_RUN_ATTEMPT'),
-              'sourceCommit': source_sha,
-              'frontendGitlink': frontend_gitlink,
-              'buildCommand': 'docker buildx build --pull --no-cache --platform linux/amd64 --target runtime --provenance=mode=max --sbom=true --output type=oci --file deploy/docker/backend.Dockerfile .',
-              'dockerfileSha256': hashlib.sha256(pathlib.Path('deploy/docker/backend.Dockerfile').read_bytes()).hexdigest(),
-              'buildMetadata': metadata,
-              'image': identity,
-          }
-          (evidence / 'image-identity.json').write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
-          (evidence / 'build-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
-          (evidence / 'oci-archive.sha256').write_text(f'{archive_sha}  {archive_path.name}\n', encoding='utf-8')
-          with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
-              output.write(f'image_digest={digest}\narchive_sha256={archive_sha}\n')
-          print(f'Exact source and OCI image identity recorded: {digest}')
-          PY
+          python3 "$GITHUB_WORKSPACE/workflow-tools/geezle-backend/scripts/backend_api_oci_metadata.py" \
+            --archive "$OCI_ARCHIVE" \
+            --evidence-dir "$EVIDENCE_DIR" \
+            --source-sha "$SOURCE_SHA" \
+            --frontend-gitlink "$FRONTEND_GITLINK" \
+            --dockerfile deploy/docker/backend.Dockerfile
 
       - name: Install verified Trivy and refresh vulnerability database
         shell: bash

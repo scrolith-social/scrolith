@@ -7,6 +7,8 @@ const workflowPath = fileURLToPath(new URL('../../.github/workflows/backend-api-
 const workflow = readFileSync(workflowPath, 'utf8');
 const runbookPath = fileURLToPath(new URL('../../docs/BACKEND_API_PRODUCTION_RELEASE.md', import.meta.url));
 const runbook = readFileSync(runbookPath, 'utf8');
+const ociHelperPath = fileURLToPath(new URL('./backend_api_oci_metadata.py', import.meta.url));
+const ociHelper = readFileSync(ociHelperPath, 'utf8');
 
 function section(start, end) {
   const from = workflow.indexOf(start);
@@ -47,11 +49,18 @@ test('runtime image build uses exact source, repository root, amd64, no cache, p
   assert.match(build, /--target runtime/);
   assert.match(build, /--provenance=mode=max/);
   assert.match(build, /--sbom=true/);
-  assert.match(build, /--file deploy\/docker\/backend\.Dockerfile\s+\./);
+  assert.match(build, /--file deploy\/docker\/backend\.Dockerfile \\\s+\./);
   assert.match(build, /type=oci,dest=\$OCI_ARCHIVE/);
-  assert.match(build, /platformManifestDigest/);
-  assert.match(build, /dockerfileSha256/);
-  assert.match(build, /oci-archive\.sha256/);
+  assert.match(build, /workflow-tools\/geezle-backend\/scripts\/backend_api_oci_metadata\.py[\s\S]*--archive "\$OCI_ARCHIVE"/);
+  assert.match(workflow, /name: Test OCI metadata verification[\s\S]*python3 geezle-backend\/scripts\/test_backend_api_oci_metadata\.py/);
+  assert.match(workflow, /geezle-backend\/scripts\/backend_api_oci_metadata\.py/);
+  assert.match(workflow, /geezle-backend\/scripts\/test_backend_api_oci_metadata\.py/);
+  assert.match(ociHelper, /root_descriptor\.get\("digest"\) != digest/);
+  assert.match(ociHelper, /manifests = _platform_manifests\([\s\S]*root_manifests/);
+  assert.match(ociHelper, /config\.get\("os"\) != "linux" or config\.get\("architecture"\) != "amd64"/);
+  assert.match(ociHelper, /platformManifestDigest/);
+  assert.match(ociHelper, /dockerfileSha256/);
+  assert.match(ociHelper, /ociArchiveSha256/);
 });
 
 test('Trivy binary is verified, DB is refreshed, and the exact image scan has full severity coverage without suppressions', () => {
