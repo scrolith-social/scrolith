@@ -86,6 +86,8 @@ test('identity template uses distinct production GitHub OIDC identities and exac
   assert.match(identityTemplate, /var githubIssuer = 'https:\/\/token\.actions\.githubusercontent\.com'/);
   assert.match(identityTemplate, /audiences: \[githubAudience\]/);
   assert.equal((identityTemplate.match(/repo:scrolith-social@343295105\/scrolith@1154699949:environment:production/g) || []).length, 2);
+  assert.match(identityTemplate, /resource apiPublisherFederatedCredential[\s\S]*parent: apiPublisherIdentity/);
+  assert.match(identityTemplate, /resource apiDeployerFederatedCredential[\s\S]*parent: apiDeployerIdentity/);
   assert.doesNotMatch(identityTemplate, /inspector|kyc|scrolitha/i);
   assert.doesNotMatch(identityTemplate, /subject:.*\*/);
 });
@@ -106,6 +108,8 @@ test('publisher permissions are registry-read plus repository-conditioned writer
   assert.doesNotMatch(identityTemplate, /repositories\/(?:content|metadata)\/delete|Catalog Lister|AcrPush|Container Registry Repository Contributor/);
   assert.match(identityTemplate, /scope: productionRegistry[\s\S]*roleDefinitionId: subscriptionResourceId\('Microsoft\.Authorization\/roleDefinitions', acrReaderRoleDefinitionGuid\)/);
   assert.match(identityTemplate, /scope: productionRegistry[\s\S]*roleDefinitionId: subscriptionResourceId\('Microsoft\.Authorization\/roleDefinitions', acrRepositoryWriterRoleDefinitionGuid\)[\s\S]*condition: publisherRepositoryCondition/);
+  assert.match(identityTemplate, /resource apiPublisherRegistryReader[\s\S]*principalId: apiPublisherIdentity\.properties\.principalId/);
+  assert.match(identityTemplate, /resource apiPublisherRepositoryWriter[\s\S]*principalId: apiPublisherIdentity\.properties\.principalId/);
 });
 
 test('deployer role is assigned only at the API app and documents Azure property-level write limitation', () => {
@@ -116,7 +120,7 @@ test('deployer role is assigned only at the API app and documents Azure property
     'Microsoft.Authorization/roleAssignments/read',
   ]) assert.ok(role.includes(`'${action}'`), `missing deployer action ${action}`);
   assert.doesNotMatch(role, /containerApps\/delete|roleAssignments\/write|\*|dataActions:\s*\[[^\]]+\]/);
-  assert.match(identityTemplate, /resource apiDeployerAppRoleAssignment[\s\S]*scope: productionApi/);
+  assert.match(identityTemplate, /resource apiDeployerAppRoleAssignment[\s\S]*scope: productionApi[\s\S]*principalId: apiDeployerIdentity\.properties\.principalId/);
   assert.match(identityRunbook, /does \*\*not\*\* provide a permission condition limited to `properties\.template\.containers\[\]\.image`/);
   assert.match(identityRunbook, /PRODUCTION_API_PUBLISHER_CLIENT_ID/);
   assert.match(identityRunbook, /PRODUCTION_API_DEPLOYER_CLIENT_ID/);
