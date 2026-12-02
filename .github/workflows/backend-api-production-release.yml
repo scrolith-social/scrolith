@@ -1,0 +1,834 @@
+name: Backend API Production Release
+
+on:
+  pull_request:
+    branches: [backend/main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/backend-api-production-release.yml
+      - docs/BACKEND_API_PRODUCTION_RELEASE.md
+      - geezle-backend/scripts/backend-api-production-release-workflow.test.mjs
+      - deploy/docker/backend.Dockerfile
+      - geezle-backend/**
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA already on backend/main
+        required: true
+        type: string
+      publish_to_production_acr:
+        description: Publish the reviewed image after production environment approval
+        required: true
+        default: false
+        type: boolean
+      deploy_to_production_api:
+        description: Deploy the published digest after a separate production approval
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-api-production-release-${{ inputs.source_sha || github.event.pull_request.base.sha || github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: scrolithprodsea2026.azurecr.io
+  REGISTRY_NAME: scrolithprodsea2026
+  REGISTRY_RESOURCE_ID: /subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-sea-prod/providers/Microsoft.ContainerRegistry/registries/scrolithprodsea2026
+  REPOSITORY: scrolith-backend-runtime
+  API_APP_NAME: ca-scrolith-api-sea-prod
+  API_RESOURCE_ID: /subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-sea-prod/providers/Microsoft.App/containerApps/ca-scrolith-api-sea-prod
+  RESOURCE_GROUP: rg-scrolith-sea-prod
+  EXPECTED_TENANT_ID: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+  EXPECTED_SUBSCRIPTION_ID: d256e51d-950a-4141-9209-462302844a14
+  # These source pins remain fail-closed until the owner independently verifies
+  # the dedicated API release identities and their exact-scope role assignments.
+  EXPECTED_API_PUBLISHER_CLIENT_ID: UNVERIFIED
+  EXPECTED_API_PUBLISHER_OBJECT_ID: UNVERIFIED
+  EXPECTED_API_WRITER_CONDITION_SHA256: UNVERIFIED
+  EXPECTED_API_DEPLOYER_CLIENT_ID: UNVERIFIED
+  EXPECTED_API_DEPLOYER_OBJECT_ID: UNVERIFIED
+  EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID: UNVERIFIED
+  TRIVY_VERSION: 0.76.2
+  TRIVY_CHECKSUMS_SHA256: 802e4ac1418ed967cd3c4b901f4f71ca00b7363ede67778665a22d9f13f58c83
+
+jobs:
+  build-and-scan:
+    name: Build and scan exact backend source without cloud credentials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ github.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6' || inputs.source_sha }}
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      frontend_gitlink: ${{ steps.source.outputs.frontend_gitlink }}
+      image_digest: ${{ steps.image.outputs.image_digest }}
+      archive_sha256: ${{ steps.image.outputs.archive_sha256 }}
+    steps:
+      - name: Initialize private evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/backend-api-release-evidence"
+          mkdir -m 700 -p "$evidence_dir"
+          printf 'EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
+          printf 'OCI_ARCHIVE=%s\n' "$RUNNER_TEMP/scrolith-backend-runtime.oci.tar" >> "$GITHUB_ENV"
+
+      - name: Check out workflow and contract-test source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: workflow-tools
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Node.js 22.18.0
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: '22.18.0'
+
+      - name: Check release workflow contract
+        working-directory: workflow-tools
+        shell: bash
+        run: node --test --test-reporter=spec geezle-backend/scripts/backend-api-production-release-workflow.test.mjs
+
+      - name: Check out exact backend source without submodules or persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6' || inputs.source_sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+
+      - name: Verify selected source belongs to backend/main
+        id: source
+        working-directory: source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6' || inputs.source_sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$PR_BASE_REF" = backend/main || { echo 'PR validation must target backend/main.' >&2; exit 1; }
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main || { echo 'Manual release workflow must be dispatched from protected default branch main.' >&2; exit 1; }
+          else
+            echo 'Unsupported event.' >&2
+            exit 1
+          fi
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'source_sha must be a full lowercase 40-character SHA.' >&2; exit 1; }
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$SOURCE_SHA"
+          git fetch --no-tags origin '+refs/heads/backend/main:refs/remotes/origin/backend/main'
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/backend/main || {
+            echo 'Selected source commit is not reachable from backend/main.' >&2
+            exit 1
+          }
+          gitlink="$(git ls-tree "$SOURCE_SHA" geezle)"
+          frontend_gitlink="$(awk '$1 == "160000" && $2 == "commit" { print $3 }' <<< "$gitlink")"
+          test "${#frontend_gitlink}" -eq 40 || { echo 'Source tree has no valid geezle submodule gitlink.' >&2; exit 1; }
+          if [[ "$SOURCE_SHA" == f37f6195b35e0d2083e64b826fd2bffb03114db6 ]]; then
+            test "$frontend_gitlink" = 48d807666e4d59477e931c5452dd6f80a8f9740f || {
+              echo 'The requested f37 source no longer has the reviewed frontend gitlink.' >&2
+              exit 1
+            }
+          fi
+          printf '{"sourceCommit":"%s","frontendGitlink":"%s","dispatchRef":"%s","backendMain":"%s"}\n' \
+            "$actual_sha" "$frontend_gitlink" "$GITHUB_REF" "$(git rev-parse refs/remotes/origin/backend/main)" \
+            > "$EVIDENCE_DIR/source.json"
+          printf 'source_sha=%s\nfrontend_gitlink=%s\n' "$actual_sha" "$frontend_gitlink" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver: docker-container
+
+      - name: Build immutable linux/amd64 runtime OCI image with provenance and SBOM
+        id: image
+        working-directory: source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          FRONTEND_GITLINK: ${{ steps.source.outputs.frontend_gitlink }}
+        run: |
+          set -euo pipefail
+          docker buildx version | tee "$EVIDENCE_DIR/buildx-version.txt"
+          docker buildx build \
+            --pull --no-cache \
+            --platform linux/amd64 \
+            --target runtime \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
+            --tag "scrolith-backend-runtime:source-${SOURCE_SHA}" \
+            --output "type=oci,dest=$OCI_ARCHIVE" \
+            --file deploy/docker/backend.Dockerfile \
+            . 2>&1 | tee "$EVIDENCE_DIR/image-build.log"
+          python3 - "$OCI_ARCHIVE" "$EVIDENCE_DIR" "$SOURCE_SHA" "$FRONTEND_GITLINK" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+          import tarfile
+
+          archive_path = pathlib.Path(sys.argv[1])
+          evidence = pathlib.Path(sys.argv[2])
+          source_sha, frontend_gitlink = sys.argv[3:]
+          metadata = json.loads((evidence / 'build-metadata.json').read_text(encoding='utf-8'))
+          digest = metadata.get('containerimage.digest')
+          descriptor = metadata.get('containerimage.descriptor', {})
+          if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+              raise SystemExit('Buildx metadata has no full immutable SHA-256 digest')
+          if descriptor.get('digest') != digest:
+              raise SystemExit('Buildx descriptor digest does not match the image digest')
+          with tarfile.open(archive_path, 'r:*') as archive:
+              index_member = archive.extractfile('index.json')
+              if index_member is None:
+                  raise SystemExit('OCI archive has no index.json')
+              index = json.loads(index_member.read())
+              manifests = []
+              for item in index.get('manifests', []):
+                  platform = item.get('platform') or {}
+                  if platform.get('os') == 'linux' and platform.get('architecture') == 'amd64':
+                      manifests.append(item)
+              if len(manifests) != 1:
+                  raise SystemExit(f'Expected exactly one linux/amd64 image manifest, found {len(manifests)}')
+              manifest_digest = manifests[0].get('digest', '')
+              if not re.fullmatch(r'sha256:[0-9a-f]{64}', manifest_digest):
+                  raise SystemExit('OCI platform manifest has an invalid digest')
+              blob = archive.extractfile('blobs/sha256/' + manifest_digest.split(':', 1)[1])
+              if blob is None:
+                  raise SystemExit('OCI platform manifest blob is missing')
+              manifest_bytes = blob.read()
+              if 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest() != manifest_digest:
+                  raise SystemExit('OCI platform manifest digest does not match its content')
+              config_digest = json.loads(manifest_bytes)['config']['digest']
+          archive_hasher = hashlib.sha256()
+          with archive_path.open('rb') as archive_file:
+              for chunk in iter(lambda: archive_file.read(1024 * 1024), b''):
+                  archive_hasher.update(chunk)
+          archive_sha = archive_hasher.hexdigest()
+          identity = {
+              'sourceCommit': source_sha,
+              'frontendGitlink': frontend_gitlink,
+              'platform': 'linux/amd64',
+              'imageDigest': digest,
+              'platformManifestDigest': manifest_digest,
+              'imageConfigDigest': config_digest,
+              'ociArchiveSha256': archive_sha,
+              'dockerfile': 'deploy/docker/backend.Dockerfile',
+          }
+          provenance = {
+              'builder': 'GitHub-hosted ubuntu-24.04 / Docker Buildx',
+              'workflowRunId': os.environ.get('GITHUB_RUN_ID'),
+              'workflowRunAttempt': os.environ.get('GITHUB_RUN_ATTEMPT'),
+              'sourceCommit': source_sha,
+              'frontendGitlink': frontend_gitlink,
+              'buildCommand': 'docker buildx build --pull --no-cache --platform linux/amd64 --target runtime --provenance=mode=max --sbom=true --output type=oci --file deploy/docker/backend.Dockerfile .',
+              'dockerfileSha256': hashlib.sha256(pathlib.Path('deploy/docker/backend.Dockerfile').read_bytes()).hexdigest(),
+              'buildMetadata': metadata,
+              'image': identity,
+          }
+          (evidence / 'image-identity.json').write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
+          (evidence / 'build-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
+          (evidence / 'oci-archive.sha256').write_text(f'{archive_sha}  {archive_path.name}\n', encoding='utf-8')
+          with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+              output.write(f'image_digest={digest}\narchive_sha256={archive_sha}\n')
+          print(f'Exact source and OCI image identity recorded: {digest}')
+          PY
+
+      - name: Install verified Trivy and refresh vulnerability database
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
+          mkdir -m 700 -p "$trivy_root" "$RUNNER_TEMP/trivy-cache"
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
+            --output "$trivy_root/checksums.txt"
+          printf '%s  %s\n' "$TRIVY_CHECKSUMS_SHA256" "$trivy_root/checksums.txt" | sha256sum --check --status
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output "$trivy_root/trivy.tar.gz"
+          expected_binary_sha="$(awk '$2 == "trivy_'"$TRIVY_VERSION"'_Linux-64bit.tar.gz" { print $1 }' "$trivy_root/checksums.txt")"
+          test "${#expected_binary_sha}" -eq 64
+          printf '%s  %s\n' "$expected_binary_sha" "$trivy_root/trivy.tar.gz" | sha256sum --check --status
+          tar -xzf "$trivy_root/trivy.tar.gz" -C "$trivy_root" trivy
+          "$trivy_root/trivy" --version | tee "$EVIDENCE_DIR/trivy-version.txt"
+          "$trivy_root/trivy" image --cache-dir "$RUNNER_TEMP/trivy-cache" --download-db-only \
+            2>&1 | tee "$EVIDENCE_DIR/trivy-db-refresh.log"
+
+      - name: Generate CycloneDX SBOM from the exact OCI image
+        shell: bash
+        run: |
+          set -euo pipefail
+          oci_layout="$RUNNER_TEMP/backend-api-oci-layout"
+          python3 source/deploy/postgres/extract-inspector-oci-layout.py "$OCI_ARCHIVE" "$oci_layout" \
+            2>&1 | tee "$EVIDENCE_DIR/oci-layout-extract.log"
+          "$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy" image \
+            --config= --ignorefile= --secret-config= \
+            --cache-dir "$RUNNER_TEMP/trivy-cache" \
+            --input "$oci_layout" --platform linux/amd64 --scanners vuln \
+            --format cyclonedx --output "$EVIDENCE_DIR/image-sbom.cdx.json"
+          test -s "$EVIDENCE_DIR/image-sbom.cdx.json"
+
+      - name: Scan the exact OCI image at all vulnerability severities without suppressions
+        id: scan
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          oci_layout="$RUNNER_TEMP/backend-api-oci-layout"
+          printf '%q ' "$trivy_bin" image --config= --ignorefile= --secret-config= \
+            --cache-dir "$RUNNER_TEMP/trivy-cache" --input "$oci_layout" --platform linux/amd64 \
+            --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json --output "$EVIDENCE_DIR/trivy-report.json" --exit-code 1 \
+            > "$EVIDENCE_DIR/trivy-scan-command.txt"
+          set +e
+          "$trivy_bin" image \
+            --config= --ignorefile= --secret-config= \
+            --cache-dir "$RUNNER_TEMP/trivy-cache" \
+            --input "$oci_layout" --platform linux/amd64 \
+            --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json --output "$EVIDENCE_DIR/trivy-report.json" --exit-code 1 \
+            2>&1 | tee "$EVIDENCE_DIR/trivy-scan.log"
+          scan_rc=${PIPESTATUS[0]}
+          set -e
+          python3 - "$EVIDENCE_DIR/trivy-report.json" "$EVIDENCE_DIR" "$IMAGE_DIGEST" "$TRIVY_VERSION" "$scan_rc" <<'PY'
+          import collections
+          import datetime
+          import json
+          import pathlib
+          import sys
+
+          report_path, evidence_path, digest, version, exit_code = sys.argv[1:]
+          report_file = pathlib.Path(report_path)
+          if not report_file.is_file() or report_file.stat().st_size == 0:
+              raise SystemExit('Trivy produced no raw JSON report; scan is not a pass')
+          report = json.loads(report_file.read_text(encoding='utf-8'))
+          counts = collections.Counter()
+          findings = []
+          for result in report.get('Results') or []:
+              for vuln in result.get('Vulnerabilities') or []:
+                  severity = vuln.get('Severity') or 'UNKNOWN'
+                  counts[severity] += 1
+                  findings.append({
+                      'target': result.get('Target'),
+                      'vulnerabilityID': vuln.get('VulnerabilityID'),
+                      'package': vuln.get('PkgName'),
+                      'installedVersion': vuln.get('InstalledVersion'),
+                      'fixedVersion': vuln.get('FixedVersion'),
+                      'severity': severity,
+                  })
+          summary = {
+              'imageDigest': digest,
+              'scanner': 'Trivy ' + version,
+              'database': report.get('Metadata', {}),
+              'scanStatus': 'completed-no-findings' if int(exit_code) == 0 else 'completed-with-findings-or-scan-error',
+              'severityCounts': {level: counts[level] for level in ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')},
+              'findingCount': len(findings),
+              'exitCode': int(exit_code),
+              'noSuppressions': True,
+              'generatedAtUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'findings': findings,
+          }
+          (pathlib.Path(evidence_path) / 'trivy-summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+          if int(exit_code) != 0 and not findings:
+              raise SystemExit('Trivy exited nonzero without findings; classify as scanner failure')
+          PY
+          printf 'Scanned image digest: %s\nTrivy exit code: %s\n' "$IMAGE_DIGEST" "$scan_rc" | tee "$EVIDENCE_DIR/scan-result.txt"
+          exit "$scan_rc"
+
+      - name: Upload OCI image, SBOM, provenance, and raw scan evidence
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: backend-api-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/scrolith-backend-runtime.oci.tar
+            ${{ runner.temp }}/backend-api-release-evidence
+          if-no-files-found: warn
+          retention-days: 90
+          compression-level: 0
+
+  publish-production-acr:
+    name: Publish only the approved scanned image after production approval
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_to_production_acr && github.ref == 'refs/heads/main' }}
+    needs: build-and-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SOURCE_SHA: ${{ needs.build-and-scan.outputs.source_sha }}
+      EXPECTED_IMAGE_DIGEST: ${{ needs.build-and-scan.outputs.image_digest }}
+      EXPECTED_ARCHIVE_SHA256: ${{ needs.build-and-scan.outputs.archive_sha256 }}
+      AZURE_TENANT_ID: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+      AZURE_SUBSCRIPTION_ID: d256e51d-950a-4141-9209-462302844a14
+    outputs:
+      registry_digest: ${{ steps.push.outputs.registry_digest }}
+      image_ref: ${{ steps.push.outputs.image_ref }}
+    steps:
+      - name: Initialize restricted temporary auth and evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          docker_config="$RUNNER_TEMP/backend-api-acr-auth"
+          evidence_dir="$RUNNER_TEMP/backend-api-publish-evidence"
+          mkdir -m 700 -p "$docker_config" "$evidence_dir"
+          printf 'DOCKER_CONFIG=%s\nEVIDENCE_DIR=%s\n' "$docker_config" "$evidence_dir" >> "$GITHUB_ENV"
+
+      - name: Download the exact build-and-scan artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: backend-api-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-api-release-artifact
+
+      - name: Verify exact source, archive, SBOM, provenance, and clean unsuppressed scan
+        shell: bash
+        env:
+          ARTIFACT_ROOT: ${{ runner.temp }}/backend-api-release-artifact
+        run: |
+          set -euo pipefail
+          artifact="$ARTIFACT_ROOT"
+          archive="$artifact/scrolith-backend-runtime.oci.tar"
+          evidence="$artifact/backend-api-release-evidence"
+          test -s "$archive"
+          test -s "$evidence/image-identity.json"
+          test -s "$evidence/build-provenance.json"
+          test -s "$evidence/image-sbom.cdx.json"
+          test -s "$evidence/trivy-report.json"
+          test -s "$evidence/trivy-summary.json"
+          python3 - "$evidence/image-identity.json" "$evidence/build-provenance.json" "$evidence/trivy-summary.json" "$SOURCE_SHA" "$EXPECTED_IMAGE_DIGEST" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          identity_path, provenance_path, scan_path, source_sha, image_digest = sys.argv[1:]
+          identity = json.loads(pathlib.Path(identity_path).read_text(encoding='utf-8'))
+          provenance = json.loads(pathlib.Path(provenance_path).read_text(encoding='utf-8'))
+          scan = json.loads(pathlib.Path(scan_path).read_text(encoding='utf-8'))
+          if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_digest):
+              raise SystemExit('Build job did not produce a full image digest')
+          if identity.get('sourceCommit') != source_sha or provenance.get('sourceCommit') != source_sha:
+              raise SystemExit('Artifact source commit does not match this release run')
+          if identity.get('imageDigest') != image_digest or scan.get('imageDigest') != image_digest:
+              raise SystemExit('Build, scan, and release image digests do not match')
+          if scan.get('exitCode') != 0 or scan.get('noSuppressions') is not True or scan.get('findingCount') != 0:
+              raise SystemExit('Only an unsuppressed zero-finding scan can be published')
+          print('Exact source, image digest, SBOM, provenance, and clean scan verified.')
+          PY
+          actual_archive_sha="$(sha256sum "$archive" | awk '{print $1}')"
+          test "$actual_archive_sha" = "$EXPECTED_ARCHIVE_SHA256"
+          cp "$archive" "$RUNNER_TEMP/scrolith-backend-runtime.oci.tar"
+          cp "$evidence/image-identity.json" "$EVIDENCE_DIR/"
+          cp "$evidence/build-provenance.json" "$EVIDENCE_DIR/"
+          cp "$evidence/image-sbom.cdx.json" "$EVIDENCE_DIR/"
+          cp "$evidence/trivy-report.json" "$EVIDENCE_DIR/pre-push-trivy-report.json"
+          cp "$evidence/trivy-summary.json" "$EVIDENCE_DIR/pre-push-trivy-summary.json"
+
+      - name: Install verified Trivy and refresh the post-push scan database
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
+          mkdir -m 700 -p "$trivy_root" "$RUNNER_TEMP/trivy-cache"
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
+            --output "$trivy_root/checksums.txt"
+          printf '%s  %s\n' "$TRIVY_CHECKSUMS_SHA256" "$trivy_root/checksums.txt" | sha256sum --check --status
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output "$trivy_root/trivy.tar.gz"
+          expected_binary_sha="$(awk '$2 == "trivy_'"$TRIVY_VERSION"'_Linux-64bit.tar.gz" { print $1 }' "$trivy_root/checksums.txt")"
+          test "${#expected_binary_sha}" -eq 64
+          printf '%s  %s\n' "$expected_binary_sha" "$trivy_root/trivy.tar.gz" | sha256sum --check --status
+          tar -xzf "$trivy_root/trivy.tar.gz" -C "$trivy_root" trivy
+          "$trivy_root/trivy" --version | tee "$EVIDENCE_DIR/trivy-version.txt"
+          "$trivy_root/trivy" image --cache-dir "$RUNNER_TEMP/trivy-cache" --download-db-only \
+            2>&1 | tee "$EVIDENCE_DIR/trivy-db-refresh.log"
+
+      - name: Fail closed before Azure login unless tenant, subscription, and identity pins match
+        shell: bash
+        env:
+          CONFIGURED_CLIENT_ID: ${{ vars.PRODUCTION_API_PUBLISHER_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_API_PUBLISHER_CLIENT_ID" == UNVERIFIED || "$EXPECTED_API_PUBLISHER_OBJECT_ID" == UNVERIFIED || "$EXPECTED_API_WRITER_CONDITION_SHA256" == UNVERIFIED ]]; then
+            echo 'Publisher identity or exact repository Writer condition remains unverified; Azure login is blocked.' >&2
+            exit 1
+          fi
+          test "$CONFIGURED_CLIENT_ID" = "$EXPECTED_API_PUBLISHER_CLIENT_ID" || {
+            echo 'Protected publisher client ID does not match the reviewed source pin; Azure login is blocked.' >&2
+            exit 1
+          }
+          printf 'Verified publisher pins are present; identifier values withheld.\n'
+
+      - name: Authenticate to Azure using the approved production OIDC identity
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.PRODUCTION_API_PUBLISHER_CLIENT_ID }}
+          tenant-id: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+          subscription-id: d256e51d-950a-4141-9209-462302844a14
+
+      - name: Verify OIDC principal, exact ACR, ABAC mode, and repository Writer condition
+        shell: bash
+        run: |
+          set -euo pipefail
+          account_json="$(az account show --output json)"
+          jq -e --arg tenant "$EXPECTED_TENANT_ID" --arg subscription "$EXPECTED_SUBSCRIPTION_ID" \
+            --arg client "$EXPECTED_API_PUBLISHER_CLIENT_ID" \
+            '.tenantId == $tenant and .id == $subscription and .user.type == "servicePrincipal" and .user.name == $client' \
+            <<<"$account_json" > /dev/null || { echo 'OIDC tenant, subscription, or service principal mismatch.' >&2; exit 1; }
+          acr="$(az acr show --name "$REGISTRY_NAME" --resource-group "$RESOURCE_GROUP" --subscription "$EXPECTED_SUBSCRIPTION_ID" --query '{id:id,roleAssignmentMode:roleAssignmentMode}' --output json)"
+          jq -e --arg id "$REGISTRY_RESOURCE_ID" \
+            '(.id | ascii_downcase) == ($id | ascii_downcase) and .roleAssignmentMode == "AbacRepositoryPermissions"' \
+            <<<"$acr" > /dev/null || { echo 'Production ACR resource ID or ABAC mode mismatch.' >&2; exit 1; }
+          assignments_file="$RUNNER_TEMP/acr-role-assignments.json"
+          az role assignment list --scope "$REGISTRY_RESOURCE_ID" --include-inherited --output json > "$assignments_file"
+          python3 - "$assignments_file" "$EXPECTED_API_PUBLISHER_OBJECT_ID" "$REGISTRY_RESOURCE_ID" "$REPOSITORY" "$EXPECTED_API_WRITER_CONDITION_SHA256" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import sys
+          path, principal, registry_id, repository, expected_condition_sha = sys.argv[1:]
+          assignments = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+          hierarchy = registry_id.lower()
+          relevant = [item for item in assignments if hierarchy.startswith(item.get('scope', '').lower())]
+          principal_assignments = [item for item in relevant if item.get('principalId', '').lower() == principal.lower()]
+          allowed_roles = {'Reader', 'Container Registry Repository Writer'}
+          if any(item.get('roleDefinitionName') not in allowed_roles for item in principal_assignments):
+              raise SystemExit('Publisher principal has an additional registry-scope role outside the reviewed minimum')
+          readers = [item for item in principal_assignments if item.get('roleDefinitionName') == 'Reader']
+          if len(readers) != 1 or readers[0].get('scope', '').lower() != registry_id.lower():
+              raise SystemExit('Publisher must have exactly one control-plane Reader assignment at the exact ACR resource')
+          writers = [item for item in assignments if item.get('principalId', '').lower() == principal.lower()
+                     and item.get('roleDefinitionName') == 'Container Registry Repository Writer']
+          exact = [item for item in writers if item.get('scope', '').lower() == registry_id.lower()]
+          if len(exact) != 1 or len(writers) != 1:
+              raise SystemExit('Publisher must have exactly one Writer assignment, scoped directly to the production registry')
+          grant = exact[0]
+          condition = grant.get('condition') or ''
+          if grant.get('conditionVersion') != '2.0':
+              raise SystemExit('Repository Writer assignment has no supported ABAC condition version')
+          actual_condition_sha = hashlib.sha256(condition.encode('utf-8')).hexdigest()
+          if actual_condition_sha != expected_condition_sha:
+              raise SystemExit('Repository Writer condition differs from the independently reviewed source pin')
+          compact = re.sub(r'\s+', '', condition).lower()
+          matches = re.findall(r"@request\[microsoft\.containerregistry/registries/repositories:name\]stringequalsignorecase'([^']+)'", compact)
+          if set(matches) != {repository.lower()}:
+              raise SystemExit('Writer condition does not restrict writes to exactly scrolith-backend-runtime')
+          print('Verified one repository-conditioned Writer grant for the pinned production principal.')
+          PY
+          rm -f "$assignments_file"
+
+      - name: Install Skopeo and create a temporary ACR auth file
+        id: acr-auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends skopeo
+          skopeo --version | tee "$EVIDENCE_DIR/skopeo-version.txt"
+          token_file="$RUNNER_TEMP/acr-exchange-token"
+          error_file="$RUNNER_TEMP/acr-exchange-error"
+          trap 'rm -f "$token_file" "$error_file"' EXIT
+          umask 077
+          if ! az acr login --name "$REGISTRY_NAME" --expose-token --query accessToken --output tsv > "$token_file" 2> "$error_file"; then
+            echo 'ACR token exchange failed; diagnostic output withheld.' >&2
+            exit 1
+          fi
+          test -s "$token_file"
+          REGISTRY_AUTH_FILE="$DOCKER_CONFIG/config.json" TOKEN_FILE="$token_file" REGISTRY_HOST="$REGISTRY" python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import pathlib
+          token_path = pathlib.Path(os.environ['TOKEN_FILE'])
+          token = token_path.read_text(encoding='utf-8').strip()
+          if not token or any(char.isspace() for char in token):
+              raise SystemExit('ACR returned an empty or malformed token response')
+          auth = base64.b64encode(('00000000-0000-0000-0000-000000000000:' + token).encode()).decode()
+          auth_path = pathlib.Path(os.environ['REGISTRY_AUTH_FILE'])
+          auth_path.write_text(json.dumps({'auths': {os.environ['REGISTRY_HOST']: {'auth': auth}}}), encoding='utf-8')
+          auth_path.chmod(0o600)
+          PY
+          test -s "$DOCKER_CONFIG/config.json"
+          test "$(stat -c '%a' "$DOCKER_CONFIG/config.json")" = 600
+          rm -f "$token_file" "$error_file"
+          echo "authfile=$DOCKER_CONFIG/config.json" >> "$GITHUB_OUTPUT"
+
+      - name: Push exact scanned OCI artifact to the fixed runtime repository
+        id: push
+        shell: bash
+        env:
+          AUTH_FILE: ${{ steps.acr-auth.outputs.authfile }}
+        run: |
+          set -euo pipefail
+          set +x
+          archive="$RUNNER_TEMP/scrolith-backend-runtime.oci.tar"
+          source_tag="source-${SOURCE_SHA}"
+          release_tag="api-${SOURCE_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          destination="docker://${REGISTRY}/${REPOSITORY}:${release_tag}"
+          printf 'sourceSHA=%s\nreleaseTag=%s\nexpectedDigest=%s\n' "$SOURCE_SHA" "$release_tag" "$EXPECTED_IMAGE_DIGEST" > "$EVIDENCE_DIR/publish-request.txt"
+          skopeo copy --all --preserve-digests \
+            --src-authfile "$AUTH_FILE" --dest-authfile "$AUTH_FILE" \
+            --digestfile "$EVIDENCE_DIR/skopeo-pushed-digest.txt" \
+            "oci-archive:$archive:$source_tag" "$destination" \
+            2>&1 | tee "$EVIDENCE_DIR/skopeo-push.log"
+          pushed_digest="$(tr -d '\r\n' < "$EVIDENCE_DIR/skopeo-pushed-digest.txt")"
+          [[ "$pushed_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$pushed_digest" = "$EXPECTED_IMAGE_DIGEST"
+          printf 'release_tag=%s\npushed_digest=%s\nimage_ref=%s/%s@%s\n' \
+            "$release_tag" "$pushed_digest" "$REGISTRY" "$REPOSITORY" "$pushed_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the pushed immutable manifest and scan the registry digest
+        id: registry-scan
+        shell: bash
+        env:
+          AUTH_FILE: ${{ steps.acr-auth.outputs.authfile }}
+          RELEASE_TAG: ${{ steps.push.outputs.release_tag }}
+          PUSHED_DIGEST: ${{ steps.push.outputs.pushed_digest }}
+        run: |
+          set -euo pipefail
+          set +x
+          trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          skopeo inspect --raw --authfile "$AUTH_FILE" \
+            "docker://${REGISTRY}/${REPOSITORY}:${RELEASE_TAG}" > "$EVIDENCE_DIR/acr-manifest.json"
+          served_digest="sha256:$(sha256sum "$EVIDENCE_DIR/acr-manifest.json" | awk '{print $1}')"
+          test "$served_digest" = "$PUSHED_DIGEST"
+          test "$served_digest" = "$EXPECTED_IMAGE_DIGEST"
+          printf '{"registry":"%s","repository":"%s","tag":"%s","digest":"%s","sourceCommit":"%s"}\n' \
+            "$REGISTRY" "$REPOSITORY" "$RELEASE_TAG" "$served_digest" "$SOURCE_SHA" > "$EVIDENCE_DIR/acr-image-identity.json"
+          set +e
+          DOCKER_CONFIG="$DOCKER_CONFIG" "$trivy_bin" image \
+            --config= --ignorefile= --secret-config= \
+            --cache-dir "$RUNNER_TEMP/trivy-cache" \
+            --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json --output "$EVIDENCE_DIR/post-push-trivy-report.json" \
+            --exit-code 1 "${REGISTRY}/${REPOSITORY}@${served_digest}" \
+            2>&1 | tee "$EVIDENCE_DIR/post-push-trivy.log"
+          scan_rc=${PIPESTATUS[0]}
+          set -e
+          python3 - "$EVIDENCE_DIR/post-push-trivy-report.json" "$EVIDENCE_DIR" "$served_digest" "$TRIVY_VERSION" "$scan_rc" <<'PY'
+          import collections
+          import datetime
+          import json
+          import pathlib
+          import sys
+
+          report_path, evidence_path, digest, version, exit_code = sys.argv[1:]
+          raw = pathlib.Path(report_path)
+          if not raw.is_file() or raw.stat().st_size == 0:
+              raise SystemExit('Post-push Trivy scan produced no report')
+          report = json.loads(raw.read_text(encoding='utf-8'))
+          counts = collections.Counter()
+          findings = []
+          for result in report.get('Results') or []:
+              for vuln in result.get('Vulnerabilities') or []:
+                  severity = vuln.get('Severity') or 'UNKNOWN'
+                  counts[severity] += 1
+                  findings.append({
+                      'target': result.get('Target'),
+                      'vulnerabilityID': vuln.get('VulnerabilityID'),
+                      'package': vuln.get('PkgName'),
+                      'installedVersion': vuln.get('InstalledVersion'),
+                      'fixedVersion': vuln.get('FixedVersion'),
+                      'severity': severity,
+                  })
+          summary = {
+              'imageDigest': digest,
+              'scanner': 'Trivy ' + version,
+              'database': report.get('Metadata', {}),
+              'scanStatus': 'completed-no-findings' if int(exit_code) == 0 else 'completed-with-findings-or-scan-error',
+              'severityCounts': {level: counts[level] for level in ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')},
+              'findingCount': len(findings),
+              'exitCode': int(exit_code),
+              'noSuppressions': True,
+              'generatedAtUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'findings': findings,
+          }
+          (pathlib.Path(evidence_path) / 'post-push-trivy-summary.json').write_text(
+              json.dumps(summary, indent=2) + '\n', encoding='utf-8'
+          )
+          if int(exit_code) != 0 and not findings:
+              raise SystemExit('Post-push Trivy exited nonzero without findings; classify as scan failure')
+          PY
+          printf 'Verified pushed digest %s; Trivy exit code %s\n' "$served_digest" "$scan_rc"
+          echo "registry_digest=$served_digest" >> "$GITHUB_OUTPUT"
+          exit "$scan_rc"
+
+      - name: Remove temporary registry credentials
+        if: always()
+        shell: bash
+        run: |
+          set +x
+          rm -f "$RUNNER_TEMP/acr-exchange-token" "$RUNNER_TEMP/acr-exchange-error" \
+            "$RUNNER_TEMP/backend-api-acr-auth/config.json"
+
+      - name: Upload publication and post-push scan evidence
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: backend-api-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-api-publish-evidence
+          if-no-files-found: warn
+          retention-days: 90
+          compression-level: 0
+
+  deploy-production-api:
+    name: Deploy only the API image digest after a separate production approval
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_to_production_acr && inputs.deploy_to_production_api && github.ref == 'refs/heads/main' }}
+    needs: [build-and-scan, publish-production-acr]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      API_DEPLOYER_CLIENT_ID: ${{ vars.PRODUCTION_API_DEPLOYER_CLIENT_ID }}
+      AZURE_TENANT_ID: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+      AZURE_SUBSCRIPTION_ID: d256e51d-950a-4141-9209-462302844a14
+      IMAGE_REF: ${{ needs.publish-production-acr.outputs.image_ref }}
+      PUBLISHED_DIGEST: ${{ needs.publish-production-acr.outputs.registry_digest }}
+    steps:
+      - name: Fail closed before Azure login unless the deploy identity is pinned
+        shell: bash
+        env:
+          CONFIGURED_CLIENT_ID: ${{ vars.PRODUCTION_API_DEPLOYER_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_API_DEPLOYER_CLIENT_ID" == UNVERIFIED || "$EXPECTED_API_DEPLOYER_OBJECT_ID" == UNVERIFIED || "$EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID" == UNVERIFIED ]]; then
+            echo 'API deploy identity or app-scoped role is unverified; Azure login is blocked.' >&2
+            exit 1
+          fi
+          test "$CONFIGURED_CLIENT_ID" = "$EXPECTED_API_DEPLOYER_CLIENT_ID" || {
+            echo 'Protected API deploy client ID does not match the reviewed source pin; Azure login is blocked.' >&2
+            exit 1
+          }
+          [[ "$PUBLISHED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$IMAGE_REF" = "${REGISTRY}/${REPOSITORY}@${PUBLISHED_DIGEST}"
+
+      - name: Authenticate deployment identity through protected production OIDC
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.PRODUCTION_API_DEPLOYER_CLIENT_ID }}
+          tenant-id: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+          subscription-id: d256e51d-950a-4141-9209-462302844a14
+
+      - name: Verify principal and capture current revision and rollback image
+        id: before
+        shell: bash
+        run: |
+          set -euo pipefail
+          account="$(az account show --output json)"
+          jq -e --arg tenant "$EXPECTED_TENANT_ID" --arg subscription "$EXPECTED_SUBSCRIPTION_ID" \
+            --arg client "$EXPECTED_API_DEPLOYER_CLIENT_ID" \
+            '.tenantId == $tenant and .id == $subscription and .user.type == "servicePrincipal" and .user.name == $client' \
+            <<<"$account" > /dev/null || { echo 'Deployment OIDC tenant, subscription, or principal mismatch.' >&2; exit 1; }
+          role_assignments="$RUNNER_TEMP/api-deployer-role-assignments.json"
+          az role assignment list --scope "$API_RESOURCE_ID" --include-inherited --output json > "$role_assignments"
+          python3 - "$role_assignments" "$EXPECTED_API_DEPLOYER_OBJECT_ID" "$API_RESOURCE_ID" "$EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID" <<'PY'
+          import json
+          import pathlib
+          import sys
+          path, principal, resource_id, role_id = sys.argv[1:]
+          items = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+          exact = [item for item in items if item.get('principalId', '').lower() == principal.lower()
+                   and item.get('scope', '').lower() == resource_id.lower()
+                   and item.get('roleDefinitionId', '').lower() == role_id.lower()]
+          if len(exact) != 1:
+              raise SystemExit('Expected exactly one source-pinned deploy role at the API Container App scope')
+          if any(item.get('principalId', '').lower() == principal.lower()
+                 and item.get('roleDefinitionId', '').lower() != role_id.lower() for item in items):
+              raise SystemExit('API deploy principal has an additional inherited role assignment')
+          PY
+          rm -f "$role_assignments"
+          mkdir -m 700 -p "$RUNNER_TEMP/backend-api-deploy-evidence"
+          snapshot="$(az containerapp show --name "$API_APP_NAME" --resource-group "$RESOURCE_GROUP" \
+            --subscription "$EXPECTED_SUBSCRIPTION_ID" \
+            --query '{id:id,state:properties.provisioningState,revisionMode:properties.configuration.activeRevisionsMode,externalIngress:properties.configuration.ingress.external,traffic:properties.configuration.ingress.traffic,latestRevision:properties.latestRevisionName,readyRevision:properties.latestReadyRevisionName,containers:properties.template.containers[].{name:name,image:image}}' --output json)"
+          printf '%s\n' "$snapshot" > "$RUNNER_TEMP/backend-api-deploy-evidence/before.json"
+          python3 - "$API_RESOURCE_ID" "$RUNNER_TEMP/backend-api-deploy-evidence/before.json" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+          value = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))
+          containers = value.get('containers') or []
+          traffic = value.get('traffic') or []
+          if value.get('id', '').lower() != sys.argv[1].lower():
+              raise SystemExit('API resource ID does not match the pinned production resource')
+          if value.get('state') != 'Succeeded' or value.get('revisionMode') != 'Single' or value.get('externalIngress') is not True:
+              raise SystemExit('Production API readiness, revision mode, or public ingress differs from the reviewed baseline')
+          if len(containers) != 1 or containers[0].get('name') != 'api':
+              raise SystemExit('Expected exactly the existing API container; refusing a multi-container update')
+          if not re.fullmatch(r'scrolithprodsea2026\.azurecr\.io/scrolith-backend-runtime@sha256:[0-9a-f]{64}', containers[0].get('image', '')):
+              raise SystemExit('Current API image is not the expected immutable production runtime reference')
+          if traffic != [{'latestRevision': True, 'weight': 100}]:
+              raise SystemExit('Current traffic is not 100 percent to latest; refusing an image-only update')
+          PY
+          rollback_image="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containers"][0]["image"])' "$RUNNER_TEMP/backend-api-deploy-evidence/before.json")"
+          previous_revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["latestReadyRevision"])' "$RUNNER_TEMP/backend-api-deploy-evidence/before.json")"
+          printf 'rollback_image=%s\nprevious_revision=%s\n' "$rollback_image" "$previous_revision" >> "$GITHUB_OUTPUT"
+          printf 'Pre-deployment revision/image captured for rollback; configuration values were not queried.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Rollback image: `%s`\nPrevious revision: `%s`\n' "$rollback_image" "$previous_revision" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update only the API image digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          az containerapp update \
+            --name "$API_APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --subscription "$EXPECTED_SUBSCRIPTION_ID" \
+            --image "$IMAGE_REF" \
+            --output none
+
+      - name: Verify healthy revision, immutable image, and unchanged traffic contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 36); do
+            snapshot="$(az containerapp show --name "$API_APP_NAME" --resource-group "$RESOURCE_GROUP" \
+              --subscription "$EXPECTED_SUBSCRIPTION_ID" \
+              --query '{id:id,state:properties.provisioningState,revisionMode:properties.configuration.activeRevisionsMode,externalIngress:properties.configuration.ingress.external,traffic:properties.configuration.ingress.traffic,latestRevision:properties.latestRevisionName,readyRevision:properties.latestReadyRevisionName,containers:properties.template.containers[].{name:name,image:image}}' --output json)"
+            printf '%s\n' "$snapshot" > "$RUNNER_TEMP/backend-api-deploy-evidence/after.json"
+            ready="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if d.get("state")=="Succeeded" and d.get("latestRevision")==d.get("readyRevision") and len(d.get("containers") or [])==1 and d["containers"][0].get("image")==sys.argv[1] and d.get("revisionMode")=="Single" and d.get("externalIngress") is True and d.get("traffic")==[{"latestRevision":True,"weight":100}] else "no")' "$IMAGE_REF" <<<"$snapshot")"
+            if [[ "$ready" == yes ]]; then break; fi
+            if [[ "$attempt" -eq 36 ]]; then echo 'New API revision did not reach the expected ready/image/traffic state.' >&2; exit 1; fi
+            sleep 10
+          done
+          latest="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["latestReadyRevision"])' < "$RUNNER_TEMP/backend-api-deploy-evidence/after.json")"
+          printf 'Healthy revision: `%s`\nImage: `%s`\nTraffic remains 100 percent to latest; no environment, ingress, scaling, database, Redis, or AI setting was passed to the update command.\n' \
+            "$latest" "$IMAGE_REF" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deployment and rollback evidence
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: backend-api-deployment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-api-deploy-evidence
+          if-no-files-found: warn
+          retention-days: 90
