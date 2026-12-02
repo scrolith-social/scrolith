@@ -120,10 +120,13 @@ test('Trivy binary is verified, DB is refreshed, and the exact image scan has fu
   assert.match(workflow, /retention-days: 90/);
 });
 
-test('publisher fails before Azure login until dedicated identity and exact repository grant are verified', () => {
-  assert.match(workflow, /EXPECTED_API_PUBLISHER_CLIENT_ID: UNVERIFIED/);
-  assert.match(workflow, /EXPECTED_API_PUBLISHER_OBJECT_ID: UNVERIFIED/);
-  assert.match(workflow, /EXPECTED_API_WRITER_CONDITION_SHA256: UNVERIFIED/);
+test('publisher pins the verified identity and exact repository grant while retaining the pre-login gate', () => {
+  assert.match(workflow, /EXPECTED_API_PUBLISHER_CLIENT_ID: 18aac7ff-1d9d-438a-bb3d-69f65309b7c7/);
+  assert.match(workflow, /EXPECTED_API_PUBLISHER_OBJECT_ID: e4a91cc1-ef8e-4e8f-8872-362bd2b032a6/);
+  assert.match(workflow, /EXPECTED_API_WRITER_CONDITION_SHA256: 6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e/);
+  assert.match(workflow, /EXPECTED_API_DEPLOYER_CLIENT_ID: UNVERIFIED/);
+  assert.match(workflow, /EXPECTED_API_DEPLOYER_OBJECT_ID: UNVERIFIED/);
+  assert.match(workflow, /EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID: UNVERIFIED/);
   const publisher = section('  publish-production-acr:', '  deploy-production-api:');
   const login = publisher.indexOf('Authenticate to Azure using the approved production OIDC identity');
   const idGate = publisher.indexOf('Fail closed before Azure login unless tenant, subscription, and identity pins match');

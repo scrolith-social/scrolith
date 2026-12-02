@@ -1,6 +1,6 @@
 # Backend API production image release
 
-Status: **NO-GO for publication or deployment.** This guide documents the promoted release workflow and its current gates; it is not release authorization. The workflow promotion is proposed in a draft PR to the repository's default `main` branch. No image publication or deployment was performed for that change.
+Status: **NO-GO for publication or deployment.** This guide documents the production release workflow and its current gates; it is not release authorization. The workflow is on `main`. This change records owner-provided, independently verified publisher pins only; no image publication or deployment was performed.
 
 ## Source and build contract
 
@@ -25,29 +25,34 @@ A previous read-only inventory reported the API app as healthy in single-revisio
 
 Rollback is a separately authorized image-only update to the immutable prior image captured by the release run. Retain the prior image and pre-deployment evidence; verify the rollback revision becomes ready and the expected traffic state is restored. Do not roll back to an image whose compatibility with the current schema has not been established.
 
-## Identity and permission gates — unresolved
+## Publisher verification and deployment gates
 
-The six expected identity pins in the workflow intentionally remain `UNVERIFIED`:
+The owner supplied independent verification that the dedicated publisher identity and its repository-conditioned Writer assignment are provisioned. The workflow source now records these exact pins:
 
-- `EXPECTED_API_PUBLISHER_CLIENT_ID`
-- `EXPECTED_API_PUBLISHER_OBJECT_ID`
-- `EXPECTED_API_WRITER_CONDITION_SHA256`
+| Pin | Verified value |
+|---|---|
+| `EXPECTED_API_PUBLISHER_CLIENT_ID` | `18aac7ff-1d9d-438a-bb3d-69f65309b7c7` |
+| `EXPECTED_API_PUBLISHER_OBJECT_ID` | `e4a91cc1-ef8e-4e8f-8872-362bd2b032a6` |
+| `EXPECTED_API_WRITER_CONDITION_SHA256` | `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e` |
+
+The verified grant is `Container Registry Repository Writer`, condition version `2.0`, at the exact production ACR resource scope, with the condition restricted to repository `scrolith-backend-runtime`. The hash is SHA-256 over the exact condition string returned by Azure, with no normalization. These facts are recorded from owner-provided verification; this source change did not query Azure or modify the identity or assignment. The release workflow rechecks the authenticated principal, exact registry resource ID and ABAC mode, role assignment scope/role/condition, and raw condition hash before registry authentication.
+
+The publisher also requires exact-registry control-plane read access for its ACR metadata preflight. The workflow checks for the required Reader assignment at runtime; its presence was not included in the supplied Writer-grant evidence. The protected production environment's nonsecret `PRODUCTION_API_PUBLISHER_CLIENT_ID` must match the pinned client ID. This change does not inspect or change GitHub environment settings. Tenant and subscription remain source-pinned, and repository-wide Azure variables are not used as fallbacks.
+
+All three API deployer pins remain `UNVERIFIED`:
+
 - `EXPECTED_API_DEPLOYER_CLIENT_ID`
 - `EXPECTED_API_DEPLOYER_OBJECT_ID`
 - `EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID`
 
-The dedicated publisher identity, protected-environment publisher client ID, and exact role assignments have not been verified. After independent verification, the protected production environment may receive the nonsecret `PRODUCTION_API_PUBLISHER_CLIENT_ID`. Tenant and subscription remain source-pinned. Repository-wide Azure variables are not used as fallbacks.
+The deployment job therefore remains blocked before Azure login. Do not substitute the inspector, KYC, or Scrolitha Core identity. API image deployment remains a manually authorized operator action under a separately approved procedure until a constrained deployment broker is designed, tested, and independently reviewed. Azure RBAC does not currently provide a property-level image-only permission; do not activate a direct GitHub `containerApps/write` grant as a substitute.
 
-The workflow must fail before Azure login while a required identity pin is `UNVERIFIED` or a protected-environment client ID does not match its independently reviewed pin. Do not substitute the inspector, KYC, or Scrolitha Core identity.
-
-The publisher requires exact-registry control-plane read access for its preflight and one repository-conditioned `Container Registry Repository Writer` assignment scoped to `scrolith-backend-runtime`. The registry must use `AbacRepositoryPermissions`; the workflow validates the exact registry resource ID, assignment principal/scope/role/condition and condition hash before registry authentication. No unconditioned registry Writer/AcrPush, Contributor, delete, or Catalog Lister permission is accepted. Existing pull identities and assignments must be preserved unless a separately verified migration authorizes a change.
-
-The publisher-only identity proposal is documented in [Production API release identities](PRODUCTION_API_RELEASE_IDENTITIES.md). This proposal creates no deployer identity, federated credential, custom role, or API-app role assignment. All three deployer pins remain `UNVERIFIED`, so the automated deployment job fails before Azure login. API image deployment remains a manually authorized operator action under a separately approved procedure until a constrained deployment broker is designed, tested, and independently reviewed. Azure RBAC does not currently provide a property-level image-only permission; do not activate a direct GitHub `containerApps/write` grant as a substitute.
+See [Production API release identities](PRODUCTION_API_RELEASE_IDENTITIES.md) for the recorded publisher identity and permission evidence. This change creates no deployer identity, federated credential, custom role, or API-app role assignment; the three deployer pins remain `UNVERIFIED`.
 
 ## Release evidence and owner actions
 
 The scan-only run for source `530d4cfe33e50e3f77f18221bd0c3e313b03bb31` produced OCI digest `sha256:309eec160fc4135f63d0762c82242d2c55582a8fdc50b17a4597575c1aaa1dac`, but its publication job was skipped. **That digest is not published to ACR and is not a deployable production image reference.** A release must build and scan the selected exact backend source again through the promoted workflow.
 
-Before requesting publication, the owner must independently verify and approve the dedicated production publisher identity and federated credential, configure the production environment's publisher client ID, migrate the registry to the required ABAC permission mode through its reviewed change process, and establish only the exact-registry read plus repository-conditioned Writer grant. API deployment remains manual until the constrained broker is reviewed; do not configure deployer variables or pins as part of the publisher proposal. Preserve protected environment approvals throughout.
+Before requesting publication, confirm the protected production environment's publisher client ID matches the source pin, confirm the environment approval remains active, and let the workflow revalidate the exact-registry Reader, ABAC mode, and repository-conditioned Writer assignment. The source pins reflect the owner-reported verified publisher identity and Writer grant; this PR does not change Azure or GitHub settings. API deployment remains manual while the deployer pins are unverified; do not configure deployer variables or pins as part of this change. Preserve protected environment approvals throughout.
 
-No Azure or GitHub settings, identities, role assignments, secrets, variables, registry content, Container App settings, database, traffic, or AI flags were changed while preparing this workflow promotion. No production image was published and no deployment occurred.
+No Azure or GitHub settings, identities, role assignments, secrets, variables, registry content, Container App settings, database, traffic, or AI flags were changed while preparing this source update. No production image was published and no deployment occurred.
