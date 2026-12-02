@@ -7,6 +7,10 @@ const workflowPath = fileURLToPath(new URL('../../.github/workflows/backend-api-
 const workflow = readFileSync(workflowPath, 'utf8');
 const dockerfilePath = fileURLToPath(new URL('../../deploy/docker/backend.Dockerfile', import.meta.url));
 const dockerfile = readFileSync(dockerfilePath, 'utf8');
+const backendPackagePath = fileURLToPath(new URL('../package.json', import.meta.url));
+const backendPackage = JSON.parse(readFileSync(backendPackagePath, 'utf8'));
+const backendLockPath = fileURLToPath(new URL('../package-lock.json', import.meta.url));
+const backendLock = JSON.parse(readFileSync(backendLockPath, 'utf8'));
 const runbookPath = fileURLToPath(new URL('../../docs/BACKEND_API_PRODUCTION_RELEASE.md', import.meta.url));
 const runbook = readFileSync(runbookPath, 'utf8');
 const ociHelperPath = fileURLToPath(new URL('./backend_api_oci_metadata.py', import.meta.url));
@@ -47,10 +51,10 @@ test('PR builds its exact candidate head while manual dispatch is main-only and 
   assert.match(runbook, /workflow_dispatch[\s\S]*default branch/i);
 });
 
-test('runtime Dockerfile pins fixed Alpine v3.24 APKs by SHA-512 and retains APK signature checks', () => {
+test('runtime dependencies and Dockerfile pin scanner-fixed versions without weakening package verification', () => {
   const pinnedPackages = [
-    ['libssl3-3.5.9-r2.apk', '14AA78B6F249A10EE167817B94D38E75C34833AC3AC1AF191BEB7B3B8040B6C6256BA042B2D962461CAB34203DBCF268A8A801C323D70DB228343F1BB4DBE87E', 'libssl3', '3.5.9-r2'],
-    ['libcrypto3-3.5.9-r2.apk', '7DACD010FE25240D311E7740C3AB9E3E54883F0AD0F7C34AD1414C7B4BFBB48F4D53893F6C8B1FC17D65E3C810452E1E8330594E54B456555A2B95A1EEF6D7A5', 'libcrypto3', '3.5.9-r2'],
+    ['libssl3-3.5.10-r0.apk', 'AAABF6A796C42EBE151492B1AC122A839CDDB44B5C499BDAAEBBB6E9AB11AD744AD43559CD3BE9B8FF57C0A97328819447253B16E1CC7E1F6E7473A24533D616', 'libssl3', '3.5.10-r0'],
+    ['libcrypto3-3.5.10-r0.apk', '120BF59132E9C31A55BB04CA520621D1A521F3F3936AAA5CCECE9DE4ED43B7E71326DB91B2E5B4CC359E9486B7A526AE0B56BB9971C210CA0371DE8AC7F78E17', 'libcrypto3', '3.5.10-r0'],
     ['busybox-1.37.0-r32.apk', '4879E4E5DA49448FB75283DBC78CAE3B02457ED66D662C1BE86DA322F6059288496D0F7EE8F04B2C6CEA2A821E7CBD2F748C68B77B9049856134997DAF1FF203', 'busybox', '1.37.0-r32'],
     ['busybox-binsh-1.37.0-r32.apk', '2B01D3E21109D73AC5DDB718CA6CBB7A1C92F82128E09DB711B63CA076CA374CEBDD2DD38881198D61BA13BCE7612F4ECBD25E050BBEFFE5FD9005465A18E6F6', 'busybox-binsh', '1.37.0-r32'],
     ['ssl_client-1.37.0-r32.apk', '00BC11C55E69C16C7BCF2738AC3D69B6F0C65FF70B898E8CE2BCDC6AAD0705DFE5342290729D66E896295D55A4BFC0CFB31BD5ECC979A9A23654B95EFA5A941F', 'ssl_client', '1.37.0-r32'],
@@ -63,7 +67,10 @@ test('runtime Dockerfile pins fixed Alpine v3.24 APKs by SHA-512 and retains APK
     assert.ok(dockerfile.includes(`${sha512}  /tmp/${archive}`), `${archive} has its pinned SHA-512`);
     assert.ok(dockerfile.includes(`apk list -I | grep -F '${packageName}-${version} '`), `${packageName} installed version is asserted`);
   }
-  assert.doesNotMatch(dockerfile, /lib(?:ssl|crypto)3-3\.5\.9-r1|(?:busybox|busybox-binsh|ssl_client)-1\.37\.0-r31/);
+  assert.doesNotMatch(dockerfile, /lib(?:ssl|crypto)3-3\.5\.9-r[12]|(?:busybox|busybox-binsh|ssl_client)-1\.37\.0-r31/);
+  assert.equal(backendPackage.overrides['fast-xml-parser'], '^5.12.1');
+  assert.equal(backendLock.packages['node_modules/fast-xml-parser'].version, '5.12.1');
+  assert.match(backendLock.packages['node_modules/fast-xml-parser'].resolved, /fast-xml-parser-5\.12\.1\.tgz$/);
 });
 
 test('runtime image build uses exact source, repository root, amd64, no cache, provenance, and SBOM', () => {
