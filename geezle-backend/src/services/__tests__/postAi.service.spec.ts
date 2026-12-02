@@ -93,4 +93,34 @@ describe('enhancePostDraftWithAi', () => {
     expect(result.warning).toBeUndefined();
     expect(mockGenerate).toHaveBeenCalledTimes(2);
   });
+
+  it('fails closed for a user post rewrite when Scrolitha generation returns backup processing', async () => {
+    mockGenerate.mockResolvedValue({
+      text: 'A deterministic backup draft.',
+      model: 'scrolitha-core',
+      usedFallback: true
+    });
+
+    await expect(enhancePostDraftWithAi({
+      text: 'A synthetic draft',
+      mode: 'professional',
+      scope: 'user'
+    })).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'SCROLITHA_CORE_UNAVAILABLE'
+    });
+  });
+
+  it('preserves the existing administrative backup behavior', async () => {
+    mockGenerate.mockRejectedValue(new Error('synthetic provider failure'));
+
+    const result = await enhancePostDraftWithAi({
+      text: 'A synthetic draft',
+      mode: 'professional',
+      scope: 'admin'
+    });
+
+    expect(result.fallbackUsed).toBe(true);
+    expect(result.enhancedText).toContain('synthetic draft');
+  });
 });
