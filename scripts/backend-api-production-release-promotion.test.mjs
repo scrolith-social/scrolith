@@ -80,14 +80,13 @@ test('production publisher and deployer retain protected approvals and fail-clos
   assert.doesNotMatch(workflow, /vars\.AZURE_CLIENT_ID|vars\.AZURE_TENANT_ID|vars\.AZURE_SUBSCRIPTION_ID/);
 });
 
-test('identity template uses distinct production GitHub OIDC identities and exact trust claims', () => {
+test('identity template proposes only the dedicated production publisher trust', () => {
   assert.match(identityTemplate, /name: 'id-scrolith-api-publisher-sea-prod'/);
-  assert.match(identityTemplate, /name: 'id-scrolith-api-deployer-sea-prod'/);
   assert.match(identityTemplate, /var githubIssuer = 'https:\/\/token\.actions\.githubusercontent\.com'/);
   assert.match(identityTemplate, /audiences: \[githubAudience\]/);
-  assert.equal((identityTemplate.match(/repo:scrolith-social@343295105\/scrolith@1154699949:environment:production/g) || []).length, 2);
+  assert.equal((identityTemplate.match(/repo:scrolith-social@343295105\/scrolith@1154699949:environment:production/g) || []).length, 1);
   assert.match(identityTemplate, /resource apiPublisherFederatedCredential[\s\S]*parent: apiPublisherIdentity/);
-  assert.match(identityTemplate, /resource apiDeployerFederatedCredential[\s\S]*parent: apiDeployerIdentity/);
+  assert.doesNotMatch(identityTemplate, /apiDeployer|deployer|Microsoft\.App\/containerApps|resource \w+ 'Microsoft\.Authorization\/roleDefinitions@/);
   assert.doesNotMatch(identityTemplate, /inspector|kyc|scrolitha/i);
   assert.doesNotMatch(identityTemplate, /subject:.*\*/);
 });
@@ -112,18 +111,21 @@ test('publisher permissions are registry-read plus repository-conditioned writer
   assert.match(identityTemplate, /resource apiPublisherRepositoryWriter[\s\S]*principalId: apiPublisherIdentity\.properties\.principalId/);
 });
 
-test('deployer role is assigned only at the API app and documents Azure property-level write limitation', () => {
-  const role = identityTemplate.slice(identityTemplate.indexOf("roleName: 'Scrolith Production API Image Deployer'"), identityTemplate.indexOf("resource apiDeployerAppRoleAssignment"));
-  for (const action of [
-    'Microsoft.App/containerApps/read',
-    'Microsoft.App/containerApps/write',
-    'Microsoft.Authorization/roleAssignments/read',
-  ]) assert.ok(role.includes(`'${action}'`), `missing deployer action ${action}`);
-  assert.doesNotMatch(role, /containerApps\/delete|roleAssignments\/write|\*|dataActions:\s*\[[^\]]+\]/);
-  assert.match(identityTemplate, /resource apiDeployerAppRoleAssignment[\s\S]*scope: productionApi[\s\S]*principalId: apiDeployerIdentity\.properties\.principalId/);
-  assert.match(identityRunbook, /does \*\*not\*\* provide a permission condition limited to `properties\.template\.containers\[\]\.image`/);
+test('API deployment identity is deferred, manually operated, and fail-closed in the workflow', () => {
+  assert.doesNotMatch(identityTemplate, /apiDeployer|deployer|Microsoft\.App\/containerApps|resource \w+ 'Microsoft\.Authorization\/roleDefinitions@/);
+  assert.match(identityRunbook, /creates no API deployer identity, federated credential, custom role, or API-app role assignment/);
+  assert.match(identityRunbook, /API deployment remains an operator-run manual action[\s\S]*constrained deployment broker/);
+  assert.match(identityRunbook, /Do not configure `PRODUCTION_API_DEPLOYER_CLIENT_ID`/);
+  assert.match(identityRunbook, /API deployment remains an operator-run manual action/);
+  const deployer = section('  deploy-production-api:');
+  const gate = deployer.indexOf('Fail closed before Azure login unless the deploy identity is pinned');
+  const login = deployer.indexOf('Authenticate deployment identity through protected production OIDC');
+  assert.ok(gate >= 0 && gate < login);
+  assert.ok(deployer.includes('"$EXPECTED_API_DEPLOYER_CLIENT_ID" == UNVERIFIED'));
+  assert.ok(deployer.includes('"$EXPECTED_API_DEPLOYER_OBJECT_ID" == UNVERIFIED'));
+  assert.ok(deployer.includes('"$EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID" == UNVERIFIED'));
   assert.match(identityRunbook, /PRODUCTION_API_PUBLISHER_CLIENT_ID/);
-  assert.match(identityRunbook, /PRODUCTION_API_DEPLOYER_CLIENT_ID/);
+  assert.doesNotMatch(identityRunbook, /az identity show[^\n]*id-scrolith-api-deployer|az identity federated-credential list[^\n]*id-scrolith-api-deployer/);
   for (const pin of [
     'EXPECTED_API_PUBLISHER_CLIENT_ID',
     'EXPECTED_API_PUBLISHER_OBJECT_ID',
