@@ -4,20 +4,34 @@ import { readFileSync } from 'node:fs';
 import { summarizeTrivyReport } from './kyc-candidate-trivy-report.mjs';
 
 const workflow = readFileSync(new URL('../.github/workflows/kyc-candidate-frontend-image.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const releaseDoc = readFileSync(new URL('../docs/kyc-candidate-frontend-image-release.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const ciSecretsWorkflow = readFileSync(new URL('../.github/workflows/ci-secrets.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const candidateBuildStart = workflow.indexOf('  build-and-scan:\n');
+const candidatePublishStart = workflow.indexOf('  publish-candidate-image:\n');
+assert.ok(candidateBuildStart !== -1 && candidatePublishStart > candidateBuildStart, 'candidate build/scan and publisher must be separate jobs');
+const candidateBuildJob = workflow.slice(candidateBuildStart, candidatePublishStart);
+const candidatePublishJob = workflow.slice(candidatePublishStart);
 const buildStart = ciSecretsWorkflow.indexOf('  build:\n');
 const deployStart = ciSecretsWorkflow.indexOf('  deploy:\n');
 assert.ok(buildStart !== -1 && deployStart > buildStart, 'secret-hardening workflow must retain separate build and deploy jobs');
 const prBuildJob = ciSecretsWorkflow.slice(buildStart, deployStart);
 
-test('candidate image workflow is manual, main-only, protected, and uses read-only OIDC permissions', () => {
+test('candidate image workflow is manual and main-only, with OIDC isolated to the protected publisher', () => {
   assert.match(workflow, /^on:\n  workflow_dispatch:\s*$/m);
   assert.doesNotMatch(workflow, /^  (pull_request|push):/m);
-  assert.match(workflow, /if: github\.repository == 'scrolith-social\/scrolith' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow, /environment:\n\s+name: kyc-candidate-image/);
-  assert.match(workflow, /permissions:\n  contents: read\n  id-token: write/);
+  assert.equal((workflow.match(/if: github\.repository == 'scrolith-social\/scrolith' && github\.ref == 'refs\/heads\/main'/g) ?? []).length, 2);
+  assert.match(workflow, /permissions:\n  contents: read\n/);
+  assert.doesNotMatch(workflow.slice(0, workflow.indexOf('jobs:')), /id-token:/);
+  assert.doesNotMatch(candidateBuildJob, /id-token:|azure\/login|az account get-access-token|docker push/);
+  assert.match(candidatePublishJob, /needs: build-and-scan/);
+  assert.match(candidatePublishJob, /environment:\n\s+name: kyc-candidate-image/);
+  assert.match(candidatePublishJob, /permissions:\n      contents: read\n      id-token: write/);
+  assert.match(candidatePublishJob, /uses: azure\/login@/);
+  assert.match(candidatePublishJob, /AZURE_CLIENT_ID: \$\{\{ vars\.AZURE_CLIENT_ID \}\}/);
+  assert.match(candidatePublishJob, /AZURE_TENANT_ID: \$\{\{ vars\.AZURE_TENANT_ID \}\}/);
+  assert.match(candidatePublishJob, /AZURE_SUBSCRIPTION_ID: \$\{\{ vars\.AZURE_SUBSCRIPTION_ID \}\}/);
   assert.doesNotMatch(workflow, /\$\{\{\s*secrets\./);
-  assert.doesNotMatch(workflow, /scrolithprodsea2026|acrscrolithstaging8098/);
+  assert.doesNotMatch(workflow, /scrolithprodsea2026|acrscrolithstaging8098|scrolithkyccand20261126/);
 });
 
 test('workflow checks out the exact PR #179 source and its pinned frontend gitlink', () => {
@@ -42,22 +56,55 @@ test('workflow checks out its own pinned report helper separately from candidate
   assert.equal((workflow.match(/\$GITHUB_WORKSPACE\/workflow-tools\/scripts\/kyc-candidate-trivy-report\.mjs/g) ?? []).length, 3);
 });
 
-test('candidate build and manifest verification share one unique, pin-derived tag', () => {
-  assert.match(workflow, /REGISTRY: scrolithkyccand20261126\.azurecr\.io/);
+test('candidate build and manifest verification share one unique, source-pinned target', () => {
+  assert.match(workflow, /REGISTRY: scrolithkycpr179cand20261203\.azurecr\.io/);
   assert.match(workflow, /IMAGE_REPOSITORY: scrolith\/kyc-frontend-candidate/);
   assert.match(workflow, /source_short="\$\{SOURCE_ROOT_SHA:0:8\}"/);
+  assert.match(workflow, /local_image_tag="kyc-candidate-local:kyc-\$\{GITHUB_RUN_ID\}-\$\{GITHUB_RUN_ATTEMPT\}-\$\{source_short\}"/);
   assert.match(workflow, /kyc-\$\{GITHUB_RUN_ID\}-\$\{GITHUB_RUN_ATTEMPT\}-\$\{source_short\}/);
   assert.match(workflow, /context: \.\/source/);
   assert.match(workflow, /file: \.\/source\/deploy\/docker\/frontend\.Dockerfile/);
   assert.match(workflow, /platforms: linux\/amd64/);
   assert.match(workflow, /no-cache: true/);
+  assert.match(workflow, /load: true\n\s+push: false/);
   assert.match(workflow, /id: source/);
-  assert.match(workflow, /printf 'image_tag=%s\\n' "\$image_tag" >> "\$GITHUB_OUTPUT"/);
-  assert.match(workflow, /tags: \$\{\{ steps\.source\.outputs\.image_tag \}\}/);
-  assert.match(workflow, /IMAGE_TAG: \$\{\{ steps\.source\.outputs\.image_tag \}\}/);
+  assert.match(workflow, /local_image_tag=%s\\nimage_tag=%s\\nimage_artifact_name=%s/);
+  assert.match(workflow, /tags: \$\{\{ steps\.source\.outputs\.local_image_tag \}\}/);
+  assert.match(candidatePublishJob, /IMAGE_TAG: \$\{\{ needs\.build-and-scan\.outputs\.registry_image_tag \}\}/);
   assert.doesNotMatch(workflow, /a54e57f7|8d3db0a5/);
-  assert.match(workflow, /test "\$registry_digest" = "\$BUILD_DIGEST"/);
+  assert.match(candidatePublishJob, /test "\$registry_digest" = "\$pushed_digest"/);
+  assert.match(candidatePublishJob, /test "\$registry_config_digest" = "\$LOCAL_IMAGE_ID"/);
   assert.match(workflow, /image_ref="\$REGISTRY\/\$IMAGE_REPOSITORY@\$registry_digest"/);
+});
+
+test('the exact local image is scanned and the protected job publishes only after every scan passes', () => {
+  const enforceAt = candidateBuildJob.indexOf('- name: Enforce all scan results');
+  const archiveAt = candidateBuildJob.indexOf('- name: Archive the scanned image for the protected publisher');
+  const imageArtifactAt = candidateBuildJob.indexOf('- name: Upload the scanned image for the approved publisher');
+  assert.ok(enforceAt !== -1 && archiveAt > enforceAt && imageArtifactAt > archiveAt);
+  assert.match(candidateBuildJob, /IMAGE_REF: \$\{\{ steps\.source\.outputs\.local_image_tag \}\}/);
+  assert.match(candidateBuildJob, /docker save --output "\$RUNNER_TEMP\/kyc-candidate-image\.tar"/);
+  assert.match(candidateBuildJob, /retention-days: 1/);
+  assert.doesNotMatch(candidateBuildJob, /docker push|id-token: write|azure\/login/);
+
+  const authenticateAt = candidatePublishJob.indexOf('- name: Authenticate to Azure with the protected candidate environment identity');
+  const pushAt = candidatePublishJob.indexOf('- name: Publish the scanned image and verify its immutable digest');
+  assert.ok(authenticateAt > 0 && pushAt > authenticateAt);
+  assert.match(candidatePublishJob, /Verify the transferred image identity/);
+  assert.match(candidatePublishJob, /Verify candidate OIDC configuration and immutable target/);
+  assert.match(candidatePublishJob, /docker push "\$IMAGE_TAG"/);
+  assert.match(candidatePublishJob, /docker buildx imagetools inspect --raw "\$image_ref"/);
+  assert.match(candidatePublishJob, /set \+x/);
+  assert.match(candidatePublishJob, /--password-stdin/);
+});
+
+test('release documentation records the candidate source, destination, gates, and no-run status', () => {
+  assert.match(releaseDoc, /e97a565914263981dc838ca33462a8165399090f/);
+  assert.match(releaseDoc, /48d807666e4d59477e931c5452dd6f80a8f9740f/);
+  assert.match(releaseDoc, /scrolithkycpr179cand20261203\.azurecr\.io\/scrolith\/kyc-frontend-candidate/);
+  assert.match(releaseDoc, /kyc-candidate-image/);
+  assert.match(releaseDoc, /has \*\*not\*\* been dispatched/);
+  assert.match(releaseDoc, /There is no scan result or published digest/);
 });
 
 test('vulnerability, image and Dockerfile misconfiguration, and source-secret scans are unsuppressed', () => {
@@ -122,7 +169,7 @@ test('each scan fails closed on redaction errors and deletes raw files only afte
     assert.match(noReportBranch, /exit 1/);
   }
 
-  const cleanupStart = workflow.indexOf('      - name: Remove temporary registry login\n');
+  const cleanupStart = workflow.indexOf('      - name: Remove temporary scan workspaces\n');
   const cleanup = workflow.slice(cleanupStart);
   const retainGuardAt = cleanup.indexOf('if [[ "${KYC_SCAN_PRIVATE_FILES_RETAINED:-false}" != "true" ]]; then');
   const cleanupFilesAt = cleanup.indexOf('rm -f -- "$PRIVATE_SCAN_DIR"/*', retainGuardAt);
