@@ -19,7 +19,7 @@ The dedicated publisher's federated credential is intended to be restricted to t
 | Scope | Role | Boundary |
 |---|---|---|
 | Exact ACR `scrolithprodsea2026` resource | Built-in `Reader` | Required by workflow preflight for control-plane reads of the ACR resource ID and permission mode. Presence must be confirmed by the release-time preflight; it was not part of the supplied Writer-grant evidence. |
-| Exact ACR resource ID `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-sea-prod/providers/Microsoft.ContainerRegistry/registries/scrolithprodsea2026` | `Container Registry Repository Writer`, condition version `2.0` | Owner reports the grant is independently verified and restricted to repository `scrolith-backend-runtime`. SHA-256 of the exact Azure-returned condition string, without normalization: `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e`. No delete, catalog-list, unconditioned Writer, AcrPush, or Contributor permission is accepted. |
+| Exact ACR resource ID `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-sea-prod/providers/Microsoft.ContainerRegistry/registries/scrolithprodsea2026` | `Container Registry Repository Writer`, condition version `2.0` | Owner reports the grant is independently verified and restricted to repository `scrolith-backend-runtime`. SHA-256 of the exact Azure-returned condition string, including its trailing line feed and without normalization: `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f917973ce`. No delete, catalog-list, unconditioned Writer, AcrPush, or Contributor permission is accepted. |
 
 Owner-verified publisher identifiers recorded in the workflow:
 
@@ -50,7 +50,7 @@ The three publisher pins below record the owner-provided independent verificatio
 |---|---|
 | `EXPECTED_API_PUBLISHER_CLIENT_ID` | `18aac7ff-1d9d-438a-bb3d-69f65309b7c7` |
 | `EXPECTED_API_PUBLISHER_OBJECT_ID` | `e4a91cc1-ef8e-4e8f-8872-362bd2b032a6` |
-| `EXPECTED_API_WRITER_CONDITION_SHA256` | `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e` |
+| `EXPECTED_API_WRITER_CONDITION_SHA256` | `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f917973ce` |
 | `EXPECTED_API_DEPLOYER_CLIENT_ID` | `UNVERIFIED` |
 | `EXPECTED_API_DEPLOYER_OBJECT_ID` | `UNVERIFIED` |
 | `EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID` | `UNVERIFIED` |

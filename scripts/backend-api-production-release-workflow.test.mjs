@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
@@ -17,6 +18,10 @@ const backendLockPath = backendSourcePath('geezle-backend/package-lock.json');
 const backendLock = JSON.parse(readFileSync(backendLockPath, 'utf8'));
 const runbookPath = fileURLToPath(new URL('../docs/BACKEND_API_PRODUCTION_RELEASE.md', import.meta.url));
 const runbook = readFileSync(runbookPath, 'utf8');
+const identityTemplatePath = fileURLToPath(new URL('../infra/production-api-release-identities.bicep', import.meta.url));
+const identityTemplate = readFileSync(identityTemplatePath, 'utf8').replaceAll('\r\n', '\n');
+const publisherIdentityDocPath = fileURLToPath(new URL('../docs/PRODUCTION_API_RELEASE_IDENTITIES.md', import.meta.url));
+const publisherIdentityDoc = readFileSync(publisherIdentityDocPath, 'utf8');
 const ociHelperPath = fileURLToPath(new URL('./backend_api_oci_metadata.py', import.meta.url));
 const ociHelper = readFileSync(ociHelperPath, 'utf8');
 
@@ -120,10 +125,25 @@ test('Trivy binary is verified, DB is refreshed, and the exact image scan has fu
   assert.match(workflow, /retention-days: 90/);
 });
 
+test('publisher condition pin matches Bicep source including Azure trailing LF and both release documents', () => {
+  const conditionMatch = identityTemplate.match(/^var publisherRepositoryCondition = '''\n([\s\S]*?)\n'''$/m);
+  assert.ok(conditionMatch, 'Bicep publisher condition must remain a triple-quoted multiline string');
+  const azureCondition = `${conditionMatch[1]}\n`;
+  const conditionHash = createHash('sha256').update(azureCondition, 'utf8').digest('hex');
+  const workflowPin = workflow.match(/^\s*EXPECTED_API_WRITER_CONDITION_SHA256:\s*([0-9a-f]{64})\s*$/m)?.[1];
+  assert.ok(workflowPin, 'workflow must contain one full publisher condition hash');
+  assert.equal(workflowPin, conditionHash, 'workflow pin must hash the exact Bicep condition with Azure’s trailing LF');
+  for (const [label, document] of [['production identity guide', publisherIdentityDoc], ['API release runbook', runbook]]) {
+    const documentedPins = [...document.matchAll(/`EXPECTED_API_WRITER_CONDITION_SHA256`\s*\|\s*`([0-9a-f]{64})`/g)].map((match) => match[1]);
+    assert.ok(documentedPins.length > 0, `${label} must document the condition pin`);
+    assert.ok(documentedPins.every((pin) => pin === conditionHash), `${label} must use the exact Bicep/Azure condition hash`);
+  }
+});
+
 test('publisher pins the verified identity and exact repository grant while retaining the pre-login gate', () => {
   assert.match(workflow, /EXPECTED_API_PUBLISHER_CLIENT_ID: 18aac7ff-1d9d-438a-bb3d-69f65309b7c7/);
   assert.match(workflow, /EXPECTED_API_PUBLISHER_OBJECT_ID: e4a91cc1-ef8e-4e8f-8872-362bd2b032a6/);
-  assert.match(workflow, /EXPECTED_API_WRITER_CONDITION_SHA256: 6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e/);
+  assert.match(workflow, /EXPECTED_API_WRITER_CONDITION_SHA256: 6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f917973ce/);
   assert.match(workflow, /EXPECTED_API_DEPLOYER_CLIENT_ID: UNVERIFIED/);
   assert.match(workflow, /EXPECTED_API_DEPLOYER_OBJECT_ID: UNVERIFIED/);
   assert.match(workflow, /EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID: UNVERIFIED/);

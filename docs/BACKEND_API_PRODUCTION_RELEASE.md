@@ -33,9 +33,9 @@ The owner supplied independent verification that the dedicated publisher identit
 |---|---|
 | `EXPECTED_API_PUBLISHER_CLIENT_ID` | `18aac7ff-1d9d-438a-bb3d-69f65309b7c7` |
 | `EXPECTED_API_PUBLISHER_OBJECT_ID` | `e4a91cc1-ef8e-4e8f-8872-362bd2b032a6` |
-| `EXPECTED_API_WRITER_CONDITION_SHA256` | `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e` |
+| `EXPECTED_API_WRITER_CONDITION_SHA256` | `6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f917973ce` |
 
-The verified grant is `Container Registry Repository Writer`, condition version `2.0`, at the exact production ACR resource scope, with the condition restricted to repository `scrolith-backend-runtime`. The hash is SHA-256 over the exact condition string returned by Azure, with no normalization. These facts are recorded from owner-provided verification; this source change did not query Azure or modify the identity or assignment. The release workflow rechecks the authenticated principal, exact registry resource ID and ABAC mode, role assignment scope/role/condition, and raw condition hash before registry authentication.
+The verified grant is `Container Registry Repository Writer`, condition version `2.0`, at the exact production ACR resource scope, with the condition restricted to repository `scrolith-backend-runtime`. The hash is SHA-256 over the exact condition string returned by Azure, including its trailing line feed and with no normalization. These facts are recorded from owner-provided verification; this source change did not query Azure or modify the identity or assignment. The release workflow rechecks the authenticated principal, exact registry resource ID and ABAC mode, role assignment scope/role/condition, and raw condition hash before registry authentication.
 
 The publisher also requires exact-registry control-plane read access for its ACR metadata preflight. The workflow checks for the required Reader assignment at runtime; its presence was not included in the supplied Writer-grant evidence. The protected production environment's nonsecret `PRODUCTION_API_PUBLISHER_CLIENT_ID` must match the pinned client ID. This change does not inspect or change GitHub environment settings. Tenant and subscription remain source-pinned, and repository-wide Azure variables are not used as fallbacks.
 

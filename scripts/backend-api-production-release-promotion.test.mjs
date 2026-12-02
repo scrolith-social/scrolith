@@ -66,14 +66,14 @@ test('verified publisher pins and protected deployment gates preserve fail-close
   for (const pin of [
     'EXPECTED_API_PUBLISHER_CLIENT_ID: 18aac7ff-1d9d-438a-bb3d-69f65309b7c7',
     'EXPECTED_API_PUBLISHER_OBJECT_ID: e4a91cc1-ef8e-4e8f-8872-362bd2b032a6',
-    'EXPECTED_API_WRITER_CONDITION_SHA256: 6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e',
+    'EXPECTED_API_WRITER_CONDITION_SHA256: 6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f917973ce',
     'EXPECTED_API_DEPLOYER_CLIENT_ID: UNVERIFIED',
     'EXPECTED_API_DEPLOYER_OBJECT_ID: UNVERIFIED',
     'EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID: UNVERIFIED',
   ]) assert.ok(workflow.includes(pin), `missing fail-closed pin: ${pin}`);
   assert.match(identityRunbook, /\| Client ID \| `18aac7ff-1d9d-438a-bb3d-69f65309b7c7` \|/);
   assert.match(identityRunbook, /\| Service-principal object ID \| `e4a91cc1-ef8e-4e8f-8872-362bd2b032a6` \|/);
-  assert.ok(identityRunbook.includes('6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e'));
+  assert.ok(identityRunbook.includes('6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f917973ce'));
   const publisher = section('  publish-production-acr:', '  deploy-production-api:');
   const deployer = section('  deploy-production-api:');
   assert.match(publisher, /environment:\s*\n\s+name: production/);
