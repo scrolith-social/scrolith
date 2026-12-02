@@ -5,6 +5,7 @@ import { resolveScrolithaLlmRuntime, sanitizeScrolithaUserMessage } from '../ser
 import { resolveActorFromRequest, writeScrolithaAuditLog } from '../services/scrolitha/scrolitha.audit';
 import { ensureScrolithaConfig, isScrolithaPromptPolicyError } from '../services/scrolitha/scrolitha.policy';
 import { assertScrolithaAccess } from '../services/scrolitha/scrolitha.rollout';
+import { assertConsentForRequest } from '../services/scrolithaAi/consent';
 import { ScrolithaService } from '../modules/scrolitha/inference/scrolitha.service';
 import {
   enhancePostDraftWithAi,
@@ -1155,6 +1156,18 @@ export const postEnhance = async (req: Request, res: Response) => {
     return res.status(403).json({ success: false, error: 'AI post assistant is disabled by admin' });
   }
 
+  const consent = await assertConsentForRequest({
+    userId: actor.id,
+    capability: 'TEXT_REWRITING',
+    privacyLevel: 'PERSONAL'
+  });
+  if (!consent.allowed) {
+    return res.status(403).json({
+      success: false,
+      error: 'AI consent is required for post enhancement'
+    });
+  }
+
   const limit = enforcePostEnhanceRateLimit(actor.id, 10);
   if (!limit.allowed) {
     return res.status(429).json({ success: false, error: limit.reason || 'Rate limit exceeded' });
@@ -1206,9 +1219,9 @@ export const postEnhance = async (req: Request, res: Response) => {
     const lower = message.toLowerCase();
     const status = isScrolithaPromptPolicyError(error)
       ? 400
-      : lower.includes('not configured')
+      : Number(error?.statusCode) === 503 || lower.includes('not configured')
         ? 503
-        : lower.includes('rate limit')
+        : Number(error?.statusCode) === 429 || lower.includes('rate limit')
           ? 429
           : 500;
     return res.status(status).json({ success: false, error: message });
