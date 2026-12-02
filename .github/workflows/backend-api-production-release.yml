@@ -47,11 +47,11 @@ env:
   RESOURCE_GROUP: rg-scrolith-sea-prod
   EXPECTED_TENANT_ID: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
   EXPECTED_SUBSCRIPTION_ID: d256e51d-950a-4141-9209-462302844a14
-  # These source pins remain fail-closed until the owner independently verifies
-  # the dedicated API release identities and their exact-scope role assignments.
-  EXPECTED_API_PUBLISHER_CLIENT_ID: UNVERIFIED
-  EXPECTED_API_PUBLISHER_OBJECT_ID: UNVERIFIED
-  EXPECTED_API_WRITER_CONDITION_SHA256: UNVERIFIED
+  # Owner-supplied independent verification: publisher identity and the exact
+  # repository-conditioned Writer grant are provisioned. Deployment stays deferred.
+  EXPECTED_API_PUBLISHER_CLIENT_ID: 18aac7ff-1d9d-438a-bb3d-69f65309b7c7
+  EXPECTED_API_PUBLISHER_OBJECT_ID: e4a91cc1-ef8e-4e8f-8872-362bd2b032a6
+  EXPECTED_API_WRITER_CONDITION_SHA256: 6f7d627348c6a615cf00184d1ca5c6373bcaa3889baf99bad21e2e4f9197973e
   EXPECTED_API_DEPLOYER_CLIENT_ID: UNVERIFIED
   EXPECTED_API_DEPLOYER_OBJECT_ID: UNVERIFIED
   EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID: UNVERIFIED
