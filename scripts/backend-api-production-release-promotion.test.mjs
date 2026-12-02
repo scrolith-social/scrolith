@@ -11,6 +11,14 @@ const runbook = readFileSync(
   fileURLToPath(new URL('../docs/BACKEND_API_PRODUCTION_RELEASE.md', import.meta.url)),
   'utf8',
 );
+const identityRunbook = readFileSync(
+  fileURLToPath(new URL('../docs/PRODUCTION_API_RELEASE_IDENTITIES.md', import.meta.url)),
+  'utf8',
+);
+const identityTemplate = readFileSync(
+  fileURLToPath(new URL('../infra/production-api-release-identities.bicep', import.meta.url)),
+  'utf8',
+);
 
 function section(start, end) {
   const from = workflow.indexOf(start);
@@ -31,6 +39,10 @@ test('main PR contract job is read-only and has no cloud identity or secrets', (
   assert.match(validation, /backend-api-production-release-workflow\.test\.mjs/);
   assert.match(validation, /backend-api-production-release-promotion\.test\.mjs/);
   assert.match(validation, /test_backend_api_oci_metadata\.py/);
+  assert.match(validation, /Install the pinned Bicep CLI[\s\S]*az bicep install --version v0\.49\.2/);
+  assert.match(validation, /Compile production identity template without Azure credentials[\s\S]*az bicep build --file infra\/production-api-release-identities\.bicep/);
+  assert.match(workflow.slice(0, workflow.indexOf('workflow_dispatch:')), /infra\/production-api-release-identities\.bicep/);
+  assert.match(workflow.slice(0, workflow.indexOf('workflow_dispatch:')), /docs\/PRODUCTION_API_RELEASE_IDENTITIES\.md/);
   assert.doesNotMatch(validation, /id-token:\s*write|azure\/login@|secrets\./);
   const build = section('  build-and-scan:', '  publish-production-acr:');
   assert.match(build, /if: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}/);
@@ -66,4 +78,60 @@ test('production publisher and deployer retain protected approvals and fail-clos
   assert.match(publisher, /Fail closed before Azure login/);
   assert.match(deployer, /Fail closed before Azure login/);
   assert.doesNotMatch(workflow, /vars\.AZURE_CLIENT_ID|vars\.AZURE_TENANT_ID|vars\.AZURE_SUBSCRIPTION_ID/);
+});
+
+test('identity template proposes only the dedicated production publisher trust', () => {
+  assert.match(identityTemplate, /name: 'id-scrolith-api-publisher-sea-prod'/);
+  assert.match(identityTemplate, /var githubIssuer = 'https:\/\/token\.actions\.githubusercontent\.com'/);
+  assert.match(identityTemplate, /audiences: \[githubAudience\]/);
+  assert.equal((identityTemplate.match(/repo:scrolith-social@343295105\/scrolith@1154699949:environment:production/g) || []).length, 1);
+  assert.match(identityTemplate, /resource apiPublisherFederatedCredential[\s\S]*parent: apiPublisherIdentity/);
+  assert.doesNotMatch(identityTemplate, /apiDeployer|deployer|Microsoft\.App\/containerApps|resource \w+ 'Microsoft\.Authorization\/roleDefinitions@/);
+  assert.doesNotMatch(identityTemplate, /inspector|kyc|scrolitha/i);
+  assert.doesNotMatch(identityTemplate, /subject:.*\*/);
+});
+
+test('publisher permissions are registry-read plus repository-conditioned writer without delete or catalog access', () => {
+  assert.match(identityTemplate, /name: 'scrolithprodsea2026'/);
+  assert.match(identityTemplate, /var publisherRepository = 'scrolith-backend-runtime'/);
+  assert.match(identityTemplate, /acrReaderRoleDefinitionGuid = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'/);
+  assert.match(identityTemplate, /acrRepositoryWriterRoleDefinitionGuid = '2a1e307c-b015-4ebd-883e-5b7698a07328'/);
+  for (const action of [
+    'Microsoft.ContainerRegistry/registries/repositories/content/read',
+    'Microsoft.ContainerRegistry/registries/repositories/metadata/read',
+    'Microsoft.ContainerRegistry/registries/repositories/content/write',
+    'Microsoft.ContainerRegistry/registries/repositories/metadata/write',
+  ]) assert.ok(identityTemplate.includes(action), `missing repository condition action ${action}`);
+  assert.match(identityTemplate, /@Request\[Microsoft\.ContainerRegistry\/registries\/repositories:name\] StringEqualsIgnoreCase 'scrolith-backend-runtime'/);
+  assert.match(identityTemplate, /conditionVersion: '2\.0'/);
+  assert.doesNotMatch(identityTemplate, /repositories\/(?:content|metadata)\/delete|Catalog Lister|AcrPush|Container Registry Repository Contributor/);
+  assert.match(identityTemplate, /scope: productionRegistry[\s\S]*roleDefinitionId: subscriptionResourceId\('Microsoft\.Authorization\/roleDefinitions', acrReaderRoleDefinitionGuid\)/);
+  assert.match(identityTemplate, /scope: productionRegistry[\s\S]*roleDefinitionId: subscriptionResourceId\('Microsoft\.Authorization\/roleDefinitions', acrRepositoryWriterRoleDefinitionGuid\)[\s\S]*condition: publisherRepositoryCondition/);
+  assert.match(identityTemplate, /resource apiPublisherRegistryReader[\s\S]*principalId: apiPublisherIdentity\.properties\.principalId/);
+  assert.match(identityTemplate, /resource apiPublisherRepositoryWriter[\s\S]*principalId: apiPublisherIdentity\.properties\.principalId/);
+});
+
+test('API deployment identity is deferred, manually operated, and fail-closed in the workflow', () => {
+  assert.doesNotMatch(identityTemplate, /apiDeployer|deployer|Microsoft\.App\/containerApps|resource \w+ 'Microsoft\.Authorization\/roleDefinitions@/);
+  assert.match(identityRunbook, /creates no API deployer identity, federated credential, custom role, or API-app role assignment/);
+  assert.match(identityRunbook, /API deployment remains an operator-run manual action[\s\S]*constrained deployment broker/);
+  assert.match(identityRunbook, /Do not configure `PRODUCTION_API_DEPLOYER_CLIENT_ID`/);
+  assert.match(identityRunbook, /API deployment remains an operator-run manual action/);
+  const deployer = section('  deploy-production-api:');
+  const gate = deployer.indexOf('Fail closed before Azure login unless the deploy identity is pinned');
+  const login = deployer.indexOf('Authenticate deployment identity through protected production OIDC');
+  assert.ok(gate >= 0 && gate < login);
+  assert.ok(deployer.includes('"$EXPECTED_API_DEPLOYER_CLIENT_ID" == UNVERIFIED'));
+  assert.ok(deployer.includes('"$EXPECTED_API_DEPLOYER_OBJECT_ID" == UNVERIFIED'));
+  assert.ok(deployer.includes('"$EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID" == UNVERIFIED'));
+  assert.match(identityRunbook, /PRODUCTION_API_PUBLISHER_CLIENT_ID/);
+  assert.doesNotMatch(identityRunbook, /az identity show[^\n]*id-scrolith-api-deployer|az identity federated-credential list[^\n]*id-scrolith-api-deployer/);
+  for (const pin of [
+    'EXPECTED_API_PUBLISHER_CLIENT_ID',
+    'EXPECTED_API_PUBLISHER_OBJECT_ID',
+    'EXPECTED_API_WRITER_CONDITION_SHA256',
+    'EXPECTED_API_DEPLOYER_CLIENT_ID',
+    'EXPECTED_API_DEPLOYER_OBJECT_ID',
+    'EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID',
+  ]) assert.ok(identityRunbook.includes(`\`${pin}\``), `runbook omits fail-closed pin ${pin}`);
 });
