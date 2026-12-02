@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: read
     env:
-      SOURCE_SHA: ${{ github.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6' || inputs.source_sha }}
+      SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.source_sha }}
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       frontend_gitlink: ${{ steps.source.outputs.frontend_gitlink }}
@@ -108,23 +108,25 @@ jobs:
       - name: Check out exact backend source without submodules or persisted credentials
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6' || inputs.source_sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.source_sha }}
           path: source
           fetch-depth: 0
           persist-credentials: false
           submodules: false
 
-      - name: Verify selected source belongs to backend/main
+      - name: Verify PR source and manual release source against backend/main
         id: source
         working-directory: source
         shell: bash
         env:
-          SOURCE_SHA: ${{ github.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6' || inputs.source_sha }}
+          SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.source_sha }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             test "$PR_BASE_REF" = backend/main || { echo 'PR validation must target backend/main.' >&2; exit 1; }
+            test "$SOURCE_SHA" = "$PR_HEAD_SHA" || { echo 'PR validation source must equal the exact PR head SHA.' >&2; exit 1; }
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$GITHUB_REF" = refs/heads/main || { echo 'Manual release workflow must be dispatched from protected default branch main.' >&2; exit 1; }
           else
@@ -135,10 +137,12 @@ jobs:
           actual_sha="$(git rev-parse HEAD)"
           test "$actual_sha" = "$SOURCE_SHA"
           git fetch --no-tags origin '+refs/heads/backend/main:refs/remotes/origin/backend/main'
-          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/backend/main || {
-            echo 'Selected source commit is not reachable from backend/main.' >&2
-            exit 1
-          }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/backend/main || {
+              echo 'Selected source commit is not reachable from backend/main.' >&2
+              exit 1
+            }
+          fi
           gitlink="$(git ls-tree "$SOURCE_SHA" geezle)"
           frontend_gitlink="$(awk '$1 == "160000" && $2 == "commit" { print $3 }' <<< "$gitlink")"
           test "${#frontend_gitlink}" -eq 40 || { echo 'Source tree has no valid geezle submodule gitlink.' >&2; exit 1; }

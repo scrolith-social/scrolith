@@ -5,6 +5,8 @@ import test from 'node:test';
 
 const workflowPath = fileURLToPath(new URL('../../.github/workflows/backend-api-production-release.yml', import.meta.url));
 const workflow = readFileSync(workflowPath, 'utf8');
+const dockerfilePath = fileURLToPath(new URL('../../deploy/docker/backend.Dockerfile', import.meta.url));
+const dockerfile = readFileSync(dockerfilePath, 'utf8');
 const runbookPath = fileURLToPath(new URL('../../docs/BACKEND_API_PRODUCTION_RELEASE.md', import.meta.url));
 const runbook = readFileSync(runbookPath, 'utf8');
 const ociHelperPath = fileURLToPath(new URL('./backend_api_oci_metadata.py', import.meta.url));
@@ -30,16 +32,38 @@ test('PR validation is read-only and has no cloud identity or publication path',
   assert.match(workflow, /workflow_dispatch:/);
 });
 
-test('PR builds the exact requested merge commit and manual dispatch is main-only and backend/main-contained', () => {
-  const sourceCheck = section('      - name: Verify selected source belongs to backend/main', '      - name: Set up Buildx');
-  assert.match(workflow, /github\.event_name == 'pull_request' && 'f37f6195b35e0d2083e64b826fd2bffb03114db6'/);
+test('PR builds its exact candidate head while manual dispatch is main-only and backend/main-contained', () => {
+  const sourceCheck = section('      - name: Verify PR source and manual release source against backend/main', '      - name: Set up Buildx');
+  assert.match(workflow, /github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.sha \|\| inputs\.source_sha/);
+  assert.match(workflow, /ref: \$\{\{ github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.sha \|\| inputs\.source_sha \}\}/);
   assert.match(sourceCheck, /GITHUB_REF" = refs\/heads\/main/);
   assert.match(sourceCheck, /git fetch --no-tags origin '\+refs\/heads\/backend\/main:refs\/remotes\/origin\/backend\/main'/);
-  assert.match(sourceCheck, /git merge-base --is-ancestor "\$SOURCE_SHA" refs\/remotes\/origin\/backend\/main/);
+  assert.ok(sourceCheck.includes('[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]'), 'manual release input is a full commit SHA');
+  assert.match(sourceCheck, /test "\$SOURCE_SHA" = "\$PR_HEAD_SHA"/);
+  assert.match(sourceCheck, /if \[\[ "\$GITHUB_EVENT_NAME" == workflow_dispatch \]\]; then[\s\S]*?git merge-base --is-ancestor "\$SOURCE_SHA" refs\/remotes\/origin\/backend\/main[\s\S]*?fi/);
   assert.match(sourceCheck, /PR_BASE_REF" = backend\/main/);
   assert.match(sourceCheck, /f37f6195b35e0d2083e64b826fd2bffb03114db6/);
   assert.match(sourceCheck, /48d807666e4d59477e931c5452dd6f80a8f9740f/);
   assert.match(runbook, /workflow_dispatch[\s\S]*default branch/i);
+});
+
+test('runtime Dockerfile pins fixed Alpine v3.24 APKs by SHA-512 and retains APK signature checks', () => {
+  const pinnedPackages = [
+    ['libssl3-3.5.9-r2.apk', '14AA78B6F249A10EE167817B94D38E75C34833AC3AC1AF191BEB7B3B8040B6C6256BA042B2D962461CAB34203DBCF268A8A801C323D70DB228343F1BB4DBE87E', 'libssl3', '3.5.9-r2'],
+    ['libcrypto3-3.5.9-r2.apk', '7DACD010FE25240D311E7740C3AB9E3E54883F0AD0F7C34AD1414C7B4BFBB48F4D53893F6C8B1FC17D65E3C810452E1E8330594E54B456555A2B95A1EEF6D7A5', 'libcrypto3', '3.5.9-r2'],
+    ['busybox-1.37.0-r32.apk', '4879E4E5DA49448FB75283DBC78CAE3B02457ED66D662C1BE86DA322F6059288496D0F7EE8F04B2C6CEA2A821E7CBD2F748C68B77B9049856134997DAF1FF203', 'busybox', '1.37.0-r32'],
+    ['busybox-binsh-1.37.0-r32.apk', '2B01D3E21109D73AC5DDB718CA6CBB7A1C92F82128E09DB711B63CA076CA374CEBDD2DD38881198D61BA13BCE7612F4ECBD25E050BBEFFE5FD9005465A18E6F6', 'busybox-binsh', '1.37.0-r32'],
+    ['ssl_client-1.37.0-r32.apk', '00BC11C55E69C16C7BCF2738AC3D69B6F0C65FF70B898E8CE2BCDC6AAD0705DFE5342290729D66E896295D55A4BFC0CFB31BD5ECC979A9A23654B95EFA5A941F', 'ssl_client', '1.37.0-r32'],
+  ];
+
+  assert.match(dockerfile, /apk --repositories-file \/dev\/null add --no-cache/);
+  assert.doesNotMatch(dockerfile, /--allow-untrusted|apk upgrade/);
+  for (const [archive, sha512, packageName, version] of pinnedPackages) {
+    assert.ok(dockerfile.includes(`/v3.24/main/x86_64/${archive} /tmp/${archive}`), `${archive} has an official version-pinned URL`);
+    assert.ok(dockerfile.includes(`${sha512}  /tmp/${archive}`), `${archive} has its pinned SHA-512`);
+    assert.ok(dockerfile.includes(`apk list -I | grep -F '${packageName}-${version} '`), `${packageName} installed version is asserted`);
+  }
+  assert.doesNotMatch(dockerfile, /lib(?:ssl|crypto)3-3\.5\.9-r1|(?:busybox|busybox-binsh|ssl_client)-1\.37\.0-r31/);
 });
 
 test('runtime image build uses exact source, repository root, amd64, no cache, provenance, and SBOM', () => {
