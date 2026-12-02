@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 
 const workflowPath = fileURLToPath(new URL('../.github/workflows/backend-api-production-release.yml', import.meta.url));
-const workflow = readFileSync(workflowPath, 'utf8');
+const workflow = readFileSync(workflowPath, 'utf8').replaceAll('\r\n', '\n');
 const backendSourceRoot = process.env.BACKEND_SOURCE_DIR;
 assert.ok(backendSourceRoot, 'BACKEND_SOURCE_DIR must identify the exact checked-out backend source');
 const backendSourcePath = (relativePath) => join(resolve(backendSourceRoot), relativePath);

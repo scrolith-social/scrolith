@@ -42,7 +42,7 @@ The workflow must fail before Azure login while a required identity pin is `UNVE
 
 The publisher requires exact-registry control-plane read access for its preflight and one repository-conditioned `Container Registry Repository Writer` assignment scoped to `scrolith-backend-runtime`. The registry must use `AbacRepositoryPermissions`; the workflow validates the exact registry resource ID, assignment principal/scope/role/condition and condition hash before registry authentication. No unconditioned registry Writer/AcrPush, Contributor, delete, or Catalog Lister permission is accepted. Existing pull identities and assignments must be preserved unless a separately verified migration authorizes a change.
 
-The deployer requires a separately reviewed custom role scoped to the exact API Container App, with only verified read/update operations and no ACR write. Azure RBAC is resource-scoped rather than image-property-scoped, so the protected workflow and approval are important controls. The workflow itself supplies only an immutable `--image` update and verifies the resulting app state.
+The proposed publisher/deployer identity and role template is documented in [Production API release identities](PRODUCTION_API_RELEASE_IDENTITIES.md). The deployer role is scoped to the exact API Container App and has no ACR permission. Azure RBAC is resource-scoped rather than image-property-scoped; it cannot enforce an image-only property write. The protected workflow supplies only an immutable `--image` update and verifies the resulting app state, but that does not prevent a compromised approved job from issuing another app write.
 
 ## Release evidence and owner actions
 

@@ -7,6 +7,8 @@ on:
     paths:
       - .github/workflows/backend-api-production-release.yml
       - docs/BACKEND_API_PRODUCTION_RELEASE.md
+      - docs/PRODUCTION_API_RELEASE_IDENTITIES.md
+      - infra/production-api-release-identities.bicep
       - scripts/backend-api-production-release-workflow.test.mjs
       - scripts/backend-api-production-release-promotion.test.mjs
       - scripts/backend_api_oci_metadata.py
@@ -84,6 +86,12 @@ jobs:
         uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
         with:
           node-version: '22.18.0'
+
+      - name: Install the pinned Bicep CLI
+        run: az bicep install --version v0.49.2
+
+      - name: Compile production identity template without Azure credentials
+        run: az bicep build --file infra/production-api-release-identities.bicep --stdout > /dev/null
 
       - name: Check main promotion and manual source-selection contract
         run: node --test --test-reporter=spec scripts/backend-api-production-release-promotion.test.mjs
