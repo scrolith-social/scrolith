@@ -98,23 +98,25 @@ def main() -> int:
         if not isinstance(descriptors, list) or not descriptors:
             fail("oci_index_manifests_missing")
 
-        attestations = [
-            item for item in descriptors
-            if isinstance(item, dict)
-            and isinstance(item.get("annotations"), dict)
-            and item["annotations"].get("vnd.docker.reference.type") == "attestation-manifest"
-        ]
-        if not attestations:
-            fail("buildx_attestation_descriptor_missing")
-
+        attestations = []
         platform_images = []
         for descriptor in descriptors:
             if not isinstance(descriptor, dict):
                 fail("oci_descriptor_malformed")
-            if descriptor in attestations:
-                continue
             manifest_bytes = descriptor_blob(archive, members, descriptor)
             manifest = json.loads(manifest_bytes)
+            annotations = descriptor.get("annotations")
+            legacy_attestation = (
+                isinstance(annotations, dict)
+                and annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+            )
+            artifact_type = manifest.get("artifactType")
+            oci_artifact_attestation = artifact_type == "application/vnd.docker.attestation.manifest.v1+json"
+            if artifact_type is not None and not oci_artifact_attestation:
+                fail("oci_artifact_type_unexpected")
+            if legacy_attestation or oci_artifact_attestation:
+                attestations.append((descriptor, manifest))
+                continue
             config = manifest.get("config")
             layers = manifest.get("layers")
             if not isinstance(config, dict) or not isinstance(layers, list):
@@ -143,18 +145,18 @@ def main() -> int:
         if len(platform_images) != 1:
             fail("oci_platform_image_count_invalid")
         platform, config, config_bytes = platform_images[0]
+        if not attestations:
+            fail("buildx_attestation_descriptor_missing")
 
         # Verify every top-level attestation manifest and all of its referenced blobs.
-        for descriptor in attestations:
-            annotations = descriptor["annotations"]
-            if annotations.get("vnd.docker.reference.digest") != platform["digest"]:
-                fail("buildx_attestation_subject_mismatch")
-            attestation_bytes = descriptor_blob(archive, members, descriptor)
-            attestation = json.loads(attestation_bytes)
+        for descriptor, attestation in attestations:
+            annotations = descriptor.get("annotations")
+            reference_digest = annotations.get("vnd.docker.reference.digest") if isinstance(annotations, dict) else None
             subject = attestation.get("subject")
-            if subject is not None and (
-                not isinstance(subject, dict) or subject.get("digest") != platform["digest"]
-            ):
+            subject_digest = subject.get("digest") if isinstance(subject, dict) else None
+            if ((reference_digest is not None and reference_digest != platform["digest"])
+                or (subject is not None and subject_digest != platform["digest"])
+                or (reference_digest is None and subject_digest != platform["digest"])):
                 fail("buildx_attestation_subject_mismatch")
             attestation_config = attestation.get("config")
             attestation_layers = attestation.get("layers")

@@ -282,6 +282,7 @@ test('OCI archive validation derives the platform from verified config and binds
   assert.match(ociArchiveValidator, /descriptor_config_platform_mismatch/);
   assert.match(ociArchiveValidator, /oci_platform_image_count_invalid/);
   assert.match(ociArchiveValidator, /buildx_attestation_descriptor_missing/);
+  assert.match(ociArchiveValidator, /application\/vnd\.docker\.attestation\.manifest\.v1\+json/);
   assert.match(ociArchiveValidator, /buildx_attestation_subject_mismatch/);
   assert.match(ociArchiveValidator, /descriptor_blob_integrity_mismatch/);
   assert.match(ociArchiveValidator, /buildx_config_digest is not None and buildx_config_digest != config_digest/);
@@ -304,6 +305,11 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /PR #210 was approved and merged/);
   assert.match(runbook, /47008701805/);
   assert.match(runbook, /47062208591/);
+  assert.match(runbook, /47080551740/);
+  assert.match(runbook, /47084314845/);
+  assert.match(runbook, /oci_platform_descriptor_count_invalid/);
+  assert.match(runbook, /buildx_attestation_descriptor_missing/);
+  assert.match(runbook, /artifactType/);
   assert.match(runbook, /load-and-max-provenance-interaction/);
   assert.match(runbook, /type=oci,dest=/);
   assert.match(runbook, /exact OCI archive/);

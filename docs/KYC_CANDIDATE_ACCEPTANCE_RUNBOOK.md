@@ -107,6 +107,37 @@ verified archive identity. This correction still requires a fresh exact-head
 six-image build, unsuppressed scan, SBOM, and Redis runtime-smoke run; the
 failed run is not scan evidence.
 
+### OCI archive-shape follow-ups - runs 47080551740 and 47084314845
+
+Both exact-head runs built all six pinned images successfully (`build_exit_code=0`)
+but stopped in archive validation before Trivy scanning, SBOM generation, or the
+Redis smoke check. Run
+[47080551740](https://github.com/scrolith-social/scrolith/actions/runs/47080551740)
+reported the fixed classification `oci_platform_descriptor_count_invalid` for
+all six archives. The validator had required a `linux/amd64` platform hint in
+the OCI index descriptor. The OCI image-index specification makes that hint
+optional; the image config itself carries required `os` and `architecture`
+fields. The validator now derives the target from the verified config blob and
+rejects a conflicting hint if one is present.
+
+Run
+[47084314845](https://github.com/scrolith-social/scrolith/actions/runs/47084314845)
+then reported `buildx_attestation_descriptor_missing` for all six archives.
+That validator recognized only the legacy `vnd.docker.reference.type`
+annotation. BuildKit's OCI-artifact attestation format identifies provenance
+by the attestation manifest's `artifactType` and its `subject`. The validator
+now accepts both the legacy annotation and the OCI-artifact form, requires the
+legacy reference digest or OCI artifact subject to match the verified platform
+manifest, and verifies the attestation manifest/config/layer blobs. Tests cover
+missing optional platform hints, contradictory hints, both attestation formats,
+wrong attestation subjects, unrelated artifact types, and publisher handoff.
+
+These failures were archive-validator compatibility failures, not image scan
+results. Neither run produced a Trivy result for any of the six images; neither
+is evidence of a clean scan. The next exact-head run must complete every image
+scan, SBOM, provenance check, and the Redis archive runtime-smoke check before
+the source can be considered validated.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and

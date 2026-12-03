@@ -49,6 +49,8 @@ function createArchive(root, {
   omitImagePlatform = false,
   wrongImagePlatform = false,
   ociArtifactAttestation = false,
+  omitAttestationAnnotations = false,
+  wrongArtifactType = false,
   wrongAttestationSubject = false,
   configOs = 'linux',
   configArchitecture = 'amd64',
@@ -77,7 +79,9 @@ function createArchive(root, {
     schemaVersion: 2,
     mediaType: 'application/vnd.oci.image.manifest.v1+json',
     ...(ociArtifactAttestation ? {
-      artifactType: 'application/vnd.docker.attestation.manifest.v1+json',
+      artifactType: wrongArtifactType
+        ? 'application/example.unrelated-artifact.v1'
+        : 'application/vnd.docker.attestation.manifest.v1+json',
       subject: { digest: wrongAttestationSubject ? `sha256:${'1'.repeat(64)}` : manifest.digest },
     } : {}),
     config: { mediaType: 'application/vnd.unknown.config.v1+json', ...attestationConfig },
@@ -101,10 +105,10 @@ function createArchive(root, {
         digest: attestation.digest,
         size: attestation.size,
         platform: { architecture: 'unknown', os: 'unknown' },
-        annotations: {
+        ...(!omitAttestationAnnotations ? { annotations: {
           'vnd.docker.reference.type': 'attestation-manifest',
           'vnd.docker.reference.digest': manifest.digest,
-        },
+        } } : {}),
       },
     ],
   };
@@ -224,12 +228,28 @@ test('OCI archive validator rejects an index platform hint that conflicts with i
 test('OCI archive validator supports modern OCI artifact attestations bound to the image manifest', () => {
   const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-artifact-attestation-'));
   try {
-    const fixture = createArchive(temp, { omitImagePlatform: true, ociArtifactAttestation: true });
+    const fixture = createArchive(temp, {
+      omitImagePlatform: true,
+      ociArtifactAttestation: true,
+      omitAttestationAnnotations: true,
+    });
     const result = runValidator(fixture.archivePath, fixture.metadataPath);
     assert.equal(result.status, 0, result.stderr);
     const identity = JSON.parse(result.stdout);
     assert.equal(identity.attestationManifestCount, 1);
     assert.equal(identity.platformManifestDigest, fixture.platformManifestDigest);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects unrelated OCI artifacts instead of treating them as images or provenance', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-unrelated-artifact-'));
+  try {
+    const fixture = createArchive(temp, { ociArtifactAttestation: true, wrongArtifactType: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=oci_artifact_type_unexpected\.\r?\n$/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
