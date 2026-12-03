@@ -413,6 +413,10 @@ build_and_scan_image() {
     local smoke_status=0 health_status=unknown running_status=false
     local container_user=unavailable loaded_config_digest=unavailable
     local clean_status=1 eicar_status=2 clean_result=not_run eicar_result=not_run
+    local container_running=not_created container_exit_code=unknown
+    local healthcheck_last_exit_code=not_available healthcheck_output_class=not_available
+    local runtime_log_class=not_available healthcheck_output healthcheck_output_lc
+    local health_log_json="$private_dir/clamav-healthcheck-log.json"
     oci_tag="${local_tag##*:}"
     write_image_phase "$key" runtime_smoke_started
     if ! skopeo copy --override-os linux --override-arch amd64 \
@@ -468,16 +472,51 @@ build_and_scan_image() {
         smoke_status=1
       fi
     fi
+    if docker container inspect "$smoke_container" >/dev/null 2>&1; then
+      container_running="$(docker inspect --format '{{.State.Running}}' "$smoke_container" 2> "$private_dir/clamav-container-state-inspect.log")" || container_running=unknown
+      container_exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$smoke_container" 2>> "$private_dir/clamav-container-state-inspect.log")" || container_exit_code=unknown
+      [[ "$container_exit_code" =~ ^[0-9]{1,3}$ ]] || container_exit_code=unknown
+      if docker inspect --format '{{if .State.Health}}{{json .State.Health.Log}}{{else}}[]{{end}}' \
+        "$smoke_container" > "$health_log_json" 2> "$private_dir/clamav-healthcheck-inspect.log"; then
+        healthcheck_last_exit_code="$(jq -r 'if type == "array" and length > 0 then .[-1].ExitCode // "unknown" else "unknown" end' "$health_log_json" 2>/dev/null)" || healthcheck_last_exit_code=unknown
+        [[ "$healthcheck_last_exit_code" =~ ^[0-9]{1,3}$ ]] || healthcheck_last_exit_code=unknown
+        healthcheck_output="$(jq -r 'if type == "array" and length > 0 then .[-1].Output // "" else "" end' "$health_log_json" 2>/dev/null)" || healthcheck_output=''
+        healthcheck_output_lc="$(printf '%s' "$healthcheck_output" | tr '[:upper:]' '[:lower:]')"
+        case "$healthcheck_output_lc" in
+          *pong*|*"ping ok"*|*"server responded"*) healthcheck_output_class=probe-response-success ;;
+          *"unable to contact server"*|*"connection refused"*) healthcheck_output_class=clamd-unreachable ;;
+          *timeout*|*"timed out"*) healthcheck_output_class=probe-timeout ;;
+          *"not found"*|*"no such file"*) healthcheck_output_class=probe-command-missing ;;
+          *) healthcheck_output_class=unclassified ;;
+        esac
+      else
+        healthcheck_last_exit_code=unknown
+        healthcheck_output_class=unavailable
+      fi
+    fi
     if [[ "$smoke_status" -ne 0 ]] && docker container inspect "$smoke_container" >/dev/null 2>&1; then
       docker logs --tail 50 "$smoke_container" >> "$smoke_log" 2>&1 || true
       cat "$clean_scan_log" "$eicar_scan_log" >> "$smoke_log" 2>/dev/null || true
+      if grep -Eiq 'freshclam.{0,120}(failed|error)|database.{0,120}(missing|invalid|download failed)' "$smoke_log"; then
+        runtime_log_class=database-bootstrap-failed
+      elif grep -Eiq 'bind.{0,80}(failed|error)|address already in use|cannot bind' "$smoke_log"; then
+        runtime_log_class=clamd-bind-failed
+      elif grep -Eiq 'permission denied|no such file.{0,80}(clamd|database)' "$smoke_log"; then
+        runtime_log_class=clamd-permission-or-path-error
+      elif grep -Eiq 'clamd.{0,80}(started|ready|listening)' "$smoke_log"; then
+        runtime_log_class=clamd-started
+      else
+        runtime_log_class=unclassified
+      fi
     fi
     if docker container inspect "$smoke_container" >/dev/null 2>&1; then
       docker rm -f "$smoke_container" > "$private_dir/clamav-container-cleanup.log" 2>&1 || smoke_status=1
     fi
     docker image rm "$local_tag" > "$private_dir/clamav-image-cleanup.log" 2>&1 || smoke_status=1
-    printf 'exit_code=%s\nhealth_status=%s\ncontainer_user=%s\nclean_sample=%s\neicar_signature=%s\nnetwork_mode=bridge\n' \
-      "$smoke_status" "$health_status" "$container_user" "$clean_result" "$eicar_result" \
+    printf 'exit_code=%s\nhealth_status=%s\ncontainer_running=%s\ncontainer_exit_code=%s\nhealthcheck_last_exit_code=%s\nhealthcheck_output_class=%s\nruntime_log_class=%s\ncontainer_user=%s\nclean_sample=%s\neicar_signature=%s\nnetwork_mode=bridge\n' \
+      "$smoke_status" "$health_status" "$container_running" "$container_exit_code" \
+      "$healthcheck_last_exit_code" "$healthcheck_output_class" "$runtime_log_class" \
+      "$container_user" "$clean_result" "$eicar_result" \
       > "$evidence_dir/clamav-container-smoke.txt"
     printf 'archive_sha256=%s\nindex_digest=%s\nplatform_manifest_digest=%s\nconfig_digest=%s\n' \
       "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" \

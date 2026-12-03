@@ -37,9 +37,11 @@ export function summarizeBuildFailure({ image, commandCategory, exitCode, logTex
   }
   if (typeof logText !== 'string') throw new TypeError('build log must be text');
 
-  const classification = logText.length === 0
-    ? 'empty-build-log'
-    : classifications.find(([, pattern]) => pattern.test(logText))?.[0] ?? 'unclassified-build-failure';
+  const classification = image === 'clamav' && commandCategory === 'container-smoke'
+    ? 'clamav-runtime-smoke-failed'
+    : logText.length === 0
+      ? 'empty-build-log'
+      : classifications.find(([, pattern]) => pattern.test(logText))?.[0] ?? 'unclassified-build-failure';
 
   return {
     schemaVersion: 1,

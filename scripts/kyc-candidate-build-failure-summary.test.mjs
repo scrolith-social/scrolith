@@ -54,6 +54,15 @@ test('container smoke summaries contain only a fixed category and safe classific
   assert.equal(summary.commandCategory, 'container-smoke');
   assert.equal(summary.classification, 'redis-runtime-smoke-failed');
   assert.doesNotMatch(JSON.stringify(summary), /private\/runner|connection refused/i);
+
+  const clamavSummary = summarizeBuildFailure({
+    image: 'clamav',
+    commandCategory: 'container-smoke',
+    exitCode: 1,
+    logText: 'no such file or directory /private/runner/clamav-container.log',
+  });
+  assert.equal(clamavSummary.classification, 'clamav-runtime-smoke-failed');
+  assert.doesNotMatch(JSON.stringify(clamavSummary), /private\/runner|no such file/i);
 });
 
 test('OCI scan input conversion failures use a fixed category and never expose private diagnostics', () => {

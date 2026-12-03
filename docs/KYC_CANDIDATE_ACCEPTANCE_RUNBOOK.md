@@ -695,3 +695,12 @@ The exact-head scan on PR #201 source SHA fbb4741fc5aebc4d406927c520de39840ecb09
 **Disposition:** accept only DS-0026 on the one-shot Prisma migrator as non-blocking through 2027-03-04. A Docker HEALTHCHECK would not provide a useful job outcome because the migration container exits when its work completes; the container exit code is authoritative. The Trivy finding remains visible in the redacted report, with no ignore file, suppression, or severity filter. A separate policy check permits only the exact LOW DS-0026 finding on the exact migrator image identity. It rejects all vulnerabilities, secrets, other misconfigurations, severity or title changes, report-count mismatches, wrong image identities, and this exception after its review date. Reassess by 2027-03-04; the gate fails from 2027-03-05 until renewed.
 
 This disposition is for candidate image validation. It does not authorize publication, candidate deployment, or production deployment. The publisher remains skipped until the separate review and release gates pass.
+
+
+## ClamAV runtime diagnostics — 2026-12-04
+
+The exact-head candidate run [47222168575](https://github.com/scrolith-social/scrolith/actions/runs/47222168575) built and scanned all six images. The unsuppressed image reports had no vulnerabilities or secrets; the migrator retained only the dated LOW DS-0026 policy exception. Redis PING and health checks passed as UID/GID 999:1000. ClamAV's image scan was clean, but its runtime health check remained unhealthy, so the clean-file and EICAR checks were not run and the publisher was skipped. No image was published and no workload was deployed.
+
+The follow-up records only bounded, fixed diagnostic fields in the artifact: container running state and exit code, last health-check exit code, and allowlisted classes for health-check output and runtime logs. Raw health-check output, container logs, and scan output remain private to the ephemeral runner and are not uploaded. ClamAV smoke failures now receive the fixed `clamav-runtime-smoke-failed` classification so generic text matching cannot mislabel runtime failures as build-context errors.
+
+The next exact-head run must identify the health-check/log class and, if the container becomes healthy, pass clean-file scanning and EICAR detection against the exact OCI archive. This diagnostic run still does not publish or deploy an image.
