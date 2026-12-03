@@ -14,6 +14,7 @@ import {
 import type { ScrolithaActor } from './scrolitha.types';
 import { isCapabilityEnabled } from './scrolitha.rollout';
 import { recordAiReply, recordLatencyMs, recordOpsCounter } from './scrolitha.opsMetrics';
+import { assertConsentForRequest } from '../scrolithaAi/consent';
 
 const WELCOME_TEXT =
   "Hi! I'm **Scrolitha**, Scrolith's official AI platform assistant. I can help you find jobs, improve your profile, draft posts and proposals, navigate marketplace and communities, and complete professional tasks — always within your permissions.\n\n" +
@@ -414,6 +415,22 @@ export const processScrolithaMessagingTurn = async (input: {
   const enabled = await isMessagingAssistantEnabled(input.actor);
   if (!enabled) {
     return { skipped: true, reason: 'messaging_assistant_disabled' };
+  }
+
+  // Scrolitha DMs are private content. The legacy messaging bridge predates
+  // the Phase 33 consent service, so enforce both general AI/suggestion opt-in
+  // and the explicit private-message analysis choice before reading the DM or
+  // invoking any provider.
+  const consent = await assertConsentForRequest({
+    userId,
+    capability: 'ASSISTANT_CHAT',
+    privacyLevel: 'SENSITIVE'
+  });
+  if (!consent.allowed) {
+    return {
+      skipped: true,
+      reason: 'reason' in consent ? consent.reason : 'CONSENT_REQUIRED'
+    };
   }
 
   const platformUser = await ensureScrolithaPlatformUser();

@@ -43,6 +43,13 @@ export const SCROLITHA_PRODUCTION_ENDPOINT_WARNING =
   'Scrolitha Core endpoint is not configured for production.';
 const DEFAULT_SCROLITHA_MODEL = 'qwen3:8b';
 
+const createCoreUnavailableError = () => {
+  const error = new Error('Scrolitha Core is unavailable.');
+  (error as any).statusCode = 503;
+  (error as any).code = 'SCROLITHA_CORE_UNAVAILABLE';
+  return error;
+};
+
 const OLLAMA_MODEL_PULL_TIMEOUT_MS = 240_000;
 const ollamaPullsInFlight = new Map<string, Promise<void>>();
 const selfHostedHealthCache = new Map<string, { expiresAt: number; value: Record<string, any> }>();
@@ -1169,10 +1176,17 @@ export const generateScrolithaText = async (
         // secondary provider that would evade the durable reservation.
         throw error;
       }
-      logProviderFailure('primary self-hosted engine failed; attempting Scrolitha Core backup', error, {
-        scope: input.scope,
-        routeKey: input.routeKey || null
-      });
+      const userPostEnhancement = input.scope === 'user' && String(input.routeKey || '').trim() === 'post_enhance';
+      logProviderFailure(
+        userPostEnhancement
+          ? 'primary self-hosted engine failed; backup processing blocked by policy'
+          : 'primary self-hosted engine failed; attempting Scrolitha Core backup',
+        error,
+        {
+          scope: input.scope,
+          routeKey: input.routeKey || null
+        }
+      );
     }
   }
 
@@ -1182,6 +1196,13 @@ export const generateScrolithaText = async (
       routeKey: input.routeKey || null,
       production: isProductionRuntime()
     });
+  }
+
+  // Public post enhancement is an explicit Ollama-backed user capability. A
+  // failed or misconfigured Core call must not route draft text to a backup
+  // provider, even when general Scrolitha backup processing is configured.
+  if (input.scope === 'user' && String(input.routeKey || '').trim() === 'post_enhance') {
+    throw createCoreUnavailableError();
   }
 
   if (!runtime.allowGeminiFallback) {

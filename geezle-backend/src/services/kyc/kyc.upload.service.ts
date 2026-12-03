@@ -5,7 +5,6 @@ import { normalizeKycImage } from './kyc.image.service';
 import {
   uploadKycObject,
   promoteKycObject,
-  moveToRejectedNamespace,
   sha256Hex
 } from './kyc.storage.service';
 import { validateKycUploadBuffer, KycValidationError } from './kyc.validation.service';
@@ -27,7 +26,7 @@ export type ProcessKycUploadInput = {
 
 /**
  * Full secure KYC upload pipeline:
- * validate → quarantine → malware scan → normalize → promote clean → persist private doc row.
+ * validate → malware scan → quarantine clean bytes → normalize → promote clean → persist private doc row.
  * Never returns a public URL.
  */
 export const processKycSecureUpload = async (input: ProcessKycUploadInput) => {
@@ -66,7 +65,81 @@ export const processKycSecureUpload = async (input: ProcessKycUploadInput) => {
     throw error;
   }
 
-  // Quarantine original bytes first
+  await writeKycAuditEvent({
+    actorType: 'SYSTEM',
+    action: KYC_AUDIT_ACTIONS.MALWARE_SCAN_STARTED,
+    correlationId,
+    metadata: { documentType, engine: 'clamav', bytes: validated.sizeBytes }
+  });
+
+  const scan = await scanBufferWithClamAv(input.buffer);
+  const clamMode = String(process.env.CLAMAV_MODE || process.env.KYC_CLAMAV_MODE || '').toLowerCase();
+  const failOpenConfigured = process.env.NODE_ENV !== 'production' && (
+    clamMode === 'fail_open' ||
+    clamMode === 'defer' ||
+    String(process.env.KYC_CLAMAV_FAIL_OPEN || process.env.CLAMAV_FAIL_OPEN || '').toLowerCase() === 'true'
+  );
+
+  if (scan.unavailable || scan.rawStatus === 'ERROR' || scan.rawStatus === 'UNAVAILABLE') {
+    if (!failOpenConfigured) {
+      await writeKycAuditEvent({
+        actorType: 'SYSTEM',
+        action: KYC_AUDIT_ACTIONS.SCAN_FAILED,
+        reasonCode: 'SCANNER_UNAVAILABLE',
+        resultingState: 'SCAN_FAILED',
+        correlationId,
+        metadata: { documentType, errorCode: 'SCANNER_UNAVAILABLE', engine: scan.engine }
+      });
+      throw new KycValidationError(
+        'Malware scanner unavailable. KYC upload cannot be accepted.',
+        'SCANNER_UNAVAILABLE',
+        503
+      );
+    }
+
+    // Non-production-only deferred review behavior. Production explicitly fails
+    // closed above and never persists bytes when the scanner is unavailable.
+    await writeKycAuditEvent({
+      actorType: 'SYSTEM',
+      action: KYC_AUDIT_ACTIONS.SCAN_FAILED,
+      reasonCode: 'SCANNER_UNAVAILABLE_FAIL_OPEN',
+      resultingState: 'CLEAN_DEFERRED',
+      correlationId,
+      metadata: {
+        documentType,
+        errorCode: 'SCANNER_UNAVAILABLE_FAIL_OPEN',
+        engine: scan.engine,
+        note: 'Upload accepted with deferred malware scan; admin review required'
+      }
+    });
+    // Continue pipeline as clean so promote + documentId are returned to the client.
+    (scan as any).clean = true;
+    (scan as any).infected = false;
+    (scan as any).unavailable = false;
+    (scan as any).rawStatus = 'CLEAN';
+    (scan as any).engine = `${scan.engine || 'clamav'}-deferred`;
+  }
+
+  if (scan.infected || !scan.clean) {
+    await writeKycAuditEvent({
+      actorType: 'SYSTEM',
+      action: KYC_AUDIT_ACTIONS.MALWARE_DETECTED,
+      reasonCode: 'MALWARE_DETECTED',
+      resultingState: 'INFECTED',
+      correlationId,
+      metadata: {
+        documentType,
+        engine: scan.engine,
+        // short signature code only — never file content
+        errorCode: (scan.signature || 'INFECTED').slice(0, 40)
+      }
+    });
+    throw new KycValidationError('File failed security scanning', 'MALWARE_DETECTED', 422);
+  }
+
+  // Persist bytes only after the scanner has returned a clean verdict. Rejected
+  // or unscannable uploads therefore have no quarantine/rejected object or
+  // KYCDocument row to clean up later.
   const quarantine = await uploadKycObject({
     namespace: 'quarantine',
     buffer: input.buffer,
@@ -85,7 +158,7 @@ export const processKycSecureUpload = async (input: ProcessKycUploadInput) => {
       objectKey: null,
       quarantineObjectKey: quarantine.objectKey,
       quarantineStatus: 'QUARANTINED',
-      scanStatus: 'PENDING',
+      scanStatus: 'CLEAN',
       contentType: validated.mime,
       sizeBytes: BigInt(validated.sizeBytes),
       originalFilenameSanitized: validated.sanitizedFilename,
@@ -109,114 +182,6 @@ export const processKycSecureUpload = async (input: ProcessKycUploadInput) => {
       sha256Prefix: quarantine.sha256.slice(0, 12)
     }
   });
-
-  // Scan
-  await prisma.kYCDocument.update({
-    where: { id: pendingDoc.id },
-    data: { quarantineStatus: 'SCANNING', scanStatus: 'SCANNING' }
-  });
-  await writeKycAuditEvent({
-    documentId: pendingDoc.id,
-    actorType: 'SYSTEM',
-    action: KYC_AUDIT_ACTIONS.MALWARE_SCAN_STARTED,
-    correlationId,
-    metadata: { documentId: pendingDoc.id, engine: 'clamav' }
-  });
-
-  const scan = await scanBufferWithClamAv(input.buffer);
-  const clamMode = String(process.env.CLAMAV_MODE || process.env.KYC_CLAMAV_MODE || '').toLowerCase();
-  const failOpenConfigured =
-    clamMode === 'fail_open' ||
-    clamMode === 'defer' ||
-    String(process.env.KYC_CLAMAV_FAIL_OPEN || process.env.CLAMAV_FAIL_OPEN || '').toLowerCase() === 'true';
-
-  if (scan.unavailable || scan.rawStatus === 'ERROR' || scan.rawStatus === 'UNAVAILABLE') {
-    if (!failOpenConfigured) {
-      await prisma.kYCDocument.update({
-        where: { id: pendingDoc.id },
-        data: {
-          quarantineStatus: 'SCAN_FAILED',
-          scanStatus: 'SCAN_FAILED',
-          scanEngine: scan.engine,
-          scannedAt: new Date()
-        }
-      });
-      await writeKycAuditEvent({
-        documentId: pendingDoc.id,
-        actorType: 'SYSTEM',
-        action: KYC_AUDIT_ACTIONS.SCAN_FAILED,
-        reasonCode: 'SCANNER_UNAVAILABLE',
-        resultingState: 'SCAN_FAILED',
-        correlationId,
-        metadata: { documentId: pendingDoc.id, errorCode: 'SCANNER_UNAVAILABLE', engine: scan.engine }
-      });
-      throw new KycValidationError(
-        'Malware scanner unavailable. KYC upload cannot be accepted.',
-        'SCANNER_UNAVAILABLE',
-        503
-      );
-    }
-
-    // Controlled fail-open: mime/size already validated. Accept for human admin review
-    // with full audit trail. Real-time ClamAV should be restored ASAP.
-    await writeKycAuditEvent({
-      documentId: pendingDoc.id,
-      actorType: 'SYSTEM',
-      action: KYC_AUDIT_ACTIONS.SCAN_FAILED,
-      reasonCode: 'SCANNER_UNAVAILABLE_FAIL_OPEN',
-      resultingState: 'CLEAN_DEFERRED',
-      correlationId,
-      metadata: {
-        documentId: pendingDoc.id,
-        errorCode: 'SCANNER_UNAVAILABLE_FAIL_OPEN',
-        engine: scan.engine,
-        note: 'Upload accepted with deferred malware scan; admin review required'
-      }
-    });
-    // Continue pipeline as clean so promote + documentId are returned to the client.
-    (scan as any).clean = true;
-    (scan as any).infected = false;
-    (scan as any).unavailable = false;
-    (scan as any).rawStatus = 'CLEAN';
-    (scan as any).engine = `${scan.engine || 'clamav'}-deferred`;
-  }
-
-  if (scan.infected || !scan.clean) {
-    await moveToRejectedNamespace({
-      sourceKey: quarantine.objectKey,
-      buffer: input.buffer,
-      contentType: validated.mime
-    });
-    await prisma.kYCDocument.update({
-      where: { id: pendingDoc.id },
-      data: {
-        quarantineStatus: 'INFECTED',
-        scanStatus: 'INFECTED',
-        scanEngine: scan.engine,
-        scanDefinitionVersion: scan.definitionVersion || null,
-        scannedAt: new Date(),
-        status: 'rejected',
-        rejectionReason: 'MALWARE_DETECTED',
-        objectKey: null,
-        quarantineObjectKey: null
-      }
-    });
-    await writeKycAuditEvent({
-      documentId: pendingDoc.id,
-      actorType: 'SYSTEM',
-      action: KYC_AUDIT_ACTIONS.MALWARE_DETECTED,
-      reasonCode: 'MALWARE_DETECTED',
-      resultingState: 'INFECTED',
-      correlationId,
-      metadata: {
-        documentId: pendingDoc.id,
-        engine: scan.engine,
-        // short signature code only — never file content
-        errorCode: (scan.signature || 'INFECTED').slice(0, 40)
-      }
-    });
-    throw new KycValidationError('File failed security scanning', 'MALWARE_DETECTED', 422);
-  }
 
   await writeKycAuditEvent({
     documentId: pendingDoc.id,

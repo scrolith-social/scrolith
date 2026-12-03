@@ -520,6 +520,12 @@ const runScrolithaText = async (input: {
     prompt: input.userPrompt,
     maxTokens: input.maxTokens || 420
   });
+  if (input.scope === 'user' && result.usedFallback) {
+    const unavailable = new Error('Scrolitha Core is unavailable.');
+    (unavailable as any).statusCode = 503;
+    (unavailable as any).code = 'SCROLITHA_CORE_UNAVAILABLE';
+    throw unavailable;
+  }
   return {
     text: String(result.text || '').trim(),
     model: result.model,
@@ -699,6 +705,9 @@ export const enhancePostDraftWithAi = async (input: {
     }
   } catch (error: any) {
     if (isScrolithaPromptPolicyError(error)) {
+      throw error;
+    }
+    if (scope === 'user') {
       throw error;
     }
     fallbackUsed = true;

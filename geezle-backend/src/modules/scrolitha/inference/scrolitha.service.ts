@@ -31,6 +31,13 @@ type GenerateInput = {
 const SCROLITHA_RUNTIME_ALERT_COOLDOWN_MS = 10 * 60_000;
 const SCROLITHA_RUNTIME_ALERT_PREFIX = 'scrolitha:runtime-alert:';
 
+const createCoreUnavailableError = (message = 'Scrolitha Core is unavailable.') => {
+  const error = new Error(message);
+  (error as any).statusCode = 503;
+  (error as any).code = 'SCROLITHA_CORE_UNAVAILABLE';
+  return error;
+};
+
 export const createSystemScrolithaActor = (
   scope: ScrolithaScope,
   routeKey: string,
@@ -291,11 +298,11 @@ export const ScrolithaService = {
       warningCode = response.warningCode || undefined;
       runtimeStatus = usedFallback ? 'fallback' : 'ok';
     } catch (error: any) {
+      if (input.scope === 'user' && routeKey === 'post_enhance') {
+        throw createCoreUnavailableError();
+      }
       if (isScrolithaLocalOnly()) {
-        const unavailable = new Error('Scrolitha Core is unavailable. Local processing is required by policy.');
-        (unavailable as any).statusCode = 503;
-        (unavailable as any).code = 'SCROLITHA_CORE_UNAVAILABLE';
-        throw unavailable;
+        throw createCoreUnavailableError('Scrolitha Core is unavailable. Local processing is required by policy.');
       }
       usedFallback = true;
       warning = SCROLITHA_BACKUP_WARNING_MESSAGE;
@@ -305,6 +312,10 @@ export const ScrolithaService = {
         scope: input.scope,
         error: String(error?.message || 'unknown error').slice(0, 220)
       });
+    }
+
+    if (!text && input.scope === 'user' && routeKey === 'post_enhance') {
+      throw createCoreUnavailableError();
     }
 
     if (!text && !isScrolithaLocalOnly()) {

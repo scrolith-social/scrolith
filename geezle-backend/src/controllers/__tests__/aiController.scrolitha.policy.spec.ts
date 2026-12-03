@@ -8,6 +8,8 @@ const mockGeneratePostInsightText = jest.fn();
 const mockResolvePostAiSettings = jest.fn();
 const mockEnforcePostEnhanceRateLimit = jest.fn();
 const mockEnsureScrolithaConfig = jest.fn();
+const mockAssertConsentForRequest = jest.fn();
+const mockAssertScrolithaAccess = jest.fn();
 
 jest.mock('../../utils/prismaClient', () => ({
   __esModule: true,
@@ -70,7 +72,11 @@ jest.mock('../../services/scrolitha/scrolitha.policy', () => {
 });
 
 jest.mock('../../services/scrolitha/scrolitha.rollout', () => ({
-  assertScrolithaAccess: jest.fn().mockResolvedValue(undefined)
+  assertScrolithaAccess: (...args: any[]) => mockAssertScrolithaAccess(...args)
+}));
+
+jest.mock('../../services/scrolithaAi/consent', () => ({
+  assertConsentForRequest: (...args: any[]) => mockAssertConsentForRequest(...args)
 }));
 
 import {
@@ -116,6 +122,8 @@ describe('aiController Scrolitha prompt policy enforcement', () => {
       rankingBoostEnabled: false
     });
     mockEnforcePostEnhanceRateLimit.mockReturnValue({ allowed: true });
+    mockAssertScrolithaAccess.mockResolvedValue(undefined);
+    mockAssertConsentForRequest.mockResolvedValue({ allowed: true, consent: {} });
     mockEnsureScrolithaConfig.mockResolvedValue({
       safeMode: false,
       promptBlocklist: []
@@ -272,6 +280,147 @@ describe('aiController Scrolitha prompt policy enforcement', () => {
         resultStatus: 'failed'
       })
     );
+  });
+
+  test('postEnhance keeps the persisted admin setting as a separate fail-closed gate', async () => {
+    mockResolvePostAiSettings.mockResolvedValue({ assistantEnabled: false });
+    const req: any = {
+      body: { text: 'A synthetic draft', mode: 'professional' },
+      user: { id: 'user-1', role: 'USER' }
+    };
+    const res = createResponse();
+
+    await postEnhance(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      error: 'AI post assistant is disabled by admin'
+    });
+    expect(mockAssertConsentForRequest).not.toHaveBeenCalled();
+    expect(mockEnforcePostEnhanceRateLimit).not.toHaveBeenCalled();
+    expect(mockEnhancePostDraftWithAi).not.toHaveBeenCalled();
+  });
+
+  test('postEnhance stops when user-facing Scrolitha rollout denies access', async () => {
+    const rolloutError: any = new Error('Scrolitha post enhance is currently unavailable for this account');
+    rolloutError.statusCode = 403;
+    mockAssertScrolithaAccess.mockRejectedValue(rolloutError);
+    const req: any = {
+      body: { text: 'A synthetic draft', mode: 'professional' },
+      user: { id: 'user-1', role: 'USER' }
+    };
+    const res = createResponse();
+
+    await postEnhance(req, res);
+
+    expect(mockAssertScrolithaAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'user-1' }),
+      'Scrolitha post enhance'
+    );
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mockResolvePostAiSettings).not.toHaveBeenCalled();
+    expect(mockAssertConsentForRequest).not.toHaveBeenCalled();
+    expect(mockEnhancePostDraftWithAi).not.toHaveBeenCalled();
+  });
+
+  test('postEnhance requires explicit rewrite consent before rate limiting or provider routing', async () => {
+    mockAssertConsentForRequest.mockResolvedValue({
+      allowed: false,
+      reason: 'CONSENT_SUGGESTIONS_DISABLED',
+      consent: { aiFeaturesEnabled: true, aiSuggestionsAllowed: false }
+    });
+    const req: any = {
+      body: { text: 'A synthetic draft', mode: 'professional' },
+      user: { id: 'user-1', role: 'USER' }
+    };
+    const res = createResponse();
+
+    await postEnhance(req, res);
+
+    expect(mockAssertConsentForRequest).toHaveBeenCalledWith({
+      userId: 'user-1',
+      capability: 'TEXT_REWRITING',
+      privacyLevel: 'PERSONAL'
+    });
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      error: 'AI consent is required for post enhancement'
+    });
+    expect(mockEnforcePostEnhanceRateLimit).not.toHaveBeenCalled();
+    expect(mockEnhancePostDraftWithAi).not.toHaveBeenCalled();
+  });
+
+  test('postEnhance permits an authenticated opted-in rewrite through the configured Scrolitha path', async () => {
+    mockEnhancePostDraftWithAi.mockResolvedValue({
+      enhancedText: 'A polished synthetic draft.',
+      model: 'scrolitha-core',
+      fallbackUsed: false
+    });
+    const req: any = {
+      body: { text: 'A synthetic draft', mode: 'professional' },
+      user: { id: 'user-1', role: 'USER' }
+    };
+    const res = createResponse();
+
+    await postEnhance(req, res);
+
+    expect(mockAssertConsentForRequest).toHaveBeenCalledWith({
+      userId: 'user-1',
+      capability: 'TEXT_REWRITING',
+      privacyLevel: 'PERSONAL'
+    });
+    expect(mockEnforcePostEnhanceRateLimit).toHaveBeenCalledWith('user-1', 10);
+    expect(mockEnhancePostDraftWithAi).toHaveBeenCalledWith(expect.objectContaining({
+      text: 'A synthetic draft',
+      mode: 'professional',
+      scope: 'user',
+      actor: expect.objectContaining({ id: 'user-1' })
+    }));
+    expect(res.json).toHaveBeenCalledWith({
+      success: true,
+      data: expect.objectContaining({
+        enhancedText: 'A polished synthetic draft.',
+        fallbackUsed: false,
+        usedFallback: false
+      })
+    });
+  });
+
+  test('postEnhance returns 429 when the per-user limit is reached', async () => {
+    mockEnforcePostEnhanceRateLimit.mockReturnValue({ allowed: false, reason: 'Rate limit exceeded (10/min)' });
+    const req: any = {
+      body: { text: 'A synthetic draft', mode: 'professional' },
+      user: { id: 'user-1', role: 'USER' }
+    };
+    const res = createResponse();
+
+    await postEnhance(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(mockEnhancePostDraftWithAi).not.toHaveBeenCalled();
+  });
+
+  test('postEnhance reports Core failure instead of a successful fallback result', async () => {
+    const providerError: any = new Error('Scrolitha Core is unavailable.');
+    providerError.statusCode = 503;
+    providerError.code = 'SCROLITHA_CORE_UNAVAILABLE';
+    mockEnhancePostDraftWithAi.mockRejectedValue(providerError);
+    const req: any = {
+      body: { text: 'A synthetic draft', mode: 'professional' },
+      user: { id: 'user-1', role: 'USER' }
+    };
+    const res = createResponse();
+
+    await postEnhance(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({ success: false, error: 'Scrolitha Core is unavailable.' });
+    expect(mockWriteScrolithaAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'POST_AI_ENHANCE',
+      resultStatus: 'failed'
+    }));
   });
 
   test('postInsight preview returns 400 for prompt-blocked requests', async () => {
