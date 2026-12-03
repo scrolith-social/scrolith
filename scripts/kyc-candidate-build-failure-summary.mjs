@@ -12,7 +12,7 @@ const images = new Set([
   'redis',
   'buildx-canary',
 ]);
-const commandCategories = new Set(['buildx-build', 'container-smoke']);
+const commandCategories = new Set(['buildx-build', 'container-smoke', 'oci-scan-input']);
 
 const classifications = [
   ['disk-space-exhausted', /no space left on device|disk quota exceeded|not enough space/i],

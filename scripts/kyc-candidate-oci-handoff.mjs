@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 export const ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
 export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
-const columns = ['key', 'repository', 'local_tag', 'archive_sha256', 'index_digest', 'platform_manifest_digest', 'config_digest', 'source_image', 'archive_file', 'sbom_sha256', 'scan_summary_sha256'];
+const columns = ['key', 'repository', 'local_tag', 'archive_sha256', 'index_digest', 'platform_manifest_digest', 'config_digest', 'source_image', 'archive_file', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256'];
 
 export const expectedImages = Object.freeze([
   ['api', 'scrolith/kyc-api'], ['migrator', 'scrolith/kyc-migrator'],
@@ -49,10 +49,18 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (expectedKey === 'redis' ? row.source_image !== REDIS_SOURCE : row.source_image !== 'none') fail();
   if (!new RegExp(`^kyc-candidate-local:${expectedKey}-[0-9]+-[0-9]+-eee4fa18$`).test(row.local_tag)) fail();
   if (row.archive_file !== `${expectedKey}.tar`) fail();
-  for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256']) assertSha256(row[field]);
+  for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256']) assertSha256(row[field]);
   for (const field of ['index_digest', 'platform_manifest_digest', 'config_digest']) assertSha256(row[field], true);
   if (await sha256File(resolve(archiveDir, row.archive_file)) !== row.archive_sha256) fail();
   if (await sha256File(resolve(evidenceDir, `${expectedKey}-sbom.cdx.json`)) !== row.sbom_sha256) fail();
+
+  const scanInputPath = resolve(evidenceDir, `${expectedKey}-scan-input-identity.json`);
+  if (await sha256File(scanInputPath) !== row.scan_input_identity_sha256) fail();
+  const scanInput = JSON.parse(await readFile(scanInputPath, 'utf8'));
+  if (scanInput?.schemaVersion !== 1 || scanInput?.inputType !== 'oci-layout-directory' ||
+      scanInput?.archiveSha256 !== row.archive_sha256 ||
+      scanInput?.platformManifestDigest !== row.platform_manifest_digest ||
+      scanInput?.scanInputManifestDigest !== row.platform_manifest_digest) fail();
 
   const summaryPath = resolve(evidenceDir, `${expectedKey}-image-redacted.json`);
   if (await sha256File(summaryPath) !== row.scan_summary_sha256) fail();

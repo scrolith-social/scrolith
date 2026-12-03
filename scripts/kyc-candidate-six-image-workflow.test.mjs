@@ -92,8 +92,13 @@ test('the credential-free build records the exporter canary and builds release i
   assert.equal((builder.match(/--provenance=false/g) ?? []).length, 1, 'provenance-disabled mode is canary-only');
   assert.match(builder, /local -a build_args=\(buildx build --platform linux\/amd64 --pull --no-cache --provenance=mode=max[\s\\\n]+--metadata-file "\$metadata" --output "type=oci,dest=\$output_archive"\)/);
   assert.doesNotMatch(builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api')), /--load/);
-  assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$output_archive" --skip-db-update[\s\S]*--output "\$raw_report"/);
-  assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$output_archive" --skip-db-update[\s\S]*--format cyclonedx --output "\$sbom_path"/);
+  assert.match(builder, /skopeo copy --preserve-digests --override-os linux --override-arch amd64[\s\S]*"oci-archive:\$output_archive:\$oci_tag" "oci:\$scan_layout:\$oci_tag"/);
+  assert.match(builder, /skopeo inspect --raw "\$scan_input"/);
+  assert.match(builder, /scan_manifest_digest.*platform_manifest_digest/);
+  assert.match(builder, /inputType:"oci-layout-directory"/);
+  assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$scan_input" --skip-db-update[\s\S]*--output "\$raw_report"/);
+  assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$scan_input" --skip-db-update[\s\S]*--format cyclonedx --output "\$sbom_path"/);
+  assert.doesNotMatch(builder, /trivy --cache-dir "\$cache_dir" image --input "\$output_archive"/);
   assert.match(builder, /"oci-archive:\$output_archive:\$oci_tag" "docker-daemon:\$local_tag"/);
   assert.match(builder, /loaded_config_digest.*config_digest/);
   const canaryRunner = builder.slice(builder.indexOf('run_buildx_comparison()'), builder.indexOf('scan_report()'));
@@ -255,6 +260,8 @@ test('publisher verifies and publishes the exact scanned OCI archives, then scan
   assert.match(publisher, /transferred_archive_sha256.*archive_sha256/);
   assert.match(publisher, /kyc-candidate-oci-handoff\.mjs/);
   assert.match(publisher, /sbom_sha256.*scan_summary_sha256/);
+  assert.match(publisher, /scan_input_identity_sha256/);
+  assert.match(publisher, /scanInputManifestDigest == \$platform/);
   assert.match(publisher, /kyc-candidate-oci-archive\.py/);
   assert.match(publisher, /skopeo copy --all --preserve-digests --dest-authfile/);
   assert.match(publisher, /oci-archive:\$archive:\$archive_tag/);
@@ -281,6 +288,8 @@ test('publisher validates downloaded archive evidence before Azure login and aga
   assert.match(publishJob.slice(handoffCheck, azureLogin), /kyc-candidate-oci-handoff\.mjs/);
   assert.match(publisher, /node "\$tools_dir\/scripts\/kyc-candidate-oci-handoff\.mjs" "\$evidence_dir" "\$archive_dir"/);
   assert.match(ociHandoff, /scan_summary_sha256/);
+  assert.match(ociHandoff, /scan_input_identity_sha256/);
+  assert.match(ociHandoff, /scanInputManifestDigest/);
   assert.match(ociHandoff, /findingCounts/);
   assert.match(ociHandoff, /ociArchiveSha256/);
 });

@@ -21,9 +21,14 @@ exported as OCI layout archives (`--output type=oci,dest=...`), not loaded with
 `--load`. The evidence records source commits, root parents, effective
 Dockerfile and context hashes, Buildx metadata, archive SHA-256, OCI index,
 platform-manifest and config digests, the Buildx provenance attestation, and
-source-image provenance. Trivy vulnerability, misconfiguration, and secret
-scans use `image --input` on that exact archive; the CycloneDX SBOM is generated
-from the same archive. Redis is rebuilt, not mirrored: the official Redis
+source-image provenance. Trivy scans a Skopeo-materialized OCI layout directory
+from that archive with digest preservation; the workflow verifies the layout's
+linux/amd64 manifest digest equals the archive validator's platform-manifest
+digest and records a hashed scan-input identity. The CycloneDX SBOM is generated
+from the same verified layout. The protected publisher receives the original
+OCI archive, verifies its archive and scan-input identities before registry
+authentication, publishes that archive, confirms the registry digest, then
+scans the immutable registry digest. Redis is rebuilt, not mirrored: the official Redis
 7.4.12 amd64 image is used only as a digest-pinned binary source, and the final
 runtime is a separately pinned Alpine 3.24.4 image containing the fixed
 signed/checksummed packages described below.
@@ -229,6 +234,36 @@ no API SBOM, and no completed evidence record for any of the other five images.
 The publisher was skipped, no image was published, and no workload was
 deployed. A new exact-head six-image run must complete all scans, SBOMs,
 provenance checks, and Redis archive runtime smoke before validation can pass.
+
+### OCI scan input compatibility — run 47096312976
+
+[Run 47096312976](https://github.com/scrolith-social/scrolith/actions/runs/47096312976)
+passed the pinned-source/PR 210 gate. All six Buildx commands exited 0 and all
+six archive/provenance records were created; Redis archive smoke reported
+`exit_code=0`, `redis_ping=passed`, `health_status=healthy`, and the expected
+non-root image user. For every image, Trivy exited 1 without producing the raw
+JSON report, and CycloneDX generation also failed. Therefore there are no image
+finding counts, scan passes, or image SBOMs from this run. The source and
+Dockerfile configuration scans each exited 0. The protected publisher was
+skipped; nothing was published or deployed.
+
+The private scanner logs were intentionally not uploaded and contained no
+redacted diagnostic artifact, so the exact Trivy error text is unavailable.
+The observed workflow passed the OCI archive tar directly to `trivy image
+--input`. Trivy v0.76 documentation distinguishes image tar files from OCI
+layout directories: it documents `--input` for image tar files and separately
+documents OCI layout **directories**. It does not list an OCI layout tar as a
+supported tar input. The builder now materializes each exact archive as an OCI
+layout directory with Skopeo `--preserve-digests`, selects `linux/amd64`, and
+checks the directory's raw manifest digest against the validated platform
+manifest before Trivy scans or generates the SBOM. The hash-bound scan-input
+identity is required by the publisher handoff; the publisher still copies the
+original archive and checks the registry index/config digests, then runs a
+fresh unsuppressed scan on each immutable registry digest. This is an
+evidence-based compatibility correction, not scan evidence. The next exact-head
+run must produce all six redacted reports and SBOMs to close the gate.
+
+Reference: [Trivy v0.76 container-image input formats](https://trivy.dev/docs/v0.76/guide/target/container_image/).
 
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not

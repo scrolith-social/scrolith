@@ -9,11 +9,11 @@ import { FRONTEND_SHA, ROOT_SHA, expectedImages, validateHandoff } from './kyc-c
 const columns = [
   'key', 'repository', 'local_tag', 'archive_sha256', 'index_digest',
   'platform_manifest_digest', 'config_digest', 'source_image', 'archive_file',
-  'sbom_sha256', 'scan_summary_sha256',
+  'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256',
 ];
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
-function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false } = {}) {
+function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false, wrongScanInputDigest = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'kyc-oci-handoff-'));
   const evidenceDir = join(root, 'evidence');
   const archiveDir = join(root, 'archives');
@@ -70,11 +70,23 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     }
     writeFileSync(join(evidenceDir, `${key}-buildx-metadata.json`), JSON.stringify(metadata));
 
+    const scanInputIdentityPath = join(evidenceDir, `${key}-scan-input-identity.json`);
+    writeFileSync(scanInputIdentityPath, JSON.stringify({
+      schemaVersion: 1,
+      inputType: 'oci-layout-directory',
+      archiveSha256: archiveSha,
+      platformManifestDigest: platformDigest,
+      scanInputManifestDigest: wrongScanInputDigest && key === 'api'
+        ? `sha256:${'0'.repeat(64)}`
+        : platformDigest,
+    }));
+    const scanInputIdentitySha = digest(readFileSync(scanInputIdentityPath));
+
     rows.push([
       key, repository, `kyc-candidate-local:${key}-12345-1-eee4fa18`, archiveSha,
       indexDigest, platformDigest, configDigest, key === 'redis'
         ? 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446'
-        : 'none', `${key}.tar`, sbomSha, summarySha,
+        : 'none', `${key}.tar`, sbomSha, summarySha, scanInputIdentitySha,
     ].join('\t'));
   }
   writeFileSync(join(evidenceDir, 'local-images.tsv'), `${rows.join('\n')}\n`);
@@ -112,6 +124,25 @@ test('publisher handoff rejects a changed archive after its build and scan evide
   const fixture = createHandoff();
   try {
     writeFileSync(join(fixture.archiveDir, 'api.tar'), 'changed archive bytes');
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects an OCI scan layout whose manifest differs from the archive platform digest', async () => {
+  const fixture = createHandoff({ wrongScanInputDigest: true });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects scan-input identity evidence changed after the TSV handoff hash', async () => {
+  const fixture = createHandoff();
+  try {
+    writeFileSync(join(fixture.evidenceDir, 'redis-scan-input-identity.json'), '{"schemaVersion":1}');
     await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });

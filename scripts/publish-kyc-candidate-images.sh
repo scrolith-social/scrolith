@@ -68,12 +68,12 @@ cp "$cache_dir/db/metadata.json" "$published_dir/trivy-db-metadata.json"
 trivy --version > "$published_dir/trivy-version.txt"
 rm -f -- "$private_dir/trivy-db-update.log"
 
-printf 'image_key\trepository\ttag\tmanifest_digest\timmutable_reference\tplatform_manifest_digest\tconfig_digest\tarchive_sha256\tsbom_sha256\tscan_summary_sha256\n' \
+printf 'image_key\trepository\ttag\tmanifest_digest\timmutable_reference\tplatform_manifest_digest\tconfig_digest\tarchive_sha256\tsbom_sha256\tscan_summary_sha256\tscan_input_identity_sha256\n' \
   > "$published_dir/published-images.tsv"
 failures=0
 private_files_retained=false
 
-while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest platform_manifest_digest config_digest source_image archive_file sbom_sha256 scan_summary_sha256; do
+while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest platform_manifest_digest config_digest source_image archive_file sbom_sha256 scan_summary_sha256 scan_input_identity_sha256; do
   [[ "$key" == 'key' ]] && continue
   case "$key:$repository" in
     api:scrolith/kyc-api|migrator:scrolith/kyc-migrator|frontend:scrolith/kyc-frontend-candidate|clamav:scrolith/clamav|clamav-tls-bridge:scrolith/clamav-tls-bridge|redis:scrolith/kyc-redis) ;;
@@ -85,6 +85,7 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
   [[ "$config_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
   [[ "$sbom_sha256" =~ ^[0-9a-f]{64}$ ]]
   [[ "$scan_summary_sha256" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$scan_input_identity_sha256" =~ ^[0-9a-f]{64}$ ]]
   [[ "$source_image" == 'none' || "$source_image" =~ ^redis:7\.4\.12-alpine3\.22@sha256:[0-9a-f]{64}$ ]]
   [[ "$local_tag" =~ ^kyc-candidate-local:[a-z0-9-]+$ ]]
   [[ "$archive_file" == "$key.tar" ]]
@@ -110,6 +111,16 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
      .platformManifestDigest == $platform and .configDigest == $config and
      .attestationManifestCount > 0' "$identity_file" >/dev/null; then
     echo "The transferred $key OCI identity differs from the scanned build evidence; publishing is blocked." >&2
+    failures=1
+    continue
+  fi
+  scan_input_identity="$evidence_dir/${key}-scan-input-identity.json"
+  if [[ "$(sha256sum "$scan_input_identity" | cut -d ' ' -f1)" != "$scan_input_identity_sha256" ]] || \
+    ! jq -e --arg archive "$archive_sha256" --arg platform "$platform_manifest_digest" \
+      '.schemaVersion == 1 and .inputType == "oci-layout-directory" and
+       .archiveSha256 == $archive and .platformManifestDigest == $platform and
+       .scanInputManifestDigest == $platform' "$scan_input_identity" >/dev/null; then
+    echo "The $key Trivy input identity does not match its scanned OCI archive; publishing is blocked." >&2
     failures=1
     continue
   fi
@@ -178,9 +189,9 @@ PY
     failures=1
     continue
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$key" "$repository" "$image_tag" "$registry_digest" "$image_ref" "$platform_manifest_digest" \
-    "$config_digest" "$archive_sha256" "$sbom_sha256" "$scan_summary_sha256" \
+    "$config_digest" "$archive_sha256" "$sbom_sha256" "$scan_summary_sha256" "$scan_input_identity_sha256" \
     >> "$published_dir/published-images.tsv"
   rm -f -- "$image_log" "$private_dir/${key}-inspect.log" "$private_dir/${key}-platform-inspect.log" \
     "$manifest_file" "$platform_manifest_file" "$identity_file"

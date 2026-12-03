@@ -18,7 +18,7 @@ readonly run_attempt="${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is required}"
 
 mkdir -p "$evidence_dir" "$private_dir" "$archive_dir" "$cache_dir"
 chmod 700 "$private_dir" "$archive_dir"
-printf 'key\trepository\tlocal_tag\tarchive_sha256\tindex_digest\tplatform_manifest_digest\tconfig_digest\tsource_image\tarchive_file\tsbom_sha256\tscan_summary_sha256\n' \
+printf 'key\trepository\tlocal_tag\tarchive_sha256\tindex_digest\tplatform_manifest_digest\tconfig_digest\tsource_image\tarchive_file\tsbom_sha256\tscan_summary_sha256\tscan_input_identity_sha256\n' \
   > "$evidence_dir/local-images.tsv"
 
 actual_root_sha="$(git -C "$source_dir" rev-parse HEAD)"
@@ -199,7 +199,7 @@ write_image_phase() {
   local key="$1" phase="$2" phase_path="$evidence_dir/${key}-phase-status.txt"
   case "$key" in api|migrator|frontend|clamav|clamav-tls-bridge|redis) ;; *) return 1 ;; esac
   case "$phase" in
-    build_started|build_failed|build_completed|archive_validation_started|archive_validation_failed|archive_validated|runtime_smoke_started|runtime_smoke_failed|runtime_smoke_passed|provenance_started|provenance_recorded|image_scan_started|image_scan_failed|image_scan_passed|sbom_started|sbom_failed|sbom_generated|image_evidence_recorded) ;;
+    build_started|build_failed|build_completed|archive_validation_started|archive_validation_failed|archive_validated|runtime_smoke_started|runtime_smoke_failed|runtime_smoke_passed|provenance_started|provenance_recorded|scan_input_started|scan_input_failed|scan_input_verified|image_scan_started|image_scan_failed|image_scan_passed|sbom_started|sbom_failed|sbom_generated|image_evidence_recorded) ;;
     *) return 1 ;;
   esac
   printf 'image=%s\nphase=%s\n' "$key" "$phase" > "$phase_path.tmp"
@@ -214,6 +214,7 @@ build_and_scan_image() {
   local archive_identity="$evidence_dir/${key}-oci-archive-identity.json"
   local build_log="$private_dir/${key}-build.log"
   local build_status config_digest archive_sha256 index_digest platform_manifest_digest dockerfile_sha256 provenance_path raw_report scan_log summary sbom_path
+  local scan_layout scan_input scan_manifest_file scan_manifest_digest scan_input_identity_path scan_input_identity_sha256 oci_tag scan_input_log scan_input_status
   local effective_dockerfile="$source_dir/$dockerfile"
   local effective_dockerfile_label="$dockerfile"
   local effective_context="$source_dir/$context"
@@ -444,12 +445,64 @@ NODE
     > "$evidence_dir/${key}-local-image-identity.txt"
   write_image_phase "$key" provenance_recorded
 
+  # Trivy accepts Docker-compatible image tar files and OCI layout directories.
+  # Materialize this exact archive as a digest-preserving linux/amd64 OCI layout
+  # and verify its raw manifest before using it as the Trivy input.
+  oci_tag="${local_tag##*:}"
+  scan_layout="$private_dir/${key}-scan-oci-layout"
+  scan_input="$scan_layout:$oci_tag"
+  scan_manifest_file="$private_dir/${key}-scan-input-manifest.json"
+  scan_input_identity_path="$evidence_dir/${key}-scan-input-identity.json"
+  scan_input_log="$private_dir/${key}-scan-input-copy.log"
+  mkdir -p "$scan_layout"
+  write_image_phase "$key" scan_input_started
+  set +e
+  skopeo copy --preserve-digests --override-os linux --override-arch amd64 \
+    "oci-archive:$output_archive:$oci_tag" "oci:$scan_layout:$oci_tag" \
+    > "$scan_input_log" 2>&1
+  scan_input_status=$?
+  set -e
+  if [[ "$scan_input_status" -ne 0 ]]; then
+    if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
+      --image "$key" --command-category oci-scan-input --exit-code "$scan_input_status" \
+      --log-file "$scan_input_log" --output "$summary_path" > "$private_dir/${key}-scan-input-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
+      rm -f -- "$summary_path"
+      printf '{"schemaVersion":1,"image":"%s","commandCategory":"oci-scan-input","exitCode":%s,"classification":"summary-generation-failed"}\n' \
+        "$key" "$scan_input_status" > "$summary_path"
+    fi
+    chmod 600 "$summary_path"
+    write_image_phase "$key" scan_input_failed
+    echo "Image $key OCI scan input conversion failed; a bounded redacted classification is included in evidence." >&2
+    failures=1
+    return 0
+  fi
+  if ! skopeo inspect --raw "$scan_input" > "$scan_manifest_file" 2> "$private_dir/${key}-scan-input-inspect.log"; then
+    write_image_phase "$key" scan_input_failed
+    echo "Image $key OCI scan input manifest could not be inspected; scanning is blocked." >&2
+    failures=1
+    return 0
+  fi
+  scan_manifest_digest="sha256:$(sha256sum "$scan_manifest_file" | cut -d ' ' -f1)"
+  if [[ "$scan_manifest_digest" != "$platform_manifest_digest" ]]; then
+    write_image_phase "$key" scan_input_failed
+    echo "Image $key OCI scan input manifest differs from the validated archive platform manifest." >&2
+    failures=1
+    return 0
+  fi
+  jq -cn --arg archive "$archive_sha256" --arg platform "$platform_manifest_digest" \
+    --arg scanned "$scan_manifest_digest" \
+    '{schemaVersion:1,inputType:"oci-layout-directory",archiveSha256:$archive,platformManifestDigest:$platform,scanInputManifestDigest:$scanned}' \
+    > "$scan_input_identity_path"
+  scan_input_identity_sha256="$(sha256sum "$scan_input_identity_path" | cut -d ' ' -f1)"
+  rm -f -- "$scan_manifest_file" "$private_dir/${key}-scan-input-inspect.log" "$scan_input_log"
+  write_image_phase "$key" scan_input_verified
+
   raw_report="$private_dir/${key}-image-scan.raw.json"
   scan_log="$private_dir/${key}-image-scan.log"
   summary="$private_dir/${key}-image-scan-redacted.json"
   write_image_phase "$key" image_scan_started
   if ! scan_report "${key}-image" "$raw_report" "$scan_log" "$summary" \
-    trivy --cache-dir "$cache_dir" image --input "$output_archive" --skip-db-update --timeout 45m \
+    trivy --cache-dir "$cache_dir" image --input "$scan_input" --skip-db-update --timeout 45m \
       --scanners vuln,misconfig,secret --image-config-scanners misconfig,secret \
       --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
       --format json --output "$raw_report"; then
@@ -462,7 +515,7 @@ NODE
   sbom_path="$evidence_dir/${key}-sbom.cdx.json"
   write_image_phase "$key" sbom_started
   set +e
-  trivy --cache-dir "$cache_dir" image --input "$output_archive" --skip-db-update --timeout 45m \
+  trivy --cache-dir "$cache_dir" image --input "$scan_input" --skip-db-update --timeout 45m \
     --format cyclonedx --output "$sbom_path" > "$private_dir/${key}-sbom.log" 2>&1
   build_status=$?
   set -e
@@ -481,10 +534,10 @@ NODE
     scan_summary_sha256="$(sha256sum "$scan_summary_path" | cut -d ' ' -f1)"
     tsv_source_image="$source_record_image"
     [[ -n "$tsv_source_image" ]] || tsv_source_image='none'
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$key" "$repository" "$local_tag" "$archive_sha256" "$index_digest" \
       "$platform_manifest_digest" "$config_digest" "$tsv_source_image" "$key.tar" \
-      "$sbom_sha256" "$scan_summary_sha256" >> "$evidence_dir/local-images.tsv"
+      "$sbom_sha256" "$scan_summary_sha256" "$scan_input_identity_sha256" >> "$evidence_dir/local-images.tsv"
     write_image_phase "$key" image_evidence_recorded
   else
     echo "Image $key is missing its SBOM or redacted archive scan result; publication is blocked." >&2

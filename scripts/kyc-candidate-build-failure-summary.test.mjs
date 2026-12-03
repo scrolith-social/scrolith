@@ -56,6 +56,21 @@ test('container smoke summaries contain only a fixed category and safe classific
   assert.doesNotMatch(JSON.stringify(summary), /private\/runner|connection refused/i);
 });
 
+test('OCI scan input conversion failures use a fixed category and never expose private diagnostics', () => {
+  const privateDetail = 'manifest conversion failed for /private/runner/archive.tar';
+  const summary = summarizeBuildFailure({
+    image: 'api', commandCategory: 'oci-scan-input', exitCode: 1, logText: privateDetail,
+  });
+  assert.deepEqual(summary, {
+    schemaVersion: 1,
+    image: 'api',
+    commandCategory: 'oci-scan-input',
+    exitCode: 1,
+    classification: 'unclassified-build-failure',
+  });
+  assert.doesNotMatch(JSON.stringify(summary), /private|archive\.tar|manifest conversion/i);
+});
+
 test('the public Buildx canary accepts the shared build category and emits no private diagnostic text', () => {
   const privateDetail = 'CANARY_PRIVATE_BUILDKIT_DETAIL /runner/private/buildx.log';
   const summary = summarizeBuildFailure({
