@@ -271,7 +271,14 @@ build_and_scan_image() {
 
   if ! python3 "$tools_dir/scripts/kyc-candidate-oci-archive.py" \
     "$output_archive" "$metadata" > "$archive_identity" 2> "$private_dir/${key}-oci-archive-validation.log"; then
-    echo "Image $key OCI archive integrity or Buildx metadata validation failed; details remain private." >&2
+    validation_classification="$(sed -nE 's/^OCI archive validation failed; classification=([a-z0-9_]+)\.$/\1/p' \
+      "$private_dir/${key}-oci-archive-validation.log" | head -n 1)"
+    if [[ ! "$validation_classification" =~ ^[a-z0-9_]+$ ]]; then
+      validation_classification=unexpected_error
+    fi
+    printf '{"schemaVersion":1,"image":"%s","status":"failed","classification":"%s"}\n' \
+      "$key" "$validation_classification" > "$archive_identity"
+    echo "Image $key OCI archive validation failed ($validation_classification); details remain private." >&2
     failures=1
     return 0
   fi

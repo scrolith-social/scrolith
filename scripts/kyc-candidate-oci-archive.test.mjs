@@ -152,7 +152,7 @@ test('OCI archive validator rejects blob tampering without echoing file content 
     const fixture = createArchive(temp, { corruptLayer: true });
     const result = runValidator(fixture.archivePath, fixture.metadataPath);
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /^OCI archive validation failed; details are omitted\.\r?\n$/);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=descriptor_blob_integrity_mismatch\.\r?\n$/);
     assert.doesNotMatch(result.stderr, /candidate\.oci\.tar|synthetic|tampered-layer|C:\\/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -179,7 +179,7 @@ test('OCI archive validator rejects a present Buildx config digest that differs 
     const fixture = createArchive(temp, { wrongConfigMetadata: true });
     const result = runValidator(fixture.archivePath, fixture.metadataPath);
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /^OCI archive validation failed; details are omitted\.\r?\n$/);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=buildx_metadata_config_digest_mismatch\.\r?\n$/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

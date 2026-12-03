@@ -10,8 +10,14 @@ import tarfile
 from pathlib import PurePosixPath
 
 
-def fail(message: str) -> None:
-    raise ValueError(message)
+class ValidationError(ValueError):
+    def __init__(self, classification: str) -> None:
+        super().__init__(classification)
+        self.classification = classification
+
+
+def fail(classification: str) -> None:
+    raise ValidationError(classification)
 
 
 def sha256_stream(stream) -> tuple[str, int]:
@@ -33,33 +39,33 @@ def descriptor_blob(
     digest = descriptor.get("digest")
     size = descriptor.get("size")
     if not isinstance(digest, str) or not digest.startswith("sha256:"):
-        fail("OCI descriptor has an unsupported digest")
+        fail("descriptor_digest_algorithm_unsupported")
     hex_digest = digest.removeprefix("sha256:")
     if len(hex_digest) != 64 or any(char not in "0123456789abcdef" for char in hex_digest):
-        fail("OCI descriptor digest is malformed")
+        fail("descriptor_digest_malformed")
     member_name = f"blobs/sha256/{hex_digest}"
     member = members.get(member_name)
     if member is None or not member.isfile():
-        fail("OCI descriptor blob is missing")
+        fail("descriptor_blob_missing")
     stream = archive.extractfile(member)
     if stream is None:
-        fail("OCI descriptor blob cannot be read")
+        fail("descriptor_blob_unreadable")
     with stream:
         observed_digest, observed_size = sha256_stream(stream)
     if observed_digest != hex_digest or observed_size != size:
-        fail("OCI descriptor blob integrity check failed")
+        fail("descriptor_blob_integrity_mismatch")
     if not load_content:
         return b""
     stream = archive.extractfile(member)
     if stream is None:
-        fail("OCI descriptor blob cannot be read")
+        fail("descriptor_blob_unreadable")
     with stream:
         return stream.read()
 
 
 def main() -> int:
     if len(sys.argv) != 3:
-        fail("usage: kyc-candidate-oci-archive.py ARCHIVE BUILDX_METADATA")
+        fail("invalid_argument_count")
     archive_path, metadata_path = sys.argv[1:]
     archive_hash = hashlib.sha256()
     with open(archive_path, "rb") as source:
@@ -71,26 +77,26 @@ def main() -> int:
         for member in archive.getmembers():
             path = PurePosixPath(member.name)
             if path.is_absolute() or ".." in path.parts or member.name in members:
-                fail("OCI archive contains an unsafe or duplicate path")
+                fail("archive_path_unsafe_or_duplicate")
             members[member.name] = member
 
         for required in ("oci-layout", "index.json"):
             if required not in members or not members[required].isfile():
-                fail("OCI archive is missing its layout index")
+                fail("archive_layout_file_missing")
         layout_stream = archive.extractfile(members["oci-layout"])
         index_stream = archive.extractfile(members["index.json"])
         if layout_stream is None or index_stream is None:
-            fail("OCI archive layout files cannot be read")
+            fail("archive_layout_file_unreadable")
         with layout_stream:
             layout = json.load(layout_stream)
         with index_stream:
             index_bytes = index_stream.read()
         if layout.get("imageLayoutVersion") != "1.0.0":
-            fail("OCI layout version is unsupported")
+            fail("oci_layout_version_unsupported")
         index = json.loads(index_bytes)
         descriptors = index.get("manifests")
         if not isinstance(descriptors, list) or not descriptors:
-            fail("OCI image index has no manifests")
+            fail("oci_index_manifests_missing")
 
         platform_descriptors = [
             item for item in descriptors
@@ -98,13 +104,13 @@ def main() -> int:
             and item.get("platform", {}).get("architecture") == "amd64"
         ]
         if len(platform_descriptors) != 1:
-            fail("OCI image index must contain exactly one linux/amd64 image")
+            fail("oci_platform_descriptor_count_invalid")
         attestations = [
             item for item in descriptors
             if item.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
         ]
         if not attestations:
-            fail("OCI image index is missing its Buildx attestation manifest")
+            fail("buildx_attestation_descriptor_missing")
 
         platform = platform_descriptors[0]
         platform_manifest_bytes = descriptor_blob(archive, members, platform)
@@ -112,7 +118,7 @@ def main() -> int:
         config = platform_manifest.get("config")
         layers = platform_manifest.get("layers")
         if not isinstance(config, dict) or not isinstance(layers, list):
-            fail("Platform image manifest is malformed")
+            fail("platform_manifest_malformed")
         config_bytes = descriptor_blob(archive, members, config)
         for layer in layers:
             descriptor_blob(archive, members, layer, load_content=False)
@@ -124,7 +130,7 @@ def main() -> int:
             attestation_config = attestation.get("config")
             attestation_layers = attestation.get("layers")
             if not isinstance(attestation_config, dict) or not isinstance(attestation_layers, list):
-                fail("Buildx attestation manifest is malformed")
+                fail("buildx_attestation_manifest_malformed")
             descriptor_blob(archive, members, attestation_config, load_content=False)
             for layer in attestation_layers:
                 descriptor_blob(archive, members, layer, load_content=False)
@@ -138,14 +144,14 @@ def main() -> int:
     platform_digest = platform["digest"]
     config_digest = config["digest"]
     if buildx_digest not in (index_digest, platform_digest):
-        fail("Buildx metadata digest does not identify the OCI index or platform manifest")
+        fail("buildx_metadata_digest_mismatch")
     if buildx_config_digest is not None and buildx_config_digest != config_digest:
-        fail("Buildx metadata config digest differs from the OCI archive")
+        fail("buildx_metadata_config_digest_mismatch")
     if buildx_descriptor is not None and (
         not isinstance(buildx_descriptor, dict)
         or buildx_descriptor.get("digest") not in (index_digest, platform_digest)
     ):
-        fail("Buildx metadata descriptor does not identify the OCI index or platform manifest")
+        fail("buildx_metadata_descriptor_mismatch")
 
     result = {
         "schemaVersion": 1,
@@ -166,7 +172,22 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except ValidationError as error:
+        print(
+            f"OCI archive validation failed; classification={error.classification}.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    except json.JSONDecodeError:
+        print("OCI archive validation failed; classification=json_invalid.", file=sys.stderr)
+        raise SystemExit(1)
+    except tarfile.TarError:
+        print("OCI archive validation failed; classification=archive_format_invalid.", file=sys.stderr)
+        raise SystemExit(1)
+    except OSError:
+        print("OCI archive validation failed; classification=archive_io_error.", file=sys.stderr)
+        raise SystemExit(1)
     except Exception:
         # Keep paths, file contents, and parser diagnostics out of public logs.
-        print("OCI archive validation failed; details are omitted.", file=sys.stderr)
+        print("OCI archive validation failed; classification=unexpected_error.", file=sys.stderr)
         raise SystemExit(1)
