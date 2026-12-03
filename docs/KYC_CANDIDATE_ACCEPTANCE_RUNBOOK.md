@@ -8,14 +8,18 @@ not accessed or changed.
 
 ## Scope and immutable source
 
-The candidate acceptance source is pinned to:
+The current candidate acceptance source is pinned to:
 
-- Root/API/migrator/scanner source: `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`
+- Root/API/migrator/scanner source: `08f3c7e0957cf643b06d5e90cd56e218dffb9d7f` (PR #201 reviewed head)
 - Frontend `geezle` submodule: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`
 - Registry: `scrolithkycpr179cand20261203.azurecr.io`
 - Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
 
-The workflow verifies the root SHA and gitlink before any build. All six images
+The reviewed root commit is one commit ahead of the previous source pin
+`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`; it preserves that commit as an
+ancestor. The workflow fetches complete root history and the image builder
+checks this ancestry, then verifies the exact root SHA and frontend gitlink
+before any build. All six images
 are built for `linux/amd64` with `--pull --no-cache --provenance=mode=max` and
 exported as OCI layout archives (`--output type=oci,dest=...`), not loaded with
 `--load`. The evidence records source commits, root parents, effective
@@ -642,3 +646,21 @@ account, or ACR under this runbook.
 - [Container Apps billing](https://learn.microsoft.com/en-us/azure/container-apps/billing)
 - [PostgreSQL Flexible Server private networking](https://learn.microsoft.com/en-us/azure/postgresql/network/concepts-networking-private)
 - [Cost Management Query API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?tabs=HTTP&view=rest-cost-management-2023-03-01)
+
+## Reviewed source-pin update — 2026-12-04
+
+PR #201 is independently approved by `webskilldesign` on its current head
+`08f3c7e0957cf643b06d5e90cd56e218dffb9d7f`. That approval is source review
+only; it does not authorize image publication, candidate provisioning, or
+deployment. The reviewed head is one commit ahead of the previous root pin
+`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`, with the earlier pin as its merge
+base and no commits behind. The exact frontend gitlink remains
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`.
+
+PR #213 now uses those exact pins and checks the ancestry before building. The
+older six-image results recorded above apply to `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`
+and are not scan evidence for the reviewed source. A fresh non-publishing
+six-image build, SBOM/provenance capture, Redis smoke test, and unsuppressed
+image scans are required on the updated PR #213 head. The one-shot migrator's
+Trivy `DS-0026` finding remains open pending a real remediation or an explicit
+security-policy decision; it is not suppressed.

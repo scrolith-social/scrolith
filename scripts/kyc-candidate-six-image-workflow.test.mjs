@@ -9,7 +9,8 @@ import test from 'node:test';
 import { parseBuildkitVersion } from './kyc-candidate-buildkit-version.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
-const ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
+const ROOT_SHA = '08f3c7e0957cf643b06d5e90cd56e218dffb9d7f';
+const PREVIOUS_ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
 const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const ACR = 'scrolithkycpr179cand20261203.azurecr.io';
 const repositories = [
@@ -47,10 +48,11 @@ test('pull requests run credential-free validation; publication stays manual, ma
   assert.doesNotMatch(workflow, /^  (push|schedule):/m);
 });
 
-test('the build checks out the exact PR 201 root and frontend pin with checkout credentials disabled', () => {
+test('the build checks out the exact reviewed PR 201 root and frontend pin with ancestry preserved', () => {
   assert.match(workflow, new RegExp(`SOURCE_ROOT_SHA: ${ROOT_SHA}`));
   assert.match(workflow, new RegExp(`SOURCE_FRONTEND_SHA: ${FRONTEND_SHA}`));
   assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}`));
+  assert.match(workflow, /ref: 08f3c7e0957cf643b06d5e90cd56e218dffb9d7f[\s\S]*fetch-depth: 0/);
   assert.match(workflow, /git ls-tree "\$SOURCE_ROOT_SHA" geezle/);
   assert.match(workflow, /git submodule update --init --depth 1 geezle/);
   assert.match(workflow, /test "\$\(git -C geezle rev-parse HEAD\)" = "\$SOURCE_FRONTEND_SHA"/);
@@ -68,6 +70,9 @@ test('the build checks out the exact PR 201 root and frontend pin with checkout 
   assert.match(workflow, /'scripts\/kyc-candidate-oci-layout\.test\.mjs'/);
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
+  assert.match(builder, new RegExp(`readonly previous_root_sha='${PREVIOUS_ROOT_SHA}'`));
+  assert.match(builder, /merge-base --is-ancestor "\$previous_root_sha" "\$expected_root_sha"/);
+  assert.match(builder, new RegExp(`rootCommit: '${ROOT_SHA}'`));
 });
 
 test('build job passes the evidence directory variable required by the image builder', () => {
