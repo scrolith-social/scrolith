@@ -349,6 +349,9 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /47088508302/);
   assert.match(runbook, /OCI layout inspection follow-up — run 47099424719/);
   assert.match(runbook, /reason\s+for that command failure is unknown/);
+  assert.match(runbook, /OCI layout validation and six-image scan — run 47103300850/);
+  assert.match(runbook, /194 \(3 CRITICAL, 50 HIGH, 63 MEDIUM, 77 LOW, 1 UNKNOWN\)/);
+  assert.match(runbook, /no image was published, no registry digest was created/);
   assert.match(runbook, /oci_platform_descriptor_count_invalid/);
   assert.match(runbook, /buildx_attestation_descriptor_missing/);
   assert.match(runbook, /descriptor\s+media type, artifact type, annotation category, shape category, and subject/);

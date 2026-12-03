@@ -291,6 +291,44 @@ provenance metadata for publication. It avoids relying on the failed
 inspection command without attributing an unobserved Skopeo cause. A fresh
 exact-head run must still complete all six image scans and SBOMs.
 
+### OCI layout validation and six-image scan — run 47103300850
+
+[Run 47103300850](https://github.com/scrolith-social/scrolith/actions/runs/47103300850)
+used PR head `68b8e776de8a0dabb727516ea74c915486c44850`, root source
+`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`, and frontend
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. The PR 210 prerequisite passed.
+All six `linux/amd64` Buildx builds exited 0 with max provenance enabled;
+archive validation and layout reference/config/layer digest checks succeeded,
+and each archive records one Buildx provenance attestation. The OCI index
+digests below identify the local artifacts only; none was pushed to ACR.
+
+| Image | OCI index digest | Trivy 0.76.2 findings (vulnerability / misconfiguration / secret) |
+|---|---|---|
+| API | `sha256:f56907343e5da68c31aac8e2fe04ebe9a28849169a25106498723d26cc13a583` | 0 / 0 / 0 |
+| Migrator | `sha256:f418b9ab988b3a204b12606c727c164737b2c261c134e38a1daea309dbe72e29` | 0 / 1 LOW (`DS-0026`, no `HEALTHCHECK`) / 0 |
+| Frontend | `sha256:c9c0d34294dd929d0564cef79860370d1cd2a97c220d6486a26c78d5fb9c37fe` | 17 (7 HIGH, 4 MEDIUM, 6 LOW) / 0 / 0 |
+| ClamAV | `sha256:4476b37a9ef753fa272bf71b2cb6390cb1d3560dfbfb26d17b7d348de9995048` | 194 (3 CRITICAL, 50 HIGH, 63 MEDIUM, 77 LOW, 1 UNKNOWN) / 1 MEDIUM (`DS-0023`, multiple `HEALTHCHECK`s) / 0 |
+| ClamAV TLS bridge | `sha256:bfc16c8efb59095f2fc06f697d1642b7bb2c6ae1fab97875bd60838f6635bf8e` | 0 / 0 / 0 |
+| Redis | `sha256:01b7802e9ea535f5b54a6123ab9fbeb6d85dc23ae507756cf23767adb0880d60` | 0 / 0 / 0 |
+
+The frontend HIGH findings include OpenSSL (`libcrypto3`/`libssl3` at
+`3.5.9-r1`, fixed versions reported as `3.5.9-r2` and `3.5.10-r0`) and BusyBox
+(`1.37.0-r31`, fixed `1.37.0-r32`). ClamAV's CRITICAL findings include
+`brotli-libs` (`CVE-2026-111497`, fixed `1.2.1-r0`) and OpenSSL
+(`CVE-2026-31789`, `libcrypto3`/`libssl3`, fixed `3.5.6-r0`). Full unsuppressed
+finding details, redacted reports, SBOMs, and provenance are in the
+[run evidence artifact](https://github.com/scrolith-social/scrolith/actions/runs/47103300850/artifacts/15716078885).
+Trivy's vulnerability database refresh completed at `2026-12-03T12:13:12Z`.
+The Redis archive smoke passed (`PING`, health check, and non-root UID/GID
+`999:1000`). Dockerfile configuration and source-secret scans completed.
+
+The six-image job failed on the unsuppressed findings; therefore exact OCI
+archives were not uploaded to the protected publisher and the publisher was
+skipped. No image was published, no registry digest was created, and no
+workload was deployed. The exporter/layout regression is addressed, but the
+image security gate remains open until the reported findings are fixed and a
+fresh exact-head scan passes.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and
