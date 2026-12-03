@@ -127,7 +127,7 @@ jobs:
           cache="$RUNNER_TEMP/kyc-candidate-trivy-cache"
           mkdir -p "$evidence" "$archive" "$cache"
           chmod 700 "$private" "$archive"
-          printf 'BUILD_EVIDENCE_DIR=%s\nIMAGE_ARCHIVE_DIR=%s\nPRIVATE_SCAN_DIR=%s\nTRIVY_CACHE_DIR=%s\nSOURCE_DIR=%s\nWORKFLOW_TOOLS_DIR=%s\nREGISTRY=%s\n' \
+          printf 'EVIDENCE_DIR=%s\nIMAGE_ARCHIVE_DIR=%s\nPRIVATE_SCAN_DIR=%s\nTRIVY_CACHE_DIR=%s\nSOURCE_DIR=%s\nWORKFLOW_TOOLS_DIR=%s\nREGISTRY=%s\n' \
             "$evidence" "$archive" "$private" "$cache" "$GITHUB_WORKSPACE/source" \
             "$GITHUB_WORKSPACE/workflow-tools" "$REGISTRY" >> "$GITHUB_ENV"
 
