@@ -53,13 +53,13 @@ RUN set -eux; \
       /tmp/ssl_client-1.37.0-r32.apk /tmp/libssl3-3.5.10-r0.apk \
       /tmp/libcrypto3-3.5.10-r0.apk
 
-# The upstream health check uses the ClamD protocol on localhost:3310. This
-# private TCP listener keeps the existing scanner endpoint; no duplicate check
-# is declared in this derived Dockerfile.
-RUN cp /etc/clamav/clamd.conf /etc/clamav/clamd-tcp.conf \
-    && printf '\nTCPSocket 3310\nTCPAddr 0.0.0.0\n' >> /etc/clamav/clamd-tcp.conf
+# The upstream entrypoint initializes the first signature database before
+# starting ClamD. Keep its config and enable the same private TCP listener used
+# by the existing scanner service.
+RUN sed -i 's/^#TCPAddr 0\\.0\\.0\\.0$/TCPAddr 0.0.0.0/' /etc/clamav/clamd.conf \
+    && grep -Fqx 'TCPSocket 3310' /etc/clamav/clamd.conf \
+    && grep -Fqx 'TCPAddr 0.0.0.0' /etc/clamav/clamd.conf
 
 USER clamav
 
-ENTRYPOINT ["/bin/sh", "-c"]
-CMD ["freshclam --stdout || true; exec clamd --foreground --config-file=/etc/clamav/clamd-tcp.conf"]
+ENTRYPOINT ["/init-unprivileged"]

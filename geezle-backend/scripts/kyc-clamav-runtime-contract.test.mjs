@@ -94,8 +94,11 @@ test('ClamAV TCP startup retains upstream OCI runtime metadata and one functiona
   assert.match(dockerfile, /TCPSocket 3310/);
   assert.match(dockerfile, /TCPAddr 0\.0\.0\.0/);
   assert.match(dockerfile, /^USER clamav$/m);
-  assert.match(
-    dockerfile,
-    /^CMD \["freshclam --stdout \|\| true; exec clamd --foreground --config-file=\/etc\/clamav\/clamd-tcp\.conf"\]$/m,
-  );
+  assert.match(dockerfile, /sed -i .* \/etc\/clamav\/clamd\.conf/);
+  assert.match(dockerfile, /grep -Fqx 'TCPSocket 3310'/);
+  assert.match(dockerfile, /grep -Fqx 'TCPAddr 0\.0\.0\.0'/);
+  assert.match(dockerfile, /^USER clamav$/m);
+  assert.match(dockerfile, /^ENTRYPOINT \["\/init-unprivileged"\]$/m);
+  assert.doesNotMatch(dockerfile, /^CMD\b/m);
+  assert.doesNotMatch(dockerfile, /freshclam --stdout \|\| true/);
 });
