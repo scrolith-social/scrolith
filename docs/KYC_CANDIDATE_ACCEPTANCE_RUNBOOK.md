@@ -152,9 +152,30 @@ this failure.
 The follow-up adds a private-log parser that emits only enumerated descriptor
 media type, artifact type, annotation category, shape category, and subject
 presence into the redacted evidence artifact. It never copies descriptor values,
-paths, or raw diagnostics. This is diagnostic only. A new exact-head six-image
-run must establish the shape before changing archive validation. Build success
-is not a scan pass.
+paths, or raw diagnostics. At this stage it was diagnostic only; the next
+exact-head run established the actual nested-index shape described below. Build
+success is not a scan pass.
+
+### Nested OCI layout diagnosis - run 47088508302
+
+[Run 47088508302](https://github.com/scrolith-social/scrolith/actions/runs/47088508302)
+again built all six pinned images successfully (`build_exit_code=0`). Its
+redacted summaries reported for each image an outer descriptor media type of
+`oci_index`, a referenced manifest media type of `oci_index`, no artifact or
+attestation annotation, and shape `nested_index`. This confirms the OCI layout
+index points to Buildx's image index blob; the previous validator treated that
+index blob as an image manifest. The failed run did not reach Trivy, SBOM, or
+Redis runtime smoke, and the protected publisher remained skipped. It produced
+no image scan findings or pass evidence.
+
+The follow-up validator now supports this nested OCI layout with a fixed maximum
+index depth and cycle rejection. It verifies each index descriptor's digest,
+size, and media type before traversing; then it validates the single linux/amd64
+image config and layers and binds the Buildx SBOM/provenance attestation to that
+platform manifest. Direct-index archives remain supported. Synthetic tests cover
+both forms and malformed/corrupt descriptors. The fix still requires a fresh
+exact-head six-image run; no release image is validated until all six unsuppressed
+image scans, SBOMs, provenance checks, and the Redis archive smoke pass.
 
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not

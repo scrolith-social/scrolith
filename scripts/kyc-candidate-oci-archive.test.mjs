@@ -54,7 +54,9 @@ function createArchive(root, {
   omitAttestationAnnotations = false,
   wrongArtifactType = false,
   wrongAttestationSubject = false,
-  nestedIndexManifest = false,
+  nestedBuildxIndex = false,
+  nestedIndexDepth = 1,
+  malformedImageManifest = false,
   configOs = 'linux',
   configArchitecture = 'amd64',
 } = {}) {
@@ -65,10 +67,11 @@ function createArchive(root, {
   const config = writeJsonBlob(layout, { architecture: configArchitecture, os: configOs, config: {} });
   const layerBytes = Buffer.from('synthetic-image-layer');
   const layer = writeBlob(layout, layerBytes);
-  const manifest = writeJsonBlob(layout, nestedIndexManifest ? {
+  const manifest = writeJsonBlob(layout, malformedImageManifest ? {
     schemaVersion: 2,
-    mediaType: 'application/vnd.oci.image.index.v1+json',
-    manifests: [],
+    mediaType: 'application/vnd.oci.image.manifest.v1+json',
+    config: 'wrong-type',
+    layers: [],
   } : {
     schemaVersion: 2,
     mediaType: 'application/vnd.oci.image.manifest.v1+json',
@@ -95,38 +98,61 @@ function createArchive(root, {
     layers: [{ mediaType: 'application/vnd.in-toto+json', ...attestationLayer }],
   });
 
+  const childDescriptors = [
+    {
+      mediaType: 'application/vnd.oci.image.manifest.v1+json',
+      digest: manifest.digest,
+      size: manifest.size,
+      ...(!omitImagePlatform ? {
+        platform: { architecture: wrongImagePlatform ? 'arm64' : 'amd64', os: 'linux' },
+      } : {}),
+    },
+    {
+      mediaType: 'application/vnd.oci.image.manifest.v1+json',
+      digest: attestation.digest,
+      size: attestation.size,
+      platform: { architecture: 'unknown', os: 'unknown' },
+      ...(!omitAttestationAnnotations ? { annotations: {
+        'vnd.docker.reference.type': 'attestation-manifest',
+        'vnd.docker.reference.digest': manifest.digest,
+      } } : {}),
+    },
+  ];
+  let buildxIndex = nestedBuildxIndex ? writeJsonBlob(layout, {
+    schemaVersion: 2,
+    mediaType: 'application/vnd.oci.image.index.v1+json',
+    manifests: childDescriptors,
+  }) : null;
+  for (let level = 1; nestedBuildxIndex && level < nestedIndexDepth; level += 1) {
+    buildxIndex = writeJsonBlob(layout, {
+      schemaVersion: 2,
+      mediaType: 'application/vnd.oci.image.index.v1+json',
+      manifests: [{
+        mediaType: 'application/vnd.oci.image.index.v1+json',
+        digest: buildxIndex.digest,
+        size: buildxIndex.size,
+      }],
+    });
+  }
   const index = {
     schemaVersion: 2,
     mediaType: 'application/vnd.oci.image.index.v1+json',
-    manifests: [
-      {
-        mediaType: 'application/vnd.oci.image.manifest.v1+json',
-        digest: manifest.digest,
-        size: manifest.size,
-        ...(!omitImagePlatform ? {
-          platform: { architecture: wrongImagePlatform ? 'arm64' : 'amd64', os: 'linux' },
-        } : {}),
-      },
-      {
-        mediaType: 'application/vnd.oci.image.manifest.v1+json',
-        digest: attestation.digest,
-        size: attestation.size,
-        platform: { architecture: 'unknown', os: 'unknown' },
-        ...(!omitAttestationAnnotations ? { annotations: {
-          'vnd.docker.reference.type': 'attestation-manifest',
-          'vnd.docker.reference.digest': manifest.digest,
-        } } : {}),
-      },
-    ],
+    manifests: nestedBuildxIndex ? [{
+      mediaType: 'application/vnd.oci.image.index.v1+json',
+      digest: buildxIndex.digest,
+      size: buildxIndex.size,
+      annotations: { 'org.opencontainers.image.ref.name': 'synthetic' },
+    }] : childDescriptors,
   };
   const indexBytes = Buffer.from(JSON.stringify(index));
   writeFileSync(join(layout, 'index.json'), indexBytes);
   const metadataPath = join(root, 'buildx-metadata.json');
   const metadata = {
-    'containerimage.digest': `sha256:${sha256(indexBytes)}`,
+    'containerimage.digest': nestedBuildxIndex ? buildxIndex.digest : `sha256:${sha256(indexBytes)}`,
     'containerimage.descriptor': {
-      digest: `sha256:${sha256(indexBytes)}`,
+      digest: nestedBuildxIndex ? buildxIndex.digest : `sha256:${sha256(indexBytes)}`,
       mediaType: 'application/vnd.oci.image.index.v1+json',
+      size: nestedBuildxIndex ? buildxIndex.size : indexBytes.length,
     },
   };
   if (!omitConfigMetadata) {
@@ -144,7 +170,7 @@ function createArchive(root, {
   return {
     archivePath,
     metadataPath,
-    indexDigest: `sha256:${sha256(indexBytes)}`,
+    indexDigest: nestedBuildxIndex ? buildxIndex.digest : `sha256:${sha256(indexBytes)}`,
     platformManifestDigest: manifest.digest,
     configDigest: config.digest,
   };
@@ -250,6 +276,35 @@ test('OCI archive validator supports modern OCI artifact attestations bound to t
   }
 });
 
+test('OCI archive validator follows the Buildx image-index descriptor inside the layout index', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-nested-index-'));
+  try {
+    const fixture = createArchive(temp, { nestedBuildxIndex: true, omitImagePlatform: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.equal(result.status, 0, result.stderr);
+    const identity = JSON.parse(result.stdout);
+    assert.equal(identity.indexDigest, fixture.indexDigest);
+    assert.equal(identity.buildxContainerImageDigest, fixture.indexDigest);
+    assert.equal(identity.platformManifestDigest, fixture.platformManifestDigest);
+    assert.equal(identity.configDigest, fixture.configDigest);
+    assert.equal(identity.attestationManifestCount, 1);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects excessive nested index depth', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-index-depth-'));
+  try {
+    const fixture = createArchive(temp, { nestedBuildxIndex: true, nestedIndexDepth: 7 });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=oci_index_depth_exceeded\.\r?\n$/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('OCI archive validator rejects unrelated OCI artifacts instead of treating them as images or provenance', () => {
   const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-unrelated-artifact-'));
   try {
@@ -298,10 +353,10 @@ test('OCI archive validator rejects a present Buildx config digest that differs 
   }
 });
 
-test('OCI archive failure diagnostics expose only allowlisted descriptor shape categories', () => {
+test('OCI archive failure diagnostics expose only allowlisted malformed-manifest shape categories', () => {
   const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-shape-'));
   try {
-    const fixture = createArchive(temp, { nestedIndexManifest: true });
+    const fixture = createArchive(temp, { malformedImageManifest: true });
     const result = runValidator(fixture.archivePath, fixture.metadataPath);
     assert.notEqual(result.status, 0);
     assert.equal(result.stderr.split(/\r?\n/)[0],
@@ -314,11 +369,11 @@ test('OCI archive failure diagnostics expose only allowlisted descriptor shape c
       classification: 'platform_manifest_malformed',
       safeShape: {
         descriptorMedia: 'oci_manifest',
-        manifestMedia: 'oci_index',
+        manifestMedia: 'oci_manifest',
         descriptorArtifact: 'none',
         manifestArtifact: 'none',
         annotation: 'none',
-        shape: 'nested_index',
+        shape: 'fields_wrong_type',
         subject: 'absent',
       },
     });

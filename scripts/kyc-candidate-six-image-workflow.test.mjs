@@ -292,6 +292,9 @@ test('OCI archive validation derives the platform from verified config and binds
   assert.match(ociArchiveValidator, /descriptor_media=\{media_type_class/);
   assert.match(ociArchiveValidator, /manifest_artifact=\{artifact_type_class/);
   assert.match(ociArchiveValidator, /shape=\{shape\}/);
+  assert.match(ociArchiveValidator, /MAX_INDEX_DEPTH = 4/);
+  assert.match(ociArchiveValidator, /oci_index_cycle_detected/);
+  assert.match(ociArchiveValidator, /collect_image_and_attestations/);
   assert.match(workflow, /scripts\/kyc-candidate-oci-failure-summary\.mjs/);
   assert.match(builder, /kyc-candidate-oci-failure-summary\.mjs[\s\S]{0,250}oci-archive-validation\.log/);
   assert.match(builder, /OCI archive validation failed \(\$validation_classification\); details remain private/);
@@ -313,9 +316,11 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /47080551740/);
   assert.match(runbook, /47084314845/);
   assert.match(runbook, /47085737043/);
+  assert.match(runbook, /47088508302/);
   assert.match(runbook, /oci_platform_descriptor_count_invalid/);
   assert.match(runbook, /buildx_attestation_descriptor_missing/);
   assert.match(runbook, /descriptor\s+media type, artifact type, annotation category, shape category, and subject/);
+  assert.match(runbook, /fixed maximum\s+index depth and cycle rejection/);
   assert.match(runbook, /artifactType/);
   assert.match(runbook, /load-and-max-provenance-interaction/);
   assert.match(runbook, /type=oci,dest=/);
