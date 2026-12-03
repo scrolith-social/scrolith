@@ -98,35 +98,64 @@ def main() -> int:
         if not isinstance(descriptors, list) or not descriptors:
             fail("oci_index_manifests_missing")
 
-        platform_descriptors = [
-            item for item in descriptors
-            if item.get("platform", {}).get("os") == "linux"
-            and item.get("platform", {}).get("architecture") == "amd64"
-        ]
-        if len(platform_descriptors) != 1:
-            fail("oci_platform_descriptor_count_invalid")
         attestations = [
             item for item in descriptors
-            if item.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
+            if isinstance(item, dict)
+            and isinstance(item.get("annotations"), dict)
+            and item["annotations"].get("vnd.docker.reference.type") == "attestation-manifest"
         ]
         if not attestations:
             fail("buildx_attestation_descriptor_missing")
 
-        platform = platform_descriptors[0]
-        platform_manifest_bytes = descriptor_blob(archive, members, platform)
-        platform_manifest = json.loads(platform_manifest_bytes)
-        config = platform_manifest.get("config")
-        layers = platform_manifest.get("layers")
-        if not isinstance(config, dict) or not isinstance(layers, list):
-            fail("platform_manifest_malformed")
-        config_bytes = descriptor_blob(archive, members, config)
-        for layer in layers:
-            descriptor_blob(archive, members, layer, load_content=False)
+        platform_images = []
+        for descriptor in descriptors:
+            if not isinstance(descriptor, dict):
+                fail("oci_descriptor_malformed")
+            if descriptor in attestations:
+                continue
+            manifest_bytes = descriptor_blob(archive, members, descriptor)
+            manifest = json.loads(manifest_bytes)
+            config = manifest.get("config")
+            layers = manifest.get("layers")
+            if not isinstance(config, dict) or not isinstance(layers, list):
+                fail("platform_manifest_malformed")
+            config_bytes = descriptor_blob(archive, members, config)
+            image_config = json.loads(config_bytes)
+            if not isinstance(image_config, dict):
+                fail("platform_config_malformed")
+            image_os = image_config.get("os")
+            image_architecture = image_config.get("architecture")
+            descriptor_platform = descriptor.get("platform")
+            if descriptor_platform is not None:
+                if not isinstance(descriptor_platform, dict):
+                    fail("descriptor_platform_malformed")
+                descriptor_os = descriptor_platform.get("os")
+                descriptor_architecture = descriptor_platform.get("architecture")
+                if ((descriptor_os is not None and descriptor_os != image_os)
+                    or (descriptor_architecture is not None and descriptor_architecture != image_architecture)):
+                    fail("descriptor_config_platform_mismatch")
+            if image_os != "linux" or image_architecture != "amd64":
+                fail("oci_image_config_platform_unexpected")
+            for layer in layers:
+                descriptor_blob(archive, members, layer, load_content=False)
+            platform_images.append((descriptor, config, config_bytes))
+
+        if len(platform_images) != 1:
+            fail("oci_platform_image_count_invalid")
+        platform, config, config_bytes = platform_images[0]
 
         # Verify every top-level attestation manifest and all of its referenced blobs.
         for descriptor in attestations:
+            annotations = descriptor["annotations"]
+            if annotations.get("vnd.docker.reference.digest") != platform["digest"]:
+                fail("buildx_attestation_subject_mismatch")
             attestation_bytes = descriptor_blob(archive, members, descriptor)
             attestation = json.loads(attestation_bytes)
+            subject = attestation.get("subject")
+            if subject is not None and (
+                not isinstance(subject, dict) or subject.get("digest") != platform["digest"]
+            ):
+                fail("buildx_attestation_subject_mismatch")
             attestation_config = attestation.get("config")
             attestation_layers = attestation.get("layers")
             if not isinstance(attestation_config, dict) or not isinstance(attestation_layers, list):

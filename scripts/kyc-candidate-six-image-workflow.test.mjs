@@ -276,9 +276,13 @@ test('publisher validates downloaded archive evidence before Azure login and aga
   assert.match(ociHandoff, /ociArchiveSha256/);
 });
 
-test('OCI archive validation binds layer digests and Buildx provenance descriptors', () => {
-  assert.match(ociArchiveValidator, /oci_platform_descriptor_count_invalid/);
+test('OCI archive validation derives the platform from verified config and binds Buildx provenance', () => {
+  assert.match(ociArchiveValidator, /image_config\.get\("os"\)/);
+  assert.match(ociArchiveValidator, /image_config\.get\("architecture"\)/);
+  assert.match(ociArchiveValidator, /descriptor_config_platform_mismatch/);
+  assert.match(ociArchiveValidator, /oci_platform_image_count_invalid/);
   assert.match(ociArchiveValidator, /buildx_attestation_descriptor_missing/);
+  assert.match(ociArchiveValidator, /buildx_attestation_subject_mismatch/);
   assert.match(ociArchiveValidator, /descriptor_blob_integrity_mismatch/);
   assert.match(ociArchiveValidator, /buildx_config_digest is not None and buildx_config_digest != config_digest/);
   assert.match(ociArchiveValidator, /buildx_descriptor is not None/);

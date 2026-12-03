@@ -42,12 +42,22 @@ function makeArchive(archivePath, layoutPath) {
   throw new Error('Python 3 is required to create the OCI archive test fixture');
 }
 
-function createArchive(root, { corruptLayer = false, omitConfigMetadata = false, wrongConfigMetadata = false } = {}) {
+function createArchive(root, {
+  corruptLayer = false,
+  omitConfigMetadata = false,
+  wrongConfigMetadata = false,
+  omitImagePlatform = false,
+  wrongImagePlatform = false,
+  ociArtifactAttestation = false,
+  wrongAttestationSubject = false,
+  configOs = 'linux',
+  configArchitecture = 'amd64',
+} = {}) {
   const layout = join(root, 'oci-layout-dir');
   mkdirSync(layout, { recursive: true });
   writeFileSync(join(layout, 'oci-layout'), JSON.stringify({ imageLayoutVersion: '1.0.0' }));
 
-  const config = writeJsonBlob(layout, { architecture: 'amd64', os: 'linux', config: {} });
+  const config = writeJsonBlob(layout, { architecture: configArchitecture, os: configOs, config: {} });
   const layerBytes = Buffer.from('synthetic-image-layer');
   const layer = writeBlob(layout, layerBytes);
   const manifest = writeJsonBlob(layout, {
@@ -66,6 +76,10 @@ function createArchive(root, { corruptLayer = false, omitConfigMetadata = false,
   const attestation = writeJsonBlob(layout, {
     schemaVersion: 2,
     mediaType: 'application/vnd.oci.image.manifest.v1+json',
+    ...(ociArtifactAttestation ? {
+      artifactType: 'application/vnd.docker.attestation.manifest.v1+json',
+      subject: { digest: wrongAttestationSubject ? `sha256:${'1'.repeat(64)}` : manifest.digest },
+    } : {}),
     config: { mediaType: 'application/vnd.unknown.config.v1+json', ...attestationConfig },
     layers: [{ mediaType: 'application/vnd.in-toto+json', ...attestationLayer }],
   });
@@ -78,7 +92,9 @@ function createArchive(root, { corruptLayer = false, omitConfigMetadata = false,
         mediaType: 'application/vnd.oci.image.manifest.v1+json',
         digest: manifest.digest,
         size: manifest.size,
-        platform: { architecture: 'amd64', os: 'linux' },
+        ...(!omitImagePlatform ? {
+          platform: { architecture: wrongImagePlatform ? 'arm64' : 'amd64', os: 'linux' },
+        } : {}),
       },
       {
         mediaType: 'application/vnd.oci.image.manifest.v1+json',
@@ -114,7 +130,13 @@ function createArchive(root, { corruptLayer = false, omitConfigMetadata = false,
   }
   const archivePath = join(root, 'candidate.oci.tar');
   makeArchive(archivePath, layout);
-  return { archivePath, metadataPath, indexDigest: `sha256:${sha256(indexBytes)}`, configDigest: config.digest };
+  return {
+    archivePath,
+    metadataPath,
+    indexDigest: `sha256:${sha256(indexBytes)}`,
+    platformManifestDigest: manifest.digest,
+    configDigest: config.digest,
+  };
 }
 
 function runValidator(archivePath, metadataPath) {
@@ -168,6 +190,70 @@ test('OCI archive validator accepts Buildx OCI metadata that omits the optional 
     const identity = JSON.parse(result.stdout);
     assert.equal(identity.buildxConfigDigest, null);
     assert.equal(identity.configDigest, fixture.configDigest);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator derives the target platform from the image config when the index hint is absent', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-no-platform-hint-'));
+  try {
+    const fixture = createArchive(temp, { omitImagePlatform: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.equal(result.status, 0, result.stderr);
+    const identity = JSON.parse(result.stdout);
+    assert.equal(identity.platform, 'linux/amd64');
+    assert.equal(identity.configDigest, fixture.configDigest);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects an index platform hint that conflicts with its verified image config', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-platform-hint-mismatch-'));
+  try {
+    const fixture = createArchive(temp, { wrongImagePlatform: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=descriptor_config_platform_mismatch\.\r?\n$/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator supports modern OCI artifact attestations bound to the image manifest', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-artifact-attestation-'));
+  try {
+    const fixture = createArchive(temp, { omitImagePlatform: true, ociArtifactAttestation: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.equal(result.status, 0, result.stderr);
+    const identity = JSON.parse(result.stdout);
+    assert.equal(identity.attestationManifestCount, 1);
+    assert.equal(identity.platformManifestDigest, fixture.platformManifestDigest);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects an OCI artifact attestation with a different subject', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-artifact-subject-mismatch-'));
+  try {
+    const fixture = createArchive(temp, { ociArtifactAttestation: true, wrongAttestationSubject: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=buildx_attestation_subject_mismatch\.\r?\n$/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects a config that is not linux/amd64', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-wrong-config-platform-'));
+  try {
+    const fixture = createArchive(temp, { omitImagePlatform: true, configArchitecture: 'arm64' });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; classification=oci_image_config_platform_unexpected\.\r?\n$/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
