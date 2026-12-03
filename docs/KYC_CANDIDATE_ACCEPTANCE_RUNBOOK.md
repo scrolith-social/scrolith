@@ -329,6 +329,38 @@ workload was deployed. The exporter/layout regression is addressed, but the
 image security gate remains open until the reported findings are fixed and a
 fresh exact-head scan passes.
 
+### Exact-head rerun after OCI exporter correction — run 47105789807
+
+[Run 47105789807](https://github.com/scrolith-social/scrolith/actions/runs/47105789807)
+used PR head `21702cf19910929986c0cdc9b5133d8abe0795c9` and the same pinned
+root source `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb` and frontend gitlink
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. The PR 210 prerequisite passed.
+All six `linux/amd64` OCI archive builds exited 0; archive validation, max
+provenance checks, SBOM generation, source/config scans, and Redis runtime
+smoke completed. Trivy 0.76.2 used the refreshed database. The OCI index
+digests are local artifact identities, not registry digests:
+
+| Image | OCI index digest | Vulnerabilities | Misconfigurations | Secrets |
+|---|---|---:|---:|---:|
+| API | `sha256:b2ecab3cdcd6276d71ef8abe2a3e741da8838d2810abea4e500159a3ce45d571` | 0 | 0 | 0 |
+| Migrator | `sha256:620b322832b0f8296b13d9412894ba2b28e5bc6f0ebac21eb3dc9f1562fff24f` | 0 | 1 LOW (`DS-0026`, no `HEALTHCHECK`) | 0 |
+| Frontend | `sha256:e3c70e57b7a05c0bdeddb953cedd74bbdfff2c0e5b314176e2d3fcf3203d5066` | 17: 7 HIGH, 4 MEDIUM, 6 LOW | 0 | 0 |
+| ClamAV | `sha256:597c8ccdcd3b778cfc7838b654676b6d2011aaf3018546cef54149f22150dbfd` | 194: 3 CRITICAL, 50 HIGH, 63 MEDIUM, 77 LOW, 1 UNKNOWN | 1 MEDIUM (`DS-0023`, multiple `HEALTHCHECK`s) | 0 |
+| ClamAV TLS bridge | `sha256:a245327e66ffd713be9ad5589c1d9f4d3afd9fb541f5ce78f3a44c24c6807b25` | 0 | 0 | 0 |
+| Redis | `sha256:bf1bfe7d161493d0ce599f1382aa8f352142a2b9131f0f64244b235bb84b495c` | 0 | 0 | 0 |
+
+Frontend HIGHs include OpenSSL `libcrypto3`/`libssl3` `3.5.9-r1`
+(`CVE-2026-107494`, fixed `3.5.10-r0`; `CVE-2026-124709`, fixed
+`3.5.9-r2`) and BusyBox packages `1.37.0-r31` (`CVE-2026-140044`, fixed
+`1.37.0-r32`). ClamAV CRITICALs include `brotli-libs` `1.2.0-r0`
+(`CVE-2026-111497`, fixed `1.2.1-r0`) and `libcrypto3`/`libssl3` `3.5.5-r0`
+(`CVE-2026-31789`, fixed `3.5.6-r0`). The full unsuppressed redacted reports,
+SBOMs, build metadata, and provenance are in [run evidence artifact
+15721366073](https://github.com/scrolith-social/scrolith/actions/runs/47105789807/artifacts/15721366073).
+The publisher archive-upload and publisher jobs were skipped because the image
+scan gate failed; no image was pushed, no registry digest was produced, and no
+workload was deployed. The six-image security gate remains open.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and
