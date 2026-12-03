@@ -23,6 +23,8 @@ const repositories = [
 
 const workflow = (await read('../.github/workflows/kyc-candidate-six-image-release.yml')).replace(/\r\n/g, '\n');
 const builder = (await read('./build-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
+const buildxDiagnostics = await read('./kyc-candidate-buildx-diagnostics.mjs');
+const buildxDiagnosticsTests = await read('./kyc-candidate-buildx-diagnostics.test.mjs');
 const publisher = (await read('./publish-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
 const ci = (await read('../.github/workflows/ci-secrets.yml')).replace(/\r\n/g, '\n');
 const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
@@ -68,19 +70,31 @@ test('build job passes the evidence directory variable required by the image bui
   assert.ok(builder.includes('${EVIDENCE_DIR:?EVIDENCE_DIR is required}'));
 });
 
-test('the credential-free build records the active builder and exercises its exporter/provenance options with a public canary first', () => {
-  assert.match(builder, /docker version --format 'client=\{\{\.Client\.Version\}\} server=\{\{\.Server\.Version\}\}'/);
-  assert.match(builder, /docker buildx version > "\$evidence_dir\/buildx-version\.txt"/);
+test('the credential-free build compares Docker-load provenance and OCI exporters using the pinned Alpine canary', () => {
+  assert.match(builder, /docker version --format 'client=\{\{\.Client\.Version\}\} server=\{\{\.Server\.Version\}\}' > "\$private_dir\/docker-version\.raw"/);
+  assert.match(builder, /docker buildx version > "\$private_dir\/buildx-version\.raw"/);
+  assert.match(builder, /docker info --format '\{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}' > "\$private_dir\/image-store\.raw"/);
   assert.match(builder, /docker buildx inspect --bootstrap > "\$private_dir\/buildx-inspect\.log"/);
-  assert.match(builder, /kyc-candidate-buildkit-version\.mjs/);
-  assert.match(builder, /buildkit_inspect_status.*grep -Eq '\^buildkit_version=v/);
+  assert.match(builder, /kyc-candidate-buildx-diagnostics\.mjs/);
   assert.match(builder, /FROM --platform=linux\/amd64 alpine:3\.24\.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b/);
-  assert.match(builder, /local -a args=\(buildx build --platform linux\/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file/);
-  assert.match(builder, /buildx-canary-build\.log/);
-  assert.match(builder, /--image buildx-canary --command-category buildx-build/);
-  assert.match(builder, /buildx-canary-metadata\.json/);
-  assert.match(builder, /run_buildx_exporter_canary\n\nscan_report/);
-  assert.ok(builder.indexOf('run_buildx_exporter_canary') < builder.indexOf('build_and_scan_image api'));
+  assert.match(builder, /run_buildx_comparison load_provenance_max load-provenance-max/);
+  assert.match(builder, /run_buildx_comparison load_provenance_false load-provenance-false/);
+  assert.match(builder, /run_buildx_comparison oci_provenance_max oci-provenance-max/);
+  assert.match(builder, /--load --provenance=mode=max/);
+  assert.match(builder, /--load --provenance=false/);
+  assert.equal((builder.match(/--provenance=false/g) ?? []).length, 1, 'provenance-disabled mode is canary-only');
+  assert.match(builder, /local -a build_args=\(buildx build --platform linux\/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file/);
+  assert.match(builder, /--format cyclonedx --output "\$sbom_path"/);
+  assert.match(builder, /--output "type=oci,dest=\$output_archive" --provenance=mode=max/);
+  assert.match(builder, /timeout 90s docker "\$\{args\[@\]\}" > "\$log" 2>&1/);
+  assert.match(builder, /rm -f -- "\$output_archive" "\$metadata"/);
+  assert.match(builder, /buildx-diagnostics\/comparison-matrix\.json/);
+  assert.ok(builder.indexOf('run_buildx_comparison load_provenance_max') < builder.indexOf('build_and_scan_image api'));
+  assert.match(workflow, /Upload allowlisted Buildx comparison evidence[\s\S]*buildx-diagnostics\/[\s\S]*retention-days: 14/);
+  assert.match(workflow, /'scripts\/kyc-candidate-buildx-diagnostics\.mjs'/);
+  assert.match(workflow, /'scripts\/kyc-candidate-buildx-diagnostics\.test\.mjs'/);
+  assert.match(buildxDiagnosticsTests, /runner report contains only allowlisted versions/);
+  assert.match(buildxDiagnosticsTests, /comparison results retain each exact option set and provide only fixed safe error excerpts/);
 });
 
 test('BuildKit version evidence accepts runner indentation and rejects malformed versions', () => {
@@ -239,6 +253,25 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
 test('focused workflow contract suite is included in PR-safe repository CI', () => {
   assert.match(ci, /scripts\/kyc-candidate-six-image-workflow\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-build-failure-summary\.test\.mjs/);
+  assert.match(ci, /scripts\/kyc-candidate-buildx-diagnostics\.test\.mjs/);
   assert.match(ci, /permissions:\n  contents: read/);
   assert.doesNotMatch(ci, /id-token:\s*write/);
+});
+
+test('Buildx diagnostic artifacts contain sanitized evidence only and never raw logs or image output', () => {
+  const buildJobStart = workflow.indexOf('  build-and-scan:\n');
+  const publishStart = workflow.indexOf('  publish-candidate-images:\n', buildJobStart);
+  const buildJob = workflow.slice(buildJobStart, publishStart);
+  assert.match(buildJob, /permissions:\n      contents: read/);
+  assert.doesNotMatch(buildJob, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\./);
+  assert.match(builder, /docker info --format '\{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}'/);
+  assert.match(builder, /buildx-diagnostics\/runner-diagnostics\.json/);
+  assert.match(buildxDiagnostics, /dockerClientVersion/);
+  assert.match(buildxDiagnostics, /builderDriver/);
+  assert.match(buildxDiagnostics, /imageStoreType/);
+  assert.match(buildxDiagnostics, /safeErrorExcerpt/);
+  assert.match(builder, /Raw diagnostics remain private on the ephemeral runner/);
+  assert.match(builder, /docker image rm "\$local_tag"/);
+  assert.match(builder, /rm -f -- "\$output_archive" "\$metadata"/);
+  assert.doesNotMatch(buildJob, /path:.*private-scan|path:.*private_dir|buildx-canary\.log/);
 });

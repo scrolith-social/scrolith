@@ -28,16 +28,28 @@ actual_frontend_sha="$(git -C "$source_dir/geezle" rev-parse HEAD)"
 test "$actual_frontend_sha" = "$expected_frontend_sha"
 
 root_parents="$(git -C "$source_dir" show -s --format=%P "$expected_root_sha")"
-docker version --format 'client={{.Client.Version}} server={{.Server.Version}}' > "$evidence_dir/docker-version.txt"
-docker buildx version > "$evidence_dir/buildx-version.txt"
 set +e
+docker version --format 'client={{.Client.Version}} server={{.Server.Version}}' > "$private_dir/docker-version.raw" 2>&1
+docker_version_status=$?
+docker buildx version > "$private_dir/buildx-version.raw" 2>&1
+buildx_version_status=$?
+docker info --format '{{.Driver}}|{{json .DriverStatus}}' > "$private_dir/image-store.raw" 2>&1
+image_store_status=$?
 timeout 60s docker buildx inspect --bootstrap > "$private_dir/buildx-inspect.log" 2>&1
 buildkit_inspect_status=$?
 set -e
+mkdir -p "$evidence_dir/buildx-diagnostics"
 node "$tools_dir/scripts/kyc-candidate-buildkit-version.mjs" \
-  "$private_dir/buildx-inspect.log" "$evidence_dir/buildkit-version.txt"
-printf 'buildkit_inspect_exit_code=%s\n' "$buildkit_inspect_status" \
-  >> "$evidence_dir/buildkit-version.txt"
+  "$private_dir/buildx-inspect.log" "$private_dir/buildkit-version.txt"
+node "$tools_dir/scripts/kyc-candidate-buildx-diagnostics.mjs" runner \
+  "$private_dir/docker-version.raw" "$private_dir/buildx-version.raw" \
+  "$private_dir/buildx-inspect.log" "$private_dir/image-store.raw" \
+  "$docker_version_status" "$buildx_version_status" "$image_store_status" "$buildkit_inspect_status" \
+  "$evidence_dir/buildx-diagnostics/runner-diagnostics.json" \
+  > "$private_dir/buildx-runner-summary.log" 2>&1
+rm -f -- "$private_dir/docker-version.raw" "$private_dir/buildx-version.raw" \
+  "$private_dir/buildkit-version.txt" "$private_dir/image-store.raw" \
+  "$private_dir/buildx-inspect.log"
 trivy --version > "$evidence_dir/trivy-version.txt"
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$evidence_dir/trivy-db-refresh-started-utc.txt"
 trivy --cache-dir "$cache_dir" image --download-db-only > "$private_dir/trivy-db-update.log" 2>&1
@@ -50,19 +62,27 @@ printf 'root_commit=%s\nroot_parents=%s\nfrontend_gitlink=%s\nfrontend_commit=%s
 
 failures=0
 private_files_retained=false
-if [[ "$buildkit_inspect_status" -ne 0 ]] || ! grep -Eq '^buildkit_version=v[0-9]' "$evidence_dir/buildkit-version.txt"; then
-  printf 'builder_diagnostics=incomplete\n' >> "$evidence_dir/buildkit-version.txt"
+if [[ "$docker_version_status" -ne 0 || "$buildx_version_status" -ne 0 || "$image_store_status" -ne 0 || "$buildkit_inspect_status" -ne 0 ]] || ! node --input-type=module - "$evidence_dir/buildx-diagnostics/runner-diagnostics.json" <<'NODE'
+import { readFileSync } from 'node:fs';
+const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+if ([report.dockerClientVersion, report.dockerServerVersion, report.buildxVersion,
+  report.builderDriver, report.buildkitVersion, report.imageStoreType].includes('unavailable')) process.exit(1);
+NODE
+then
+  printf 'builder_diagnostics=incomplete\n' >> "$evidence_dir/source-verification.txt"
   failures=1
 fi
 
-run_buildx_exporter_canary() {
+run_buildx_comparison() {
+  local comparison="$1" mode="$2"
   local context="$private_dir/buildx-canary-context"
-  local metadata="$evidence_dir/buildx-canary-metadata.json"
-  local log="$private_dir/buildx-canary-build.log"
-  local summary_path="$evidence_dir/buildx-canary-build-failure.json"
-  local local_tag="kyc-buildx-canary:${run_id}-${run_attempt}"
-  local status image_id
-  local -a args=(buildx build --platform linux/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file "$metadata")
+  local metadata="$private_dir/buildx-${comparison}.metadata.json"
+  local log="$private_dir/buildx-${comparison}.log"
+  local result_path="$evidence_dir/buildx-diagnostics/${comparison}.json"
+  local output_archive="$private_dir/buildx-${comparison}.oci.tar"
+  local local_tag="kyc-buildx-canary:${run_id}-${run_attempt}-${comparison}"
+  local status started ended elapsed
+  local -a args=(buildx build --platform linux/amd64 --pull --no-cache)
 
   mkdir -p "$context"
   chmod 700 "$context"
@@ -70,51 +90,62 @@ run_buildx_exporter_canary() {
 FROM --platform=linux/amd64 alpine:3.24.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
 RUN printf 'buildx exporter and provenance canary\n' > /buildx-canary.txt
 DOCKERFILE
+  case "$mode" in
+    load-provenance-max)
+      args+=(--load --provenance=mode=max --metadata-file "$metadata")
+      ;;
+    load-provenance-false)
+      args+=(--load --provenance=false --metadata-file "$metadata")
+      ;;
+    oci-provenance-max)
+      args+=(--output "type=oci,dest=$output_archive" --provenance=mode=max --metadata-file "$metadata")
+      ;;
+    *)
+      echo 'Unsupported Buildx diagnostic comparison.' >&2
+      failures=1
+      return 0
+      ;;
+  esac
   args+=(--tag "$local_tag" --file "$context/Dockerfile" "$context")
 
+  started="$(date +%s)"
   set +e
   timeout 90s docker "${args[@]}" > "$log" 2>&1
   status=$?
   set -e
-  printf 'build_exit_code=%s\n' "$status" > "$evidence_dir/buildx-canary-status.txt"
-  if [[ "$status" -ne 0 ]]; then
-    if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
-      --image buildx-canary --command-category buildx-build --exit-code "$status" \
-      --log-file "$log" --output "$summary_path" > "$private_dir/buildx-canary-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
-      rm -f -- "$summary_path"
-      printf '{"schemaVersion":1,"image":"buildx-canary","commandCategory":"buildx-build","exitCode":%s,"classification":"summary-generation-failed"}\n' \
-        "$status" > "$summary_path"
-    fi
-    chmod 600 "$summary_path"
-    echo 'The public Buildx exporter/provenance canary failed; its allowlisted classification is in the evidence artifact. Raw diagnostics remain private on the ephemeral runner.' >&2
+  ended="$(date +%s)"
+  elapsed=$((ended - started))
+  if ! node "$tools_dir/scripts/kyc-candidate-buildx-diagnostics.mjs" comparison \
+    "$comparison" "$status" "$elapsed" "$log" "$result_path" \
+    > "$private_dir/buildx-${comparison}-summary.log" 2>&1 || [[ ! -s "$result_path" ]]; then
+    rm -f -- "$result_path"
+    printf '{"schemaVersion":1,"comparison":"%s","result":"failed","exitCode":%s,"elapsedSeconds":%s,"classification":"summary-generation-failed","safeErrorExcerpt":"Safe excerpt: diagnostic summary generation failed."}\n' \
+      "$comparison" "$status" "$elapsed" > "$result_path"
     failures=1
-    return 0
   fi
 
-  if [[ ! -s "$metadata" ]]; then
-    printf 'build_metadata=missing\n' >> "$evidence_dir/buildx-canary-status.txt"
-    echo 'The public Buildx canary completed without metadata; shared exporter/provenance validation failed.' >&2
-    failures=1
-    return 0
+  if [[ "$mode" == load-provenance-max || "$mode" == load-provenance-false ]]; then
+    docker image rm "$local_tag" > "$private_dir/buildx-${comparison}-image-cleanup.log" 2>&1 || true
   fi
-  if ! image_id="$(docker image inspect --format '{{.Id}}' "$local_tag" 2>"$private_dir/buildx-canary-image-inspect.log")"; then
-    printf 'local_image_config_digest=unavailable\n' >> "$evidence_dir/buildx-canary-status.txt"
-    echo 'The Buildx canary image could not be inspected; diagnostics remain private on the ephemeral runner.' >&2
+  rm -f -- "$output_archive" "$metadata"
+  if [[ "$status" -ne 0 ]]; then
     failures=1
-    return 0
   fi
-  if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    printf 'local_image_config_digest=invalid\n' >> "$evidence_dir/buildx-canary-status.txt"
-    echo 'The public Buildx canary did not produce a valid local image config digest.' >&2
-    failures=1
-    return 0
-  fi
-  printf 'build_metadata=present\nlocal_image_config_digest=%s\n' "$image_id" \
-    >> "$evidence_dir/buildx-canary-status.txt"
-  docker image rm "$local_tag" > "$private_dir/buildx-canary-cleanup.log" 2>&1 || true
 }
 
-run_buildx_exporter_canary
+run_buildx_comparison load_provenance_max load-provenance-max
+run_buildx_comparison load_provenance_false load-provenance-false
+run_buildx_comparison oci_provenance_max oci-provenance-max
+if ! node "$tools_dir/scripts/kyc-candidate-buildx-diagnostics.mjs" matrix \
+  "$evidence_dir/buildx-diagnostics/load_provenance_max.json" \
+  "$evidence_dir/buildx-diagnostics/load_provenance_false.json" \
+  "$evidence_dir/buildx-diagnostics/oci_provenance_max.json" \
+  "$evidence_dir/buildx-diagnostics/comparison-matrix.json" \
+  > "$private_dir/buildx-matrix-summary.log" 2>&1; then
+  printf '{"schemaVersion":1,"interpretation":"incomplete-comparison","interpretationLimit":"Comparison summary generation failed; inspect only the individual sanitized results."}\n' \
+    > "$evidence_dir/buildx-diagnostics/comparison-matrix.json"
+  failures=1
+fi
 
 scan_report() {
   local name="$1" raw_path="$2" log_path="$3" summary_path="$4"

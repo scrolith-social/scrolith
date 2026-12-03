@@ -10,6 +10,8 @@ on:
       - 'scripts/build-kyc-candidate-images.sh'
       - 'scripts/kyc-candidate-build-failure-summary.mjs'
       - 'scripts/kyc-candidate-build-failure-summary.test.mjs'
+      - 'scripts/kyc-candidate-buildx-diagnostics.mjs'
+      - 'scripts/kyc-candidate-buildx-diagnostics.test.mjs'
       - 'scripts/kyc-candidate-six-image-workflow.test.mjs'
       - 'docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md'
   workflow_dispatch:
@@ -151,6 +153,16 @@ jobs:
       - name: Build six pinned images and run unsuppressed scans
         id: build-scan
         run: bash workflow-tools/scripts/build-kyc-candidate-images.sh
+
+      - name: Upload allowlisted Buildx comparison evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-candidate-buildx-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-build-evidence/buildx-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: false
 
       - name: Upload redacted build, SBOM, scan and provenance evidence
         if: always()
