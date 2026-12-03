@@ -135,10 +135,13 @@ jobs:
         run: |
           set -euo pipefail
           evidence_dir="$RUNNER_TEMP/scrolitha-core-evidence"
-          mkdir -m 700 -p "$evidence_dir"
-          printf 'EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
-          printf 'OCI_ARCHIVE=%s\n' "$RUNNER_TEMP/scrolitha-core.oci.tar" >> "$GITHUB_ENV"
-          printf 'OCI_LAYOUT=%s\n' "$RUNNER_TEMP/scrolitha-core-oci-layout" >> "$GITHUB_ENV"
+          mkdir -p "$evidence_dir"
+          chmod 700 "$evidence_dir"
+          {
+            printf 'EVIDENCE_DIR=%s\n' "$evidence_dir"
+            printf 'OCI_ARCHIVE=%s\n' "$RUNNER_TEMP/scrolitha-core.oci.tar"
+            printf 'OCI_LAYOUT=%s\n' "$RUNNER_TEMP/scrolitha-core-oci-layout"
+          } >> "$GITHUB_ENV"
 
       - name: Initialize private evidence directory and verify source pin
         id: source
@@ -150,7 +153,6 @@ jobs:
           APPROVED_QWEN_MANIFEST_SHA256: ${{ env.APPROVED_QWEN_MANIFEST_SHA256 }}
         run: |
           set -euo pipefail
-          mkdir -m 700 -p "$EVIDENCE_DIR"
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$SOURCE_SHA" = "$APPROVED_SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$APPROVED_SOURCE_SHA"
@@ -233,7 +235,8 @@ jobs:
         run: |
           set -euo pipefail
           trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
-          mkdir -m 700 -p "$trivy_root" "$RUNNER_TEMP/trivy-cache"
+          mkdir -p "$trivy_root" "$RUNNER_TEMP/trivy-cache"
+          chmod 700 "$trivy_root" "$RUNNER_TEMP/trivy-cache"
           curl --fail --silent --show-error --location \
             "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
             --output "$trivy_root/checksums.txt"
@@ -319,24 +322,33 @@ jobs:
       - name: Add bounded evidence summary
         if: always()
         shell: bash
+        env:
+          SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          QWEN_MANIFEST_SHA256: ${{ steps.source.outputs.qwen_manifest_sha256 }}
         run: |
           set -euo pipefail
-          {
-            printf '## Scrolitha Core candidate image evidence\n\n'
-            printf -- '- Approved source: `%s`\n' "$SOURCE_SHA"
-            printf -- '- Qwen 3 8B manifest SHA-256: `%s`\n' "${{ steps.source.outputs.qwen_manifest_sha256 }}"
-            if [[ -s "$EVIDENCE_DIR/image-identity.json" ]]; then
-              digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["imageDigest"])' "$EVIDENCE_DIR/image-identity.json")"
-              printf -- '- OCI image digest: `%s`\n' "$digest"
-            else
-              printf -- '- OCI image digest: unavailable; build/evidence verification did not complete\n'
-            fi
-            if [[ -s "$EVIDENCE_DIR/scan-summary.json" ]]; then
-              printf -- '- Scan counts: `%s`\n' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8"))["counts"], sort_keys=True))' "$EVIDENCE_DIR/scan-summary.json")"
-            else
-              printf -- '- Scan counts: unavailable; scans did not complete\n'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          print("## Scrolitha Core candidate image evidence\n")
+          print(f"- Approved source: `{os.environ.get('SOURCE_SHA', 'unavailable')}`")
+          print(f"- Qwen 3 8B manifest SHA-256: `{os.environ.get('QWEN_MANIFEST_SHA256') or 'unavailable'}`")
+          evidence_dir = os.environ.get("EVIDENCE_DIR")
+          identity_path = Path(evidence_dir) / "image-identity.json" if evidence_dir else None
+          if identity_path and identity_path.is_file():
+              identity = json.loads(identity_path.read_text(encoding="utf-8"))
+              print(f"- OCI image digest: `{identity['imageDigest']}`")
+          else:
+              print("- OCI image digest: unavailable; build/evidence verification did not complete")
+          summary_path = Path(evidence_dir) / "scan-summary.json" if evidence_dir else None
+          if summary_path and summary_path.is_file():
+              summary = json.loads(summary_path.read_text(encoding="utf-8"))
+              print(f"- Scan counts: `{json.dumps(summary['counts'], sort_keys=True)}`")
+          else:
+              print("- Scan counts: unavailable; scans did not complete")
+          PY
 
       - name: Retain OCI archive and complete build, SBOM, provenance, and scan evidence
         id: retain

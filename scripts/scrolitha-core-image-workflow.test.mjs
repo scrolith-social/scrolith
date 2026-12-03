@@ -47,6 +47,7 @@ test('build uses pinned Core Git context, Qwen manifest, OCI output, provenance,
   mustMatch(workflow, /source\/deploy\/postgres\/extract-inspector-oci-layout\.py/);
   mustMatch(workflow, /runs-on: ubuntu-latest-8-cores/);
   mustMatch(workflow, /Initialize private evidence paths[\s\S]*?evidence_dir="\$RUNNER_TEMP\/scrolitha-core-evidence"[\s\S]*?\$GITHUB_ENV/);
+  mustMatch(workflow, /mkdir -p "\$evidence_dir"[\s\S]*?chmod 700 "\$evidence_dir"[\s\S]*?\{[\s\S]*?\} >> "\$GITHUB_ENV"/);
   const buildJobHeader = workflow.split('  build-and-scan:\n')[1].split('    steps:\n')[0];
   mustNotMatch(buildJobHeader, /\$\{\{ runner\.temp \}\}/);
   mustMatch(workflow, /required=\$\(\(80 \* 1024 \* 1024 \* 1024\)\)/);
@@ -76,6 +77,7 @@ test('archive, digest, source provenance, embedded SBOM, and reports are retaine
   mustMatch(workflow, /trivy-dockerfile\.json/);
   mustMatch(workflow, /retention-days: 14/);
   mustMatch(workflow, /test -s "\$EVIDENCE_DIR\/build-provenance\.json"/);
+  mustMatch(workflow, /Add bounded evidence summary[\s\S]*?python3 - <<'PY'[\s\S]*?scan-summary\.json/);
   mustMatch(runbook, /The runbook does not claim a scan pass unless both image and Dockerfile scans complete with zero findings/);
 });
 
