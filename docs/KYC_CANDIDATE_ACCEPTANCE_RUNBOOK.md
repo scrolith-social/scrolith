@@ -10,12 +10,12 @@ not accessed or changed.
 
 The current candidate acceptance source is pinned to:
 
-- Root/API/migrator/scanner source: `08f3c7e0957cf643b06d5e90cd56e218dffb9d7f` (PR #201 reviewed head)
+- Root/API/migrator/scanner source: `fbb4741fc5aebc4d406927c520de39840ecb0997` (PR #201 reviewed head)
 - Frontend `geezle` submodule: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`
 - Registry: `scrolithkycpr179cand20261203.azurecr.io`
 - Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
 
-The reviewed root commit is one commit ahead of the previous source pin
+The reviewed root commit is two commits ahead of the previous source pin
 `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`; it preserves that commit as an
 ancestor. The workflow fetches complete root history and the image builder
 checks this ancestry, then verifies the exact root SHA and frontend gitlink
@@ -650,7 +650,7 @@ account, or ACR under this runbook.
 ## Reviewed source-pin update — 2026-12-04
 
 PR #201 is independently approved by `webskilldesign` on its current head
-`08f3c7e0957cf643b06d5e90cd56e218dffb9d7f`. That approval is source review
+`fbb4741fc5aebc4d406927c520de39840ecb0997`. That approval is source review
 only; it does not authorize image publication, candidate provisioning, or
 deployment. The reviewed head is one commit ahead of the previous root pin
 `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`, with the earlier pin as its merge
