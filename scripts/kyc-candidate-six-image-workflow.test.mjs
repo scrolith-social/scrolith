@@ -504,5 +504,11 @@ test('ClamAV candidate image runs a bounded runtime and EICAR smoke against its 
   assert.match(builder, /healthcheck_output_class=%s/);
   assert.match(builder, /runtime_log_class=%s/);
   assert.match(builder, /clamav-healthcheck-log\.json/);
+  assert.match(builder, /localhost_probe_result=%s/);
+  assert.match(builder, /ipv4_loopback_probe_result=%s/);
+  assert.match(builder, /ipv6_loopback_probe_result=%s/);
+  assert.match(builder, /nc -w 3 localhost 3310/);
+  assert.match(builder, /nc -w 3 127\.0\.0\.1 3310/);
+  assert.match(builder, /nc -w 3 ::1 3310/);
   assert.match(builder, /healthcheck_output_lc/);
 });

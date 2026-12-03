@@ -416,6 +416,7 @@ build_and_scan_image() {
     local container_running=not_created container_exit_code=unknown
     local healthcheck_last_exit_code=not_available healthcheck_output_class=not_available
     local runtime_log_class=not_available healthcheck_output healthcheck_output_lc
+    local localhost_probe_result=not_run ipv4_loopback_probe_result=not_run ipv6_loopback_probe_result=not_run
     local health_log_json="$private_dir/clamav-healthcheck-log.json"
     oci_tag="${local_tag##*:}"
     write_image_phase "$key" runtime_smoke_started
@@ -493,6 +494,29 @@ build_and_scan_image() {
         healthcheck_last_exit_code=unknown
         healthcheck_output_class=unavailable
       fi
+      if [[ "$smoke_status" -ne 0 ]]; then
+        if docker exec "$smoke_container" /bin/sh -ec \
+          'response="$(printf "PING\n" | nc -w 3 localhost 3310)"; test "$response" = PONG' \
+          > "$private_dir/clamav-probe-localhost.log" 2>&1; then
+          localhost_probe_result=pong
+        else
+          localhost_probe_result=failed
+        fi
+        if docker exec "$smoke_container" /bin/sh -ec \
+          'response="$(printf "PING\n" | nc -w 3 127.0.0.1 3310)"; test "$response" = PONG' \
+          > "$private_dir/clamav-probe-ipv4.log" 2>&1; then
+          ipv4_loopback_probe_result=pong
+        else
+          ipv4_loopback_probe_result=failed
+        fi
+        if docker exec "$smoke_container" /bin/sh -ec \
+          'response="$(printf "PING\n" | nc -w 3 ::1 3310)"; test "$response" = PONG' \
+          > "$private_dir/clamav-probe-ipv6.log" 2>&1; then
+          ipv6_loopback_probe_result=pong
+        else
+          ipv6_loopback_probe_result=failed
+        fi
+      fi
     fi
     if [[ "$smoke_status" -ne 0 ]] && docker container inspect "$smoke_container" >/dev/null 2>&1; then
       docker logs --tail 50 "$smoke_container" >> "$smoke_log" 2>&1 || true
@@ -513,9 +537,10 @@ build_and_scan_image() {
       docker rm -f "$smoke_container" > "$private_dir/clamav-container-cleanup.log" 2>&1 || smoke_status=1
     fi
     docker image rm "$local_tag" > "$private_dir/clamav-image-cleanup.log" 2>&1 || smoke_status=1
-    printf 'exit_code=%s\nhealth_status=%s\ncontainer_running=%s\ncontainer_exit_code=%s\nhealthcheck_last_exit_code=%s\nhealthcheck_output_class=%s\nruntime_log_class=%s\ncontainer_user=%s\nclean_sample=%s\neicar_signature=%s\nnetwork_mode=bridge\n' \
+    printf 'exit_code=%s\nhealth_status=%s\ncontainer_running=%s\ncontainer_exit_code=%s\nhealthcheck_last_exit_code=%s\nhealthcheck_output_class=%s\nruntime_log_class=%s\nlocalhost_probe_result=%s\nipv4_loopback_probe_result=%s\nipv6_loopback_probe_result=%s\ncontainer_user=%s\nclean_sample=%s\neicar_signature=%s\nnetwork_mode=bridge\n' \
       "$smoke_status" "$health_status" "$container_running" "$container_exit_code" \
       "$healthcheck_last_exit_code" "$healthcheck_output_class" "$runtime_log_class" \
+      "$localhost_probe_result" "$ipv4_loopback_probe_result" "$ipv6_loopback_probe_result" \
       "$container_user" "$clean_result" "$eicar_result" \
       > "$evidence_dir/clamav-container-smoke.txt"
     printf 'archive_sha256=%s\nindex_digest=%s\nplatform_manifest_digest=%s\nconfig_digest=%s\n' \
