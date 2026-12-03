@@ -1,0 +1,100 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
+export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
+const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
+const columns = ['key', 'repository', 'local_tag', 'archive_sha256', 'index_digest', 'platform_manifest_digest', 'config_digest', 'source_image', 'archive_file', 'sbom_sha256', 'scan_summary_sha256'];
+
+export const expectedImages = Object.freeze([
+  ['api', 'scrolith/kyc-api'], ['migrator', 'scrolith/kyc-migrator'],
+  ['frontend', 'scrolith/kyc-frontend-candidate'], ['clamav', 'scrolith/clamav'],
+  ['clamav-tls-bridge', 'scrolith/clamav-tls-bridge'], ['redis', 'scrolith/kyc-redis'],
+]);
+
+function fail() { throw new Error('candidate image handoff evidence is invalid'); }
+
+async function sha256File(path) {
+  const hash = createHash('sha256');
+  await new Promise((resolvePromise, rejectPromise) => {
+    const stream = createReadStream(path);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', rejectPromise);
+    stream.on('end', resolvePromise);
+  });
+  return hash.digest('hex');
+}
+
+function parseKeyValues(text) {
+  const values = new Map();
+  for (const line of text.trim().split(/\r?\n/)) {
+    const index = line.indexOf('=');
+    if (index < 1) fail();
+    values.set(line.slice(0, index), line.slice(index + 1));
+  }
+  return values;
+}
+
+function assertSha256(value, prefixed = false) {
+  if (prefixed ? !/^sha256:[a-f0-9]{64}$/.test(value) : !/^[a-f0-9]{64}$/.test(value)) fail();
+}
+
+async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expectedRepository) {
+  if (fields.length !== columns.length) fail();
+  const row = Object.fromEntries(columns.map((column, index) => [column, fields[index]]));
+  if (row.key !== expectedKey || row.repository !== expectedRepository) fail();
+  if (expectedKey === 'redis' ? row.source_image !== REDIS_SOURCE : row.source_image !== 'none') fail();
+  if (!new RegExp(`^kyc-candidate-local:${expectedKey}-[0-9]+-[0-9]+-eee4fa18$`).test(row.local_tag)) fail();
+  if (row.archive_file !== `${expectedKey}.tar`) fail();
+  for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256']) assertSha256(row[field]);
+  for (const field of ['index_digest', 'platform_manifest_digest', 'config_digest']) assertSha256(row[field], true);
+  if (await sha256File(resolve(archiveDir, row.archive_file)) !== row.archive_sha256) fail();
+  if (await sha256File(resolve(evidenceDir, `${expectedKey}-sbom.cdx.json`)) !== row.sbom_sha256) fail();
+
+  const summaryPath = resolve(evidenceDir, `${expectedKey}-image-redacted.json`);
+  if (await sha256File(summaryPath) !== row.scan_summary_sha256) fail();
+  const summary = JSON.parse(await readFile(summaryPath, 'utf8'));
+  const counts = summary?.findingCounts;
+  if (!counts || ['vulnerabilities', 'misconfigurations', 'secrets'].some((key) =>
+    !Number.isSafeInteger(counts[key]) || counts[key] < 0 || counts[key] !== 0)) fail();
+  const scanStatus = parseKeyValues(await readFile(resolve(evidenceDir, `${expectedKey}-image-scan-status.txt`), 'utf8'));
+  if (scanStatus.get('scanner_exit_code') !== '0' || scanStatus.has('findings_or_scanner_failure')) fail();
+
+  const provenance = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-source-image-provenance.json`), 'utf8'));
+  if (provenance?.source?.rootCommit !== ROOT_SHA || provenance?.source?.frontendGitlink !== FRONTEND_SHA ||
+      provenance?.build?.sourceImage !== (expectedKey === 'redis' ? REDIS_SOURCE : null) ||
+      provenance?.artifact?.ociArchiveSha256 !== row.archive_sha256 ||
+      provenance?.artifact?.ociIndexDigest !== row.index_digest ||
+      provenance?.artifact?.platformManifestDigest !== row.platform_manifest_digest ||
+      provenance?.artifact?.configDigest !== row.config_digest) fail();
+  const metadata = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-buildx-metadata.json`), 'utf8'));
+  if (metadata['containerimage.config.digest'] !== row.config_digest ||
+      ![row.index_digest, row.platform_manifest_digest].includes(metadata['containerimage.digest'])) fail();
+}
+
+export async function validateHandoff(evidenceDir, archiveDir) {
+  const source = parseKeyValues(await readFile(resolve(evidenceDir, 'source-verification.txt'), 'utf8'));
+  if (source.get('root_commit') !== ROOT_SHA || source.get('frontend_gitlink') !== FRONTEND_SHA) fail();
+  const lines = (await readFile(resolve(evidenceDir, 'local-images.tsv'), 'utf8')).trimEnd().split(/\r?\n/);
+  if (lines.shift() !== columns.join('\t') || lines.length !== expectedImages.length) fail();
+  for (let index = 0; index < expectedImages.length; index += 1) {
+    await validateRow(lines[index].split('\t'), archiveDir, evidenceDir, ...expectedImages[index]);
+  }
+  return { validatedImages: expectedImages.length };
+}
+
+async function main(args) {
+  if (args.length !== 2) throw new Error('invalid arguments');
+  await validateHandoff(args[0], args[1]);
+  process.stdout.write('validated_scanned_oci_handoffs=6\n');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main(process.argv.slice(2)).catch(() => {
+    process.stderr.write('Candidate OCI handoff evidence validation failed; details omitted.\n');
+    process.exitCode = 1;
+  });
+}

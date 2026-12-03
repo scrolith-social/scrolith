@@ -16,12 +16,17 @@ The candidate acceptance source is pinned to:
 - Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
 
 The workflow verifies the root SHA and gitlink before any build. All six images
-are built for `linux/amd64` with `--pull --no-cache`; the evidence records the
-source commits, root parents, effective Dockerfile and context hashes, Buildx
-metadata, local image config digests, and source-image provenance. Redis is
-rebuilt, not mirrored: the official Redis 7.4.12 amd64 image is used only as a
-digest-pinned binary source, and the final runtime is a separately pinned Alpine
-3.24.4 image containing the fixed signed/checksummed packages described below.
+are built for `linux/amd64` with `--pull --no-cache --provenance=mode=max` and
+exported as OCI layout archives (`--output type=oci,dest=...`), not loaded with
+`--load`. The evidence records source commits, root parents, effective
+Dockerfile and context hashes, Buildx metadata, archive SHA-256, OCI index,
+platform-manifest and config digests, the Buildx provenance attestation, and
+source-image provenance. Trivy vulnerability, misconfiguration, and secret
+scans use `image --input` on that exact archive; the CycloneDX SBOM is generated
+from the same archive. Redis is rebuilt, not mirrored: the official Redis
+7.4.12 amd64 image is used only as a digest-pinned binary source, and the final
+runtime is a separately pinned Alpine 3.24.4 image containing the fixed
+signed/checksummed packages described below.
 
 The six required candidate repositories are:
 
@@ -48,6 +53,40 @@ Dockerfile configuration scan also reported DS-0026. The publisher was skipped:
 no image was published, no registry digest was created, and no workload was
 deployed.
 
+### Buildx exporter diagnosis — run 47062208591
+
+The exact-head credential-free run
+[47062208591](https://github.com/scrolith-social/scrolith/actions/runs/47062208591)
+used PR head `41f7d172fec5500d3377a3fb850c6fe11e144163` and verified the same
+pinned root and frontend gitlink above. Its redacted runner evidence records
+Docker client/server `28.0.4`, Buildx `v0.39.1`, BuildKit `v0.35.1`, the
+`docker-container` builder, and Docker's classic image store.
+
+The credential-free pinned Alpine canary produced these results:
+
+| Buildx output options | Result |
+|---|---|
+| `--load --provenance=mode=max` | Failed, exit 1 |
+| `--load --provenance=false` (diagnostic only; discarded) | Passed, exit 0 |
+| `--output type=oci,dest=... --provenance=mode=max` | Passed, exit 0 |
+
+The comparison is classified `load-and-max-provenance-interaction`. This
+isolates the observed failure to the `--load`/max-provenance exporter
+interaction in the shared canary, while not proving that every application
+build failure has no image-specific cause. In the same run, the six candidate
+image builds all failed on the old `--load --provenance=mode=max` path with
+exit 1; their diagnostic class was `unclassified-build-failure`. No OCI
+archives, image scans, image SBOMs, or image provenance records were produced.
+The publisher was skipped; nothing was published or deployed. This is a
+diagnosis, not a successful six-image validation.
+
+The follow-up switches only the six release builds to OCI archive output while
+retaining max provenance. The three-option canary remains diagnostic and its
+expected `--load` failure no longer fails the release job; the actual six OCI
+builds, archive validations, runtime smoke, scans, and SBOM generation remain
+the release gates. The workflow must still complete a fresh exact-head run
+before any image is considered validated.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and
@@ -55,7 +94,7 @@ the approval gate before any later manual dispatch. PR #201's application
 changes and all authenticated candidate acceptance remain separate release
 gates.
 
-The workflow refreshes Trivy data, scans all six local images, every effective
+The workflow refreshes Trivy data, scans all six exact OCI archives, every effective
 image Dockerfile, and both pinned source and workflow build tooling with
 `UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL`, `--exit-code 1`, and `/dev/null` as the ignore
 file. The TLS bridge uses a workflow-owned effective Dockerfile that compiles
@@ -112,9 +151,9 @@ no deployment secrets. Manual dispatch remains main-only;
 `publish_images` defaults to `false`. The publisher still requires the separate
 protected `kyc-candidate-image` environment and cannot run on a pull-request
 event. The build refreshes Trivy data and runs unsuppressed vulnerability,
-misconfiguration, and secret scans on all six images, effective Dockerfiles,
+misconfiguration, and secret scans on all six archives, effective Dockerfiles,
 and pinned/workflow source. Redacted reports, SBOMs, scanner/database metadata,
-and source provenance are retained for 14 days; exact-run image archives are
+and source provenance are retained for 14 days; exact-run scanned OCI archives are
 retained for one day only after every build and scan succeeds. Raw reports and
 logs are never uploaded. No scan pass is claimed until all six builds and all
 source/config/image scan steps pass.
@@ -123,13 +162,18 @@ Publishing is a separate opt-in job behind the protected
 `kyc-candidate-image` GitHub environment. It requests only `contents: read` and
 `id-token: write`. It compares the environment's `AZURE_CLIENT_ID`,
 `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` to source-pinned values before
-Azure login, verifies the authenticated service principal, exact registry
+Azure login, verifies that the downloaded archives, zero-finding redacted scan
+summaries, SBOM hashes, Buildx metadata, and source provenance are mutually
+consistent, then verifies the authenticated service principal, exact registry
 resource ID, ABAC mode, and role assignments, and exchanges an Entra token
 directly with ACR. A mode-0600 temporary Docker auth file is removed on exit.
 Only the six approved candidate repositories are accepted. The publisher has
 no delete permission, registry admin access, production target, or deployment
-step. It verifies each pushed manifest/config digest and scans each exact
-immutable ACR digest again without suppressions. A remote-scan failure blocks
+step. It revalidates each archive and the matching scan/SBOM/provenance evidence
+before copying the same OCI archive with Skopeo `--all --preserve-digests`. It
+requires the registry's immutable index digest and platform config digest to
+match the scanned archive, then scans that exact immutable ACR digest again
+without suppressions. A remote-scan failure blocks
 success; any candidate image already pushed remains in the isolated ACR for
 operator review because the publisher has no delete permission.
 

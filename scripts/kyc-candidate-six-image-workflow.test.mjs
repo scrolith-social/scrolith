@@ -23,6 +23,8 @@ const repositories = [
 
 const workflow = (await read('../.github/workflows/kyc-candidate-six-image-release.yml')).replace(/\r\n/g, '\n');
 const builder = (await read('./build-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
+const ociArchiveValidator = await read('./kyc-candidate-oci-archive.py');
+const ociHandoff = await read('./kyc-candidate-oci-handoff.mjs');
 const buildxDiagnostics = await read('./kyc-candidate-buildx-diagnostics.mjs');
 const buildxDiagnosticsTests = await read('./kyc-candidate-buildx-diagnostics.test.mjs');
 const publisher = (await read('./publish-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
@@ -55,7 +57,11 @@ test('the build checks out the exact PR 201 root and frontend pin with checkout 
   assert.match(workflow, /build-kyc-candidate-images\.sh/);
   assert.match(builder, /--platform linux\/amd64 --pull --no-cache/);
   assert.match(builder, /--provenance=mode=max/);
-  assert.match(builder, /local_config_digest/);
+  assert.match(builder, /--output "type=oci,dest=\$output_archive"/);
+  const imageBuild = builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api'));
+  assert.doesNotMatch(imageBuild, /--load/);
+  assert.match(imageBuild, /kyc-candidate-oci-archive\.py/);
+  assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
 });
 
@@ -70,7 +76,7 @@ test('build job passes the evidence directory variable required by the image bui
   assert.ok(builder.includes('${EVIDENCE_DIR:?EVIDENCE_DIR is required}'));
 });
 
-test('the credential-free build compares Docker-load provenance and OCI exporters using the pinned Alpine canary', () => {
+test('the credential-free build records the exporter canary and builds release images as OCI archives', () => {
   assert.match(builder, /docker version --format 'client=\{\{\.Client\.Version\}\} server=\{\{\.Server\.Version\}\}' > "\$private_dir\/docker-version\.raw"/);
   assert.match(builder, /docker buildx version > "\$private_dir\/buildx-version\.raw"/);
   assert.match(builder, /docker info --format '\{\{\.Driver\}\}\|\{\{json \.DriverStatus\}\}' > "\$private_dir\/image-store\.raw"/);
@@ -83,7 +89,16 @@ test('the credential-free build compares Docker-load provenance and OCI exporter
   assert.match(builder, /--load --provenance=mode=max/);
   assert.match(builder, /--load --provenance=false/);
   assert.equal((builder.match(/--provenance=false/g) ?? []).length, 1, 'provenance-disabled mode is canary-only');
-  assert.match(builder, /local -a build_args=\(buildx build --platform linux\/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file/);
+  assert.match(builder, /local -a build_args=\(buildx build --platform linux\/amd64 --pull --no-cache --provenance=mode=max[\s\\\n]+--metadata-file "\$metadata" --output "type=oci,dest=\$output_archive"\)/);
+  assert.doesNotMatch(builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api')), /--load/);
+  assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$output_archive" --skip-db-update[\s\S]*--output "\$raw_report"/);
+  assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$output_archive" --skip-db-update[\s\S]*--format cyclonedx --output "\$sbom_path"/);
+  assert.match(builder, /"oci-archive:\$output_archive:\$oci_tag" "docker-daemon:\$local_tag"/);
+  assert.match(builder, /loaded_config_digest.*config_digest/);
+  const canaryRunner = builder.slice(builder.indexOf('run_buildx_comparison()'), builder.indexOf('scan_report()'));
+  assert.doesNotMatch(canaryRunner, /if \[\[ "\$status" -ne 0 \]\]; then\s+failures=1/,
+    'diagnostic exporter failures must not gate the actual OCI builds');
+  assert.match(builder, /skopeo --version > "\$evidence_dir\/skopeo-version\.txt"/);
   assert.match(builder, /--format cyclonedx --output "\$sbom_path"/);
   assert.match(builder, /--output "type=oci,dest=\$output_archive" --provenance=mode=max/);
   assert.match(builder, /timeout 90s docker "\$\{args\[@\]\}" > "\$log" 2>&1/);
@@ -122,7 +137,7 @@ test('BuildKit version CLI writes only the allowlisted version to public evidenc
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
-test('build-and-scan has no cloud identity or secrets and retains redacted scan evidence and exact-run image archives', () => {
+test('build-and-scan has no cloud identity or secrets and retains redacted scan evidence and exact-run OCI archives', () => {
   const start = workflow.indexOf('  build-and-scan:\n');
   const end = workflow.indexOf('  publish-candidate-images:\n', start);
   assert.ok(start >= 0 && end > start);
@@ -137,10 +152,16 @@ test('build-and-scan has no cloud identity or secrets and retains redacted scan 
   assert.match(builder, /workflow-tools-secrets/);
   assert.match(builder, /kyc-candidate-build-failure-summary\.mjs/);
   assert.match(builder, /Raw diagnostics remain private on the ephemeral runner/);
-  assert.match(builder, /--no-cache --load --provenance=mode=max --metadata-file/);
+  assert.match(builder, /--no-cache --provenance=mode=max[\s\\\n]+--metadata-file "\$metadata" --output "type=oci,dest=\$output_archive"/);
+  assert.doesNotMatch(builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api')), /--load/);
   assert.match(builder, /cp "\$metadata" "\$evidence_dir\/\$\{key\}-buildx-metadata\.json"/);
+  assert.match(builder, /archiveSha256/);
+  assert.match(builder, /indexDigest/);
+  assert.match(builder, /platformManifestDigest/);
   assert.match(workflow, /redacted build, SBOM, scan and provenance evidence[\s\S]*retention-days: 14/);
-  assert.match(workflow, /Upload scanned image archives[\s\S]*retention-days: 1[\s\S]*compression-level: 0/);
+  assert.match(workflow, /Upload exact scanned OCI archives[\s\S]*kyc-candidate-six-image-oci-archives[\s\S]*retention-days: 1[\s\S]*compression-level: 0/);
+  assert.match(workflow, /Install Skopeo for exact OCI archive smoke import/);
+  assert.match(workflow, /Install Skopeo for digest-preserving OCI publication/);
   assert.match(workflow, /if: steps\.build-scan\.outcome == 'success'/);
 });
 
@@ -179,6 +200,8 @@ test('the TLS bridge image uses a tested scanner-aware health check and the exac
   assert.match(healthTest, /redirect is not followed/);
   assert.match(healthTest, /FailsClosedOnTimeout/);
   assert.match(runbook, /scanner-aware `\/readyz` health check/);
+  assert.match(builder, /skopeo copy --override-os linux --override-arch amd64/);
+  assert.match(builder, /loaded_config_digest.*config_digest/);
   assert.match(builder, /redis-container-smoke\.txt/);
   assert.match(builder, /container-smoke/);
 });
@@ -217,12 +240,20 @@ test('publisher is opt-in, protected by the named environment, and uses only pin
   assert.doesNotMatch(workflow, /AcrPush|Container Registry Contributor|az acr login --expose-token/);
 });
 
-test('publication verifies repository digests and scans each exact pushed digest without suppressions', () => {
+test('publisher verifies and publishes the exact scanned OCI archives, then scans each immutable digest', () => {
   assert.match(publisher, /test "\$\(awk -F= '\$1 == "root_commit"/);
   for (const repository of repositories) assert.ok(publisher.includes(repository), repository);
-  assert.match(publisher, /docker push "\$image_tag"/);
-  assert.match(publisher, /docker buildx imagetools inspect --raw "\$image_ref"/);
-  assert.match(publisher, /registry_config_digest.*local_config_digest/);
+  assert.match(publisher, /transferred_archive_sha256.*archive_sha256/);
+  assert.match(publisher, /kyc-candidate-oci-handoff\.mjs/);
+  assert.match(publisher, /sbom_sha256.*scan_summary_sha256/);
+  assert.match(publisher, /kyc-candidate-oci-archive\.py/);
+  assert.match(publisher, /skopeo copy --all --preserve-digests --dest-authfile/);
+  assert.match(publisher, /oci-archive:\$archive:\$archive_tag/);
+  assert.match(publisher, /docker:\/\/\$image_tag/);
+  assert.match(publisher, /sha256:\$\(sha256sum "\$manifest_file"/);
+  assert.match(publisher, /registry_digest.*index_digest/);
+  assert.match(publisher, /registry_config_digest.*config_digest/);
+  assert.doesNotMatch(publisher, /docker load|docker push|docker tag/);
   assert.match(publisher, /image --skip-db-update --timeout 45m/);
   assert.match(publisher, /--ignorefile \/dev\/null/);
   assert.match(publisher, /--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL/);
@@ -231,6 +262,26 @@ test('publication verifies repository digests and scans each exact pushed digest
   assert.match(publisher, /trap cleanup_credentials EXIT/);
   assert.match(publisher, /rm -f -- "\$acr_auth_file" "\$entra_token_file"/);
   assert.doesNotMatch(publisher, /delete|remove.*repository/i);
+});
+
+test('publisher validates downloaded archive evidence before Azure login and again before copy', () => {
+  const publishJob = workflow.slice(workflow.indexOf('  publish-candidate-images:\n'));
+  const handoffCheck = publishJob.indexOf('Verify the scanned OCI archives and evidence before Azure login');
+  const azureLogin = publishJob.indexOf('uses: azure/login@');
+  assert.ok(handoffCheck >= 0 && azureLogin > handoffCheck);
+  assert.match(publishJob.slice(handoffCheck, azureLogin), /kyc-candidate-oci-handoff\.mjs/);
+  assert.match(publisher, /node "\$tools_dir\/scripts\/kyc-candidate-oci-handoff\.mjs" "\$evidence_dir" "\$archive_dir"/);
+  assert.match(ociHandoff, /scan_summary_sha256/);
+  assert.match(ociHandoff, /findingCounts/);
+  assert.match(ociHandoff, /ociArchiveSha256/);
+});
+
+test('OCI archive validation binds layer digests and Buildx provenance descriptors', () => {
+  assert.match(ociArchiveValidator, /OCI image index must contain exactly one linux\/amd64 image/);
+  assert.match(ociArchiveValidator, /Buildx attestation manifest/);
+  assert.match(ociArchiveValidator, /OCI descriptor blob integrity check failed/);
+  assert.match(ociArchiveValidator, /archiveSha256/);
+  assert.match(ociArchiveValidator, /configDigest/);
 });
 
 test('candidate Bicep, permissions, workflow and stop gates are recorded in the runbook', () => {
@@ -243,6 +294,10 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /No registry-wide `AcrPush`/);
   assert.match(runbook, /PR #210 was approved and merged/);
   assert.match(runbook, /47008701805/);
+  assert.match(runbook, /47062208591/);
+  assert.match(runbook, /load-and-max-provenance-interaction/);
+  assert.match(runbook, /type=oci,dest=/);
+  assert.match(runbook, /exact OCI archive/);
   assert.match(runbook, /27 vulnerabilities/);
   assert.match(runbook, /exact causes of those\s+five failures are \*\*not established\*\*/);
   assert.match(runbook, /USD \$200\s+total incremental spend for a 24-hour acceptance window/);
@@ -254,6 +309,8 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
 
 test('focused workflow contract suite is included in PR-safe repository CI', () => {
   assert.match(ci, /scripts\/kyc-candidate-six-image-workflow\.test\.mjs/);
+  assert.match(ci, /scripts\/kyc-candidate-oci-archive\.test\.mjs/);
+  assert.match(ci, /scripts\/kyc-candidate-oci-handoff\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-build-failure-summary\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-buildx-diagnostics\.test\.mjs/);
   assert.match(ci, /permissions:\n  contents: read/);

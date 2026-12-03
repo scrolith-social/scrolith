@@ -12,6 +12,10 @@ on:
       - 'scripts/kyc-candidate-build-failure-summary.test.mjs'
       - 'scripts/kyc-candidate-buildx-diagnostics.mjs'
       - 'scripts/kyc-candidate-buildx-diagnostics.test.mjs'
+      - 'scripts/kyc-candidate-oci-archive.py'
+      - 'scripts/kyc-candidate-oci-archive.test.mjs'
+      - 'scripts/kyc-candidate-oci-handoff.mjs'
+      - 'scripts/kyc-candidate-oci-handoff.test.mjs'
       - 'scripts/kyc-candidate-six-image-workflow.test.mjs'
       - 'docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md'
   workflow_dispatch:
@@ -131,6 +135,15 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Install Skopeo for exact OCI archive smoke import
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends --yes skopeo
+          fi
+          skopeo --version
+
       - name: Install the pinned Trivy scanner
         uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241 # v0.2.0
         with:
@@ -192,11 +205,11 @@ jobs:
           retention-days: 14
           include-hidden-files: false
 
-      - name: Upload scanned image archives for the separately approved publisher
+      - name: Upload exact scanned OCI archives for the separately approved publisher
         if: steps.build-scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kyc-candidate-six-image-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          name: kyc-candidate-six-image-oci-archives-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kyc-candidate-image-archives/*.tar
           if-no-files-found: error
           retention-days: 1
@@ -239,10 +252,19 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Install Skopeo for digest-preserving OCI publication
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends --yes skopeo
+          fi
+          skopeo --version
+
       - name: Download the exact-run scanned image archives and build evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: kyc-candidate-six-image-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          name: kyc-candidate-six-image-oci-archives-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kyc-candidate-publish/images
 
       - name: Download the matching exact-run build evidence
@@ -250,6 +272,13 @@ jobs:
         with:
           name: kyc-candidate-six-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kyc-candidate-publish/build-evidence
+
+      - name: Verify the scanned OCI archives and evidence before Azure login
+        run: |
+          set -euo pipefail
+          node workflow-tools/scripts/kyc-candidate-oci-handoff.mjs \
+            "$RUNNER_TEMP/kyc-candidate-publish/build-evidence" \
+            "$RUNNER_TEMP/kyc-candidate-publish/images"
 
       - name: Verify production-boundary variables before Azure login
         run: |

@@ -18,7 +18,8 @@ readonly run_attempt="${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is required}"
 
 mkdir -p "$evidence_dir" "$private_dir" "$archive_dir" "$cache_dir"
 chmod 700 "$private_dir" "$archive_dir"
-printf 'key\trepository\tlocal_tag\tlocal_config_digest\tsource_image\n' > "$evidence_dir/local-images.tsv"
+printf 'key\trepository\tlocal_tag\tarchive_sha256\tindex_digest\tplatform_manifest_digest\tconfig_digest\tsource_image\tarchive_file\tsbom_sha256\tscan_summary_sha256\n' \
+  > "$evidence_dir/local-images.tsv"
 
 actual_root_sha="$(git -C "$source_dir" rev-parse HEAD)"
 test "$actual_root_sha" = "$expected_root_sha"
@@ -51,6 +52,7 @@ rm -f -- "$private_dir/docker-version.raw" "$private_dir/buildx-version.raw" \
   "$private_dir/buildkit-version.txt" "$private_dir/image-store.raw" \
   "$private_dir/buildx-inspect.log"
 trivy --version > "$evidence_dir/trivy-version.txt"
+skopeo --version > "$evidence_dir/skopeo-version.txt"
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$evidence_dir/trivy-db-refresh-started-utc.txt"
 trivy --cache-dir "$cache_dir" image --download-db-only > "$private_dir/trivy-db-update.log" 2>&1
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$evidence_dir/trivy-db-refresh-completed-utc.txt"
@@ -128,9 +130,9 @@ DOCKERFILE
     docker image rm "$local_tag" > "$private_dir/buildx-${comparison}-image-cleanup.log" 2>&1 || true
   fi
   rm -f -- "$output_archive" "$metadata"
-  if [[ "$status" -ne 0 ]]; then
-    failures=1
-  fi
+  # The exporter matrix is diagnostic only. A known --load/provenance failure
+  # must not mask the real release result; the six OCI builds and their scans
+  # below are the release gates.
 }
 
 run_buildx_comparison load_provenance_max load-provenance-max
@@ -197,14 +199,17 @@ build_and_scan_image() {
   local key="$1" repository="$2" dockerfile="$3" context="$4" target="$5" source_image="$6"
   local local_tag="kyc-candidate-local:${key}-${run_id}-${run_attempt}-${expected_root_sha:0:8}"
   local metadata="$evidence_dir/${key}-buildx-metadata.json"
+  local output_archive="$archive_dir/${key}.tar"
+  local archive_identity="$evidence_dir/${key}-oci-archive-identity.json"
   local build_log="$private_dir/${key}-build.log"
-  local build_status image_id dockerfile_sha256 provenance_path raw_report scan_log summary sbom_path
+  local build_status config_digest archive_sha256 index_digest platform_manifest_digest dockerfile_sha256 provenance_path raw_report scan_log summary sbom_path
   local effective_dockerfile="$source_dir/$dockerfile"
   local effective_dockerfile_label="$dockerfile"
   local effective_context="$source_dir/$context"
   local context_hash source_record_image="$source_image" workflow_tools_commit
   local summary_path="$evidence_dir/${key}-build-failure.json"
-  local -a build_args=(buildx build --platform linux/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file "$metadata")
+  local -a build_args=(buildx build --platform linux/amd64 --pull --no-cache --provenance=mode=max \
+    --metadata-file "$metadata" --output "type=oci,dest=$output_archive")
 
   if [[ "$key" == 'redis' ]]; then
     effective_context="$private_dir/redis-build-context"
@@ -258,29 +263,51 @@ build_and_scan_image() {
     failures=1
     return 0
   fi
-  if [[ ! -s "$metadata" ]]; then
-    echo "Image build $key did not produce Buildx provenance metadata; publication is blocked." >&2
+  if [[ ! -s "$metadata" || ! -s "$output_archive" ]]; then
+    echo "Image build $key did not produce its OCI archive and Buildx metadata; publication is blocked." >&2
     failures=1
     return 0
   fi
 
-  image_id="$(docker image inspect --format '{{.Id}}' "$local_tag")"
-  if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "Image $key did not produce a valid local image configuration digest." >&2
+  if ! python3 "$tools_dir/scripts/kyc-candidate-oci-archive.py" \
+    "$output_archive" "$metadata" > "$archive_identity" 2> "$private_dir/${key}-oci-archive-validation.log"; then
+    echo "Image $key OCI archive integrity or Buildx metadata validation failed; details remain private." >&2
     failures=1
     return 0
   fi
+  archive_sha256="$(jq -er '.archiveSha256' "$archive_identity")"
+  index_digest="$(jq -er '.indexDigest' "$archive_identity")"
+  platform_manifest_digest="$(jq -er '.platformManifestDigest' "$archive_identity")"
+  config_digest="$(jq -er '.configDigest' "$archive_identity")"
+  [[ "$archive_sha256" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$index_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$platform_manifest_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$config_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 
   if [[ "$key" == 'redis' ]]; then
     local smoke_container="kyc-redis-smoke-${run_id}-${run_attempt}"
     local smoke_log="$private_dir/redis-container-smoke.log"
     local ping_log="$private_dir/redis-container-smoke-ping.log"
-    local smoke_status=0 ping_status=1 health_status=unknown running_status=false container_user
-    container_user="$(docker image inspect --format '{{.Config.User}}' "$local_tag")"
-    docker run --detach --name "$smoke_container" --network none "$local_tag" \
-      redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no \
-      > "$smoke_log" 2>&1
-    smoke_status=$?
+    local smoke_status=0 ping_status=1 health_status=unknown running_status=false container_user oci_tag loaded_config_digest
+    oci_tag="${local_tag##*:}"
+    if ! skopeo copy --override-os linux --override-arch amd64 \
+      "oci-archive:$output_archive:$oci_tag" "docker-daemon:$local_tag" \
+      > "$private_dir/redis-oci-import.log" 2>&1; then
+      smoke_status=1
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      container_user="$(docker image inspect --format '{{.Config.User}}' "$local_tag")"
+      loaded_config_digest="$(docker image inspect --format '{{.Id}}' "$local_tag")"
+      if [[ "$loaded_config_digest" != "$config_digest" ]]; then smoke_status=1; fi
+    else
+      container_user=unavailable
+      loaded_config_digest=unavailable
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      docker run --detach --name "$smoke_container" --network none "$local_tag" \
+        redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no \
+        > "$smoke_log" 2>&1 || smoke_status=1
+    fi
     if [[ "$smoke_status" -eq 0 ]]; then
       for _ in $(seq 1 45); do
         docker exec "$smoke_container" redis-cli --raw -h 127.0.0.1 -p 6379 PING \
@@ -298,14 +325,22 @@ build_and_scan_image() {
         sleep 1
       done
     fi
-    if [[ "$ping_status" -ne 0 || "$health_status" != 'healthy' || "$container_user" != '999:1000' ]]; then
+    if [[ "$ping_status" -ne 0 || "$health_status" != 'healthy' || "$container_user" != '999:1000' || "$loaded_config_digest" != "$config_digest" ]]; then
       smoke_status=1
-      docker logs --tail 50 "$smoke_container" >> "$smoke_log" 2>&1 || true
+      if docker container inspect "$smoke_container" >/dev/null 2>&1; then
+        docker logs --tail 50 "$smoke_container" >> "$smoke_log" 2>&1 || true
+      fi
     fi
-    docker rm -f "$smoke_container" > "$private_dir/redis-container-cleanup.log" 2>&1 || smoke_status=1
+    if docker container inspect "$smoke_container" >/dev/null 2>&1; then
+      docker rm -f "$smoke_container" > "$private_dir/redis-container-cleanup.log" 2>&1 || smoke_status=1
+    fi
+    docker image rm "$local_tag" > "$private_dir/redis-image-cleanup.log" 2>&1 || smoke_status=1
     printf 'exit_code=%s\nredis_ping=%s\nhealth_status=%s\ncontainer_user=%s\n' \
       "$smoke_status" "$([[ "$ping_status" -eq 0 ]] && echo passed || echo failed)" \
       "$health_status" "$container_user" > "$evidence_dir/redis-container-smoke.txt"
+    printf 'archive_sha256=%s\nindex_digest=%s\nplatform_manifest_digest=%s\nconfig_digest=%s\n' \
+      "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" \
+      >> "$evidence_dir/redis-container-smoke.txt"
     if [[ "$smoke_status" -ne 0 ]]; then
       if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
         --image redis --command-category container-smoke --exit-code 1 \
@@ -326,7 +361,9 @@ build_and_scan_image() {
 
   provenance_path="$evidence_dir/${key}-source-image-provenance.json"
   IMAGE_KEY="$key" IMAGE_REPOSITORY="$repository" SOURCE_IMAGE="$source_record_image" \
-    LOCAL_IMAGE_TAG="$local_tag" LOCAL_IMAGE_ID="$image_id" DOCKERFILE_SHA256="$dockerfile_sha256" \
+    LOCAL_IMAGE_TAG="$local_tag" OCI_ARCHIVE_SHA256="$archive_sha256" OCI_INDEX_DIGEST="$index_digest" \
+    OCI_PLATFORM_MANIFEST_DIGEST="$platform_manifest_digest" OCI_CONFIG_DIGEST="$config_digest" \
+    DOCKERFILE_SHA256="$dockerfile_sha256" \
     BUILD_CONTEXT_SHA256="$context_hash" WORKFLOW_TOOLS_COMMIT="$workflow_tools_commit" \
     EFFECTIVE_DOCKERFILE="$effective_dockerfile_label" BUILD_METADATA_PATH="$metadata" \
     ROOT_PARENTS="$root_parents" node --input-type=module > "$provenance_path" <<'NODE'
@@ -357,34 +394,35 @@ const record = {
   },
   artifact: {
     repository: process.env.IMAGE_REPOSITORY,
-    localTag: process.env.LOCAL_IMAGE_TAG,
-    localConfigDigest: process.env.LOCAL_IMAGE_ID
+    ociArchiveSha256: process.env.OCI_ARCHIVE_SHA256,
+    ociIndexDigest: process.env.OCI_INDEX_DIGEST,
+    platformManifestDigest: process.env.OCI_PLATFORM_MANIFEST_DIGEST,
+    configDigest: process.env.OCI_CONFIG_DIGEST
   }
 };
 process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
 NODE
 
-  printf 'local_image_tag=%s\nlocal_config_digest=%s\nrepository=%s\n' \
-    "$local_tag" "$image_id" "$repository" > "$evidence_dir/${key}-local-image-identity.txt"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$repository" "$local_tag" "$image_id" "$source_record_image" \
-    >> "$evidence_dir/local-images.tsv"
+  printf 'local_image_tag=%s\narchive_sha256=%s\nindex_digest=%s\nplatform_manifest_digest=%s\nconfig_digest=%s\nrepository=%s\n' \
+    "$local_tag" "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" "$repository" \
+    > "$evidence_dir/${key}-local-image-identity.txt"
   cp "$metadata" "$evidence_dir/${key}-buildx-metadata.json"
 
   raw_report="$private_dir/${key}-image-scan.raw.json"
   scan_log="$private_dir/${key}-image-scan.log"
   summary="$private_dir/${key}-image-scan-redacted.json"
   if ! scan_report "${key}-image" "$raw_report" "$scan_log" "$summary" \
-    trivy --cache-dir "$cache_dir" image --skip-db-update --timeout 45m \
+    trivy --cache-dir "$cache_dir" image --input "$output_archive" --skip-db-update --timeout 45m \
       --scanners vuln,misconfig,secret --image-config-scanners misconfig,secret \
       --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
-      --format json --output "$raw_report" "$local_tag"; then
+      --format json --output "$raw_report"; then
     failures=1
   fi
 
   sbom_path="$evidence_dir/${key}-sbom.cdx.json"
   set +e
-  trivy --cache-dir "$cache_dir" image --skip-db-update --timeout 45m \
-    --format cyclonedx --output "$sbom_path" "$local_tag" > "$private_dir/${key}-sbom.log" 2>&1
+  trivy --cache-dir "$cache_dir" image --input "$output_archive" --skip-db-update --timeout 45m \
+    --format cyclonedx --output "$sbom_path" > "$private_dir/${key}-sbom.log" 2>&1
   build_status=$?
   set -e
   rm -f -- "$private_dir/${key}-sbom.log"
@@ -393,9 +431,21 @@ NODE
     failures=1
   fi
 
-  if [[ "$failures" -eq 0 ]]; then
-    docker save --output "$archive_dir/${key}.tar" "$local_tag"
+  scan_summary_path="$evidence_dir/${key}-image-redacted.json"
+  if [[ -s "$sbom_path" && -s "$scan_summary_path" ]]; then
+    sbom_sha256="$(sha256sum "$sbom_path" | cut -d ' ' -f1)"
+    scan_summary_sha256="$(sha256sum "$scan_summary_path" | cut -d ' ' -f1)"
+    tsv_source_image="$source_record_image"
+    [[ -n "$tsv_source_image" ]] || tsv_source_image='none'
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$key" "$repository" "$local_tag" "$archive_sha256" "$index_digest" \
+      "$platform_manifest_digest" "$config_digest" "$tsv_source_image" "$key.tar" \
+      "$sbom_sha256" "$scan_summary_sha256" >> "$evidence_dir/local-images.tsv"
+  else
+    echo "Image $key is missing its SBOM or redacted archive scan result; publication is blocked." >&2
+    failures=1
   fi
+
 }
 
 build_and_scan_image api scrolith/kyc-api deploy/docker/backend.Dockerfile . runtime ''

@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const helperPath = fileURLToPath(new URL('./kyc-candidate-oci-archive.py', import.meta.url));
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+function writeBlob(layout, value) {
+  const digest = sha256(value);
+  const path = join(layout, 'blobs', 'sha256', digest);
+  mkdirSync(join(layout, 'blobs', 'sha256'), { recursive: true });
+  writeFileSync(path, value);
+  return { digest: `sha256:${digest}`, size: value.length };
+}
+
+function writeJsonBlob(layout, object) {
+  const bytes = Buffer.from(JSON.stringify(object));
+  return { ...writeBlob(layout, bytes), bytes };
+}
+
+function makeArchive(archivePath, layoutPath) {
+  const source = [
+    'import os, sys, tarfile',
+    'with tarfile.open(sys.argv[1], "w") as archive:',
+    '    for name in ("oci-layout", "index.json", "blobs"):',
+    '        archive.add(os.path.join(sys.argv[2], name), arcname=name)',
+  ].join('\n');
+  const attempts = process.platform === 'win32'
+    ? [['py', ['-3', '-c', source, archivePath, layoutPath]], ['python', ['-c', source, archivePath, layoutPath]]]
+    : [['python3', ['-c', source, archivePath, layoutPath]]];
+  for (const [command, args] of attempts) {
+    const result = spawnSync(command, args, { encoding: 'utf8' });
+    if (result.error?.code === 'ENOENT') continue;
+    assert.equal(result.status, 0, 'Python should create the synthetic OCI tar fixture');
+    return;
+  }
+  throw new Error('Python 3 is required to create the OCI archive test fixture');
+}
+
+function createArchive(root, { corruptLayer = false } = {}) {
+  const layout = join(root, 'oci-layout-dir');
+  mkdirSync(layout, { recursive: true });
+  writeFileSync(join(layout, 'oci-layout'), JSON.stringify({ imageLayoutVersion: '1.0.0' }));
+
+  const config = writeJsonBlob(layout, { architecture: 'amd64', os: 'linux', config: {} });
+  const layerBytes = Buffer.from('synthetic-image-layer');
+  const layer = writeBlob(layout, layerBytes);
+  const manifest = writeJsonBlob(layout, {
+    schemaVersion: 2,
+    mediaType: 'application/vnd.oci.image.manifest.v1+json',
+    config: {
+      mediaType: 'application/vnd.oci.image.config.v1+json',
+      digest: config.digest,
+      size: config.size,
+    },
+    layers: [{ mediaType: 'application/vnd.oci.image.layer.v1.tar', ...layer }],
+  });
+
+  const attestationConfig = writeBlob(layout, Buffer.from('{}'));
+  const attestationLayer = writeBlob(layout, Buffer.from('synthetic-provenance-attestation'));
+  const attestation = writeJsonBlob(layout, {
+    schemaVersion: 2,
+    mediaType: 'application/vnd.oci.image.manifest.v1+json',
+    config: { mediaType: 'application/vnd.unknown.config.v1+json', ...attestationConfig },
+    layers: [{ mediaType: 'application/vnd.in-toto+json', ...attestationLayer }],
+  });
+
+  const index = {
+    schemaVersion: 2,
+    mediaType: 'application/vnd.oci.image.index.v1+json',
+    manifests: [
+      {
+        mediaType: 'application/vnd.oci.image.manifest.v1+json',
+        digest: manifest.digest,
+        size: manifest.size,
+        platform: { architecture: 'amd64', os: 'linux' },
+      },
+      {
+        mediaType: 'application/vnd.oci.image.manifest.v1+json',
+        digest: attestation.digest,
+        size: attestation.size,
+        platform: { architecture: 'unknown', os: 'unknown' },
+        annotations: {
+          'vnd.docker.reference.type': 'attestation-manifest',
+          'vnd.docker.reference.digest': manifest.digest,
+        },
+      },
+    ],
+  };
+  const indexBytes = Buffer.from(JSON.stringify(index));
+  writeFileSync(join(layout, 'index.json'), indexBytes);
+  const metadataPath = join(root, 'buildx-metadata.json');
+  writeFileSync(metadataPath, JSON.stringify({
+    'containerimage.digest': `sha256:${sha256(indexBytes)}`,
+    'containerimage.config.digest': config.digest,
+  }));
+
+  if (corruptLayer) {
+    writeFileSync(join(layout, 'blobs', 'sha256', layer.digest.slice('sha256:'.length)), 'tampered-layer');
+  }
+  const archivePath = join(root, 'candidate.oci.tar');
+  makeArchive(archivePath, layout);
+  return { archivePath, metadataPath, indexDigest: `sha256:${sha256(indexBytes)}`, configDigest: config.digest };
+}
+
+function runValidator(archivePath, metadataPath) {
+  const candidates = process.platform === 'win32'
+    ? [['py', ['-3', helperPath, archivePath, metadataPath]], ['python', [helperPath, archivePath, metadataPath]]]
+    : [['python3', [helperPath, archivePath, metadataPath]]];
+  for (const [command, args] of candidates) {
+    const result = spawnSync(command, args, { encoding: 'utf8' });
+    if (result.error?.code === 'ENOENT') continue;
+    return result;
+  }
+  throw new Error('Python 3 is required for the OCI archive validator test');
+}
+
+test('OCI archive validator binds the tar, linux/amd64 image, config, and Buildx attestation', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-'));
+  try {
+    const fixture = createArchive(temp);
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.equal(result.status, 0, result.stderr);
+    const identity = JSON.parse(result.stdout);
+    assert.equal(identity.indexDigest, fixture.indexDigest);
+    assert.equal(identity.configDigest, fixture.configDigest);
+    assert.equal(identity.platform, 'linux/amd64');
+    assert.equal(identity.attestationManifestCount, 1);
+    assert.equal(identity.archiveSha256, sha256(readFileSync(fixture.archivePath)));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects blob tampering without echoing file content or paths', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-corrupt-'));
+  try {
+    const fixture = createArchive(temp, { corruptLayer: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; details are omitted\.\r?\n$/);
+    assert.doesNotMatch(result.stderr, /candidate\.oci\.tar|synthetic|tampered-layer|C:\\/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
