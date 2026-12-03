@@ -56,7 +56,7 @@ RUN set -eux; \
 # The upstream entrypoint initializes the first signature database before
 # starting ClamD. Keep its config and enable the same private TCP listener used
 # by the existing scanner service.
-RUN sed -i 's/^#TCPAddr 0\\.0\\.0\\.0$/TCPAddr 0.0.0.0/' /etc/clamav/clamd.conf \
+RUN sed -i 's/^#TCPAddr 0[.]0[.]0[.]0$/TCPAddr 0.0.0.0/' /etc/clamav/clamd.conf \
     && grep -Fqx 'TCPSocket 3310' /etc/clamav/clamd.conf \
     && grep -Fqx 'TCPAddr 0.0.0.0' /etc/clamav/clamd.conf
 
