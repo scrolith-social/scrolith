@@ -13,7 +13,13 @@ const dockerfile = readFileSync(
 test('ClamAV uses the reviewed immutable upstream image with fixed base packages', () => {
   assert.match(
     dockerfile,
-    /^FROM clamav\/clamav:1\.4\.7@sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d$/m,
+    /^FROM clamav\/clamav:1\.4\.7@sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d AS clamav_upstream$/m,
+  );
+  assert.match(dockerfile, /^FROM scratch$/m);
+  assert.match(dockerfile, /^COPY --from=clamav_upstream \/ \/$/m);
+  assert.match(
+    dockerfile,
+    /^RUN chown -R clamav:clamav \/var\/lib\/clamav \/var\/log\/clamav \\\n    && chown root:shadow \/etc\/shadow \/etc\/shadow-$/m,
   );
   assert.match(dockerfile, /apk list -I \| grep -F 'brotli-libs-1\.2\.1-r0 '/);
   assert.doesNotMatch(dockerfile, /clamav\/clamav:(?:latest|1\.4\.7)\s/m);
@@ -74,16 +80,17 @@ test('ClamAV APKs are pinned to official Alpine v3.24 artifacts and signature ch
   assert.match(dockerfile, /test "\$\(apk --print-arch\)" = "x86_64"/);
 });
 
-test('ClamAV TCP startup preserves one inherited functional health check', () => {
-  const comments = dockerfile
-    .split(/\r?\n/)
-    .filter((line) => line.trimStart().startsWith('#'))
-    .map((line) => line.replace(/^\s*#\s?/, ''))
-    .join(' ');
-
-  assert.doesNotMatch(dockerfile, /^\s*HEALTHCHECK\b/m);
-  assert.match(comments, /image config has one functional HEALTHCHECK \(CMD-SHELL clamdcheck\.sh\)/);
-  assert.match(comments, /pings clamd on localhost:3310/);
+test('ClamAV TCP startup retains upstream OCI runtime metadata and one functional health check', () => {
+  assert.equal((dockerfile.match(/^\s*HEALTHCHECK\b/gm) ?? []).length, 1);
+  assert.match(
+    dockerfile,
+    /^HEALTHCHECK --interval=30s --timeout=30s --start-period=6m --retries=3 CMD clamdcheck\.sh$/m,
+  );
+  assert.match(dockerfile, /^ENV PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin$/m);
+  assert.match(dockerfile, /^ENV TZ=Etc\/UTC$/m);
+  assert.match(dockerfile, /^WORKDIR \/$/m);
+  assert.match(dockerfile, /^LABEL maintainer="ClamAV bugs <clamav-bugs@external\.cisco\.com>"$/m);
+  assert.match(dockerfile, /^EXPOSE 3310\/tcp 7357\/tcp$/m);
   assert.match(dockerfile, /TCPSocket 3310/);
   assert.match(dockerfile, /TCPAddr 0\.0\.0\.0/);
   assert.match(dockerfile, /^USER clamav$/m);

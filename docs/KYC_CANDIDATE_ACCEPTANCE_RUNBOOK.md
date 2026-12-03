@@ -149,8 +149,8 @@ and retains APK signature verification through the trusted keys in its
 digest-pinned Alpine base. The build must still pass before those package
 changes are considered validated.
 
-The same run's ClamAV report included old Alpine packages and a duplicate
-health check. The ClamAV Dockerfile now pins the official
+The earlier run's ClamAV report included old Alpine packages and a duplicate
+health check. The ClamAV Dockerfile pins the official
 `clamav/clamav:1.4.7` linux/amd64 digest
 `sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d`.
 The exact base-image SBOM reports Alpine 3.24.4 and `brotli-libs 1.2.1-r0`.
@@ -158,9 +158,40 @@ The Dockerfile updates BusyBox and OpenSSL from fixed, SHA-512-pinned Alpine
 APK files, verifies package signatures with the base's trusted keyring, and
 asserts the installed versions. The immutable upstream image config provides
 one `CMD-SHELL clamdcheck.sh` health check; that check pings the ClamD TCP
-listener on localhost port 3310. The derived Dockerfile does not declare a
-second health check. The exact derived ClamAV image has not yet been rebuilt
-and rescanned, so this is not a scan-pass claim.
+listener on localhost port 3310. The exact derived image was rebuilt in the
+later scan described below; its inherited APK history finding required a
+separate source correction.
+
+The exact-head, non-publishing six-image run
+[#47190908786](https://github.com/scrolith-social/scrolith/actions/runs/47190908786)
+used root `08f3c7e0957cf643b06d5e90cd56e218dffb9d7f`, frontend gitlink
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`, Trivy 0.76.2, and refreshed
+vulnerability data. All six builds completed and all six unsuppressed scans
+ran. API, frontend, TLS bridge, and Redis had zero vulnerability,
+misconfiguration, or secret findings. ClamAV had zero vulnerabilities and
+secrets but one HIGH `DS-0025`; migrator had zero vulnerabilities and secrets
+but one LOW `DS-0026`. The scan gate failed and the OCI artifacts were not
+published. Redacted reports, SBOMs, provenance, and build metadata are retained
+as workflow artifacts; raw reports and private logs are not part of those
+artifacts.
+
+The ClamAV `DS-0025` is inherited from the exact official upstream image
+manifest `sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d`.
+Its image config history records `apk add` without `--no-cache`, followed by
+cache deletion in the same upstream layer. The derived Dockerfile's own package
+installation already uses `apk --repositories-file /dev/null add --no-cache`.
+The follow-up source change copies the same immutable upstream root filesystem
+into a `scratch` final stage. Because Docker `COPY` defaults ownership to root,
+it restores the non-root owners observed in the pinned OCI layers: `clamav`
+(`100:101`) on `/var/lib/clamav` and `/var/log/clamav`, plus `root:shadow`
+(`0:42`) on `/etc/shadow` and `/etc/shadow-`. It also restores the upstream
+PATH, UTC timezone, working directory, maintainer label, exposed ports, and one
+functional `clamdcheck.sh` health check. This is intended to remove the
+inherited command history while preserving runtime contents and behavior. It is
+not considered remediated until a fresh exact-source build and unsuppressed
+scan confirm the finding is absent and the ClamAV runtime smoke test passes.
+Docker's documented default ownership for `COPY` is root; see the
+[Dockerfile COPY reference](https://docs.docker.com/reference/dockerfile/#copy---chown).
 
 The migrator remains blocked by Trivy misconfiguration `DS-0026` (no
 `HEALTHCHECK`). It is a one-shot `prisma migrate deploy` container, not a
@@ -170,10 +201,12 @@ migration success or readiness and could report healthy after the process has
 exited. No dummy health check, suppression, or scanner-severity change is
 proposed. A security-policy decision is required on how this one-shot image
 should be evaluated. No technically valid zero-finding remediation has been
-identified. The current unsuppressed six-image scan therefore remains blocked
-on `DS-0026`; candidate image publication and deployment remain NO-GO until the
-security owner resolves the policy and the required exact-source image checks
-pass.
+identified. Run `#47190908786` remains blocked on both ClamAV `DS-0025` and
+migrator `DS-0026`. The proposed ClamAV history normalization must pass a fresh
+exact-source build, scan, and runtime smoke check. For the migrator, candidate
+image publication and deployment remain NO-GO until the security owner makes a
+documented policy decision or a technically valid remediation is established;
+no finding is suppressed.
 
 The official sources used for package review are the
 [Alpine v3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json),

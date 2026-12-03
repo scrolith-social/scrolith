@@ -1,10 +1,26 @@
-# Official ClamAV 1.4.7 linux/amd64 manifest digest. The immutable upstream
-# image is based on Alpine 3.24.4 and supplies brotli-libs 1.2.1-r0. Its image
-# config has one functional HEALTHCHECK (CMD-SHELL clamdcheck.sh), which pings
-# clamd on localhost:3310 after the signature-database startup delay. Keep that
-# inherited check; defining another HEALTHCHECK would replace it and caused the
-# duplicate-healthcheck finding in the prior derived image.
-FROM clamav/clamav:1.4.7@sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d
+# Keep the official, immutable ClamAV root filesystem and its upstream package
+# contents. The pinned image's config history records `apk add` without
+# `--no-cache` (followed by cache deletion in the same layer), which Trivy flags
+# as DS-0025. Copying the rootfs into a scratch final stage removes that inherited
+# build-command history; it does not remove or alter upstream files. Reapply the
+# upstream runtime metadata and its single functional ClamD health check below.
+FROM clamav/clamav:1.4.7@sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d AS clamav_upstream
+
+FROM scratch
+COPY --from=clamav_upstream / /
+
+# COPY materializes files as root. Restore the only non-root owners found in
+# the pinned upstream rootfs (clamav:clamav and root:shadow) before startup.
+USER root
+RUN chown -R clamav:clamav /var/lib/clamav /var/log/clamav \
+    && chown root:shadow /etc/shadow /etc/shadow-
+
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV TZ=Etc/UTC
+WORKDIR /
+LABEL maintainer="ClamAV bugs <clamav-bugs@external.cisco.com>"
+EXPOSE 3310/tcp 7357/tcp
+HEALTHCHECK --interval=30s --timeout=30s --start-period=6m --retries=3 CMD clamdcheck.sh
 
 # Pin updated Alpine v3.24 x86_64 APK archives by SHA-512 and verify their
 # official Alpine signatures through the trusted keyring inherited from the
