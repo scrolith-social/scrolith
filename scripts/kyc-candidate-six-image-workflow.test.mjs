@@ -491,13 +491,13 @@ test('image scan policy keeps full unsuppressed Trivy results and only allows th
   assert.match(workflow, /'scripts\/kyc-candidate-scan-policy\.mjs'/);
   assert.match(runbook, /DS-0026/);
   assert.match(runbook, /2027-03-04/);
-  assert.match(runbook, /no HEALTHCHECK would not provide a useful job outcome/i);
+  assert.match(runbook, /Docker HEALTHCHECK would not provide a useful job outcome/i);
 });
 
 test('ClamAV candidate image runs a bounded runtime and EICAR smoke against its exact OCI archive', () => {
   assert.match(builder, /if \[\[ "\$key" == 'clamav' \]\]; then[\s\S]*clamav-container-smoke\.txt/);
   assert.match(builder, /--network bridge --memory=4g --cpus=2/);
   assert.match(builder, /seq 1 720/);
-  assert.match(builder, /clamdscan --no-summary[\s\S]*clamav-eicar-test/);
+  assert.match(builder, /clamdscan --no-summary \/tmp\/kyc-eicar-test\.com/);
   assert.match(builder, /runtime_smoke_passed/);
 });
