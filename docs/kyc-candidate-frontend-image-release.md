@@ -4,10 +4,10 @@
 
 The manually dispatched workflow at `.github/workflows/kyc-candidate-frontend-image.yml` builds and publishes one frontend image for isolated KYC candidate testing. It does not deploy an app, change DNS or traffic, or enable AI settings.
 
-The workflow pins the approved candidate source:
+The workflow pins the exact PR #201 candidate source for isolated pre-merge acceptance:
 
-- Root source commit: `e97a565914263981dc838ca33462a8165399090f`
-- Frontend submodule commit: `48d807666e4d59477e931c5452dd6f80a8f9740f`
+- Root source commit: `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`
+- Frontend submodule commit: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`
 - Dockerfile: `deploy/docker/frontend.Dockerfile`
 - Build platform: `linux/amd64`
 
@@ -32,4 +32,4 @@ The workflow is `workflow_dispatch` only and both jobs require the canonical rep
 
 Record the workflow run URL, exact source commits, scan counts/findings, Trivy version and database timestamp, full registry digest, and OIDC/push outcome. Do not describe a scan as passing if any severity has findings or if a scan/report is missing.
 
-As of this documentation change, the updated workflow has **not** been dispatched. There is no scan result or published digest for `scrolithkycpr179cand20261203.azurecr.io`. This workflow only produces an image; candidate app deployment and authenticated KYC upload acceptance require their own reviewed infrastructure and operator steps.
+As of this documentation change, the updated workflow has **not** been dispatched. There is no scan result or published digest for `scrolithkycpr179cand20261203.azurecr.io`. This workflow only produces an image; it does not merge PR #201 or authorize production deployment. Candidate app deployment and authenticated KYC upload acceptance require their own reviewed infrastructure and operator steps.
