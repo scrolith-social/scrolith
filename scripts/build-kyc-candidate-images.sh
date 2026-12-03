@@ -28,8 +28,15 @@ actual_frontend_sha="$(git -C "$source_dir/geezle" rev-parse HEAD)"
 test "$actual_frontend_sha" = "$expected_frontend_sha"
 
 root_parents="$(git -C "$source_dir" show -s --format=%P "$expected_root_sha")"
-docker --version > "$evidence_dir/docker-version.txt"
+docker version --format 'client={{.Client.Version}} server={{.Server.Version}}' > "$evidence_dir/docker-version.txt"
 docker buildx version > "$evidence_dir/buildx-version.txt"
+set +e
+timeout 60s docker buildx inspect --bootstrap > "$private_dir/buildx-inspect.log" 2>&1
+buildkit_inspect_status=$?
+set -e
+printf 'buildkit_inspect_exit_code=%s\n' "$buildkit_inspect_status" > "$evidence_dir/buildkit-version.txt"
+awk -F': ' '/^BuildKit version:/ { print "buildkit_version=" $2; found=1 } END { if (!found) print "buildkit_version=unavailable" }' \
+  "$private_dir/buildx-inspect.log" >> "$evidence_dir/buildkit-version.txt"
 trivy --version > "$evidence_dir/trivy-version.txt"
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$evidence_dir/trivy-db-refresh-started-utc.txt"
 trivy --cache-dir "$cache_dir" image --download-db-only > "$private_dir/trivy-db-update.log" 2>&1
@@ -42,6 +49,71 @@ printf 'root_commit=%s\nroot_parents=%s\nfrontend_gitlink=%s\nfrontend_commit=%s
 
 failures=0
 private_files_retained=false
+if [[ "$buildkit_inspect_status" -ne 0 ]] || ! grep -Eq '^buildkit_version=v[0-9]' "$evidence_dir/buildkit-version.txt"; then
+  printf 'builder_diagnostics=incomplete\n' >> "$evidence_dir/buildkit-version.txt"
+  failures=1
+fi
+
+run_buildx_exporter_canary() {
+  local context="$private_dir/buildx-canary-context"
+  local metadata="$evidence_dir/buildx-canary-metadata.json"
+  local log="$private_dir/buildx-canary-build.log"
+  local summary_path="$evidence_dir/buildx-canary-build-failure.json"
+  local local_tag="kyc-buildx-canary:${run_id}-${run_attempt}"
+  local status image_id
+  local -a args=(buildx build --platform linux/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file "$metadata")
+
+  mkdir -p "$context"
+  chmod 700 "$context"
+  cat > "$context/Dockerfile" <<'DOCKERFILE'
+FROM --platform=linux/amd64 alpine:3.24.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
+RUN printf 'buildx exporter and provenance canary\n' > /buildx-canary.txt
+DOCKERFILE
+  args+=(--tag "$local_tag" --file "$context/Dockerfile" "$context")
+
+  set +e
+  timeout 90s docker "${args[@]}" > "$log" 2>&1
+  status=$?
+  set -e
+  printf 'build_exit_code=%s\n' "$status" > "$evidence_dir/buildx-canary-status.txt"
+  if [[ "$status" -ne 0 ]]; then
+    if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
+      --image buildx-canary --command-category buildx-build --exit-code "$status" \
+      --log-file "$log" --output "$summary_path" > "$private_dir/buildx-canary-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
+      rm -f -- "$summary_path"
+      printf '{"schemaVersion":1,"image":"buildx-canary","commandCategory":"buildx-build","exitCode":%s,"classification":"summary-generation-failed"}\n' \
+        "$status" > "$summary_path"
+    fi
+    chmod 600 "$summary_path"
+    echo 'The public Buildx exporter/provenance canary failed; its allowlisted classification is in the evidence artifact. Raw diagnostics remain private on the ephemeral runner.' >&2
+    failures=1
+    return 0
+  fi
+
+  if [[ ! -s "$metadata" ]]; then
+    printf 'build_metadata=missing\n' >> "$evidence_dir/buildx-canary-status.txt"
+    echo 'The public Buildx canary completed without metadata; shared exporter/provenance validation failed.' >&2
+    failures=1
+    return 0
+  fi
+  if ! image_id="$(docker image inspect --format '{{.Id}}' "$local_tag" 2>"$private_dir/buildx-canary-image-inspect.log")"; then
+    printf 'local_image_config_digest=unavailable\n' >> "$evidence_dir/buildx-canary-status.txt"
+    echo 'The Buildx canary image could not be inspected; diagnostics remain private on the ephemeral runner.' >&2
+    failures=1
+    return 0
+  fi
+  if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf 'local_image_config_digest=invalid\n' >> "$evidence_dir/buildx-canary-status.txt"
+    echo 'The public Buildx canary did not produce a valid local image config digest.' >&2
+    failures=1
+    return 0
+  fi
+  printf 'build_metadata=present\nlocal_image_config_digest=%s\n' "$image_id" \
+    >> "$evidence_dir/buildx-canary-status.txt"
+  docker image rm "$local_tag" > "$private_dir/buildx-canary-cleanup.log" 2>&1 || true
+}
+
+run_buildx_exporter_canary
 
 scan_report() {
   local name="$1" raw_path="$2" log_path="$3" summary_path="$4"

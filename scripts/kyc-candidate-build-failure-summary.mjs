@@ -10,6 +10,7 @@ const images = new Set([
   'clamav',
   'clamav-tls-bridge',
   'redis',
+  'buildx-canary',
 ]);
 const commandCategories = new Set(['buildx-build', 'container-smoke']);
 

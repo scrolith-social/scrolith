@@ -62,6 +62,21 @@ test('build job passes the evidence directory variable required by the image bui
   assert.ok(!buildJob.includes('BUILD_EVIDENCE_DIR=%s'));
   assert.ok(builder.includes('${EVIDENCE_DIR:?EVIDENCE_DIR is required}'));
 });
+
+test('the credential-free build records the active builder and exercises its exporter/provenance options with a public canary first', () => {
+  assert.match(builder, /docker version --format 'client=\{\{\.Client\.Version\}\} server=\{\{\.Server\.Version\}\}'/);
+  assert.match(builder, /docker buildx version > "\$evidence_dir\/buildx-version\.txt"/);
+  assert.match(builder, /docker buildx inspect --bootstrap > "\$private_dir\/buildx-inspect\.log"/);
+  assert.match(builder, /BuildKit version:.*print "buildkit_version=/s);
+  assert.match(builder, /buildkit_inspect_status.*grep -Eq '\^buildkit_version=v/);
+  assert.match(builder, /FROM --platform=linux\/amd64 alpine:3\.24\.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b/);
+  assert.match(builder, /local -a args=\(buildx build --platform linux\/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file/);
+  assert.match(builder, /buildx-canary-build\.log/);
+  assert.match(builder, /--image buildx-canary --command-category buildx-build/);
+  assert.match(builder, /buildx-canary-metadata\.json/);
+  assert.match(builder, /run_buildx_exporter_canary\n\nscan_report/);
+  assert.ok(builder.indexOf('run_buildx_exporter_canary') < builder.indexOf('build_and_scan_image api'));
+});
 test('build-and-scan has no cloud identity or secrets and retains redacted scan evidence and exact-run image archives', () => {
   const start = workflow.indexOf('  build-and-scan:\n');
   const end = workflow.indexOf('  publish-candidate-images:\n', start);

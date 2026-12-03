@@ -56,6 +56,21 @@ test('container smoke summaries contain only a fixed category and safe classific
   assert.doesNotMatch(JSON.stringify(summary), /private\/runner|connection refused/i);
 });
 
+test('the public Buildx canary accepts the shared build category and emits no private diagnostic text', () => {
+  const privateDetail = 'CANARY_PRIVATE_BUILDKIT_DETAIL /runner/private/buildx.log';
+  const summary = summarizeBuildFailure({
+    image: 'buildx-canary',
+    commandCategory: 'buildx-build',
+    exitCode: 1,
+    logText: privateDetail,
+  });
+
+  assert.equal(summary.image, 'buildx-canary');
+  assert.equal(summary.commandCategory, 'buildx-build');
+  assert.equal(summary.classification, 'unclassified-build-failure');
+  assert.doesNotMatch(JSON.stringify(summary), /CANARY_PRIVATE|runner\/private|buildx\.log/);
+});
+
 test('CLI writes only the allowlisted summary and fails without echoing private diagnostics', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'kyc-build-summary-test-'));
   const logFile = path.join(directory, 'private-build.log');
