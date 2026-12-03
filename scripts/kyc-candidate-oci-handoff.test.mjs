@@ -13,7 +13,7 @@ const columns = [
 ];
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
-function createHandoff({ findingsFor } = {}) {
+function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'kyc-oci-handoff-'));
   const evidenceDir = join(root, 'evidence');
   const archiveDir = join(root, 'archives');
@@ -59,10 +59,16 @@ function createHandoff({ findingsFor } = {}) {
         configDigest,
       },
     }));
-    writeFileSync(join(evidenceDir, `${key}-buildx-metadata.json`), JSON.stringify({
+    const metadata = {
       'containerimage.digest': indexDigest,
-      'containerimage.config.digest': configDigest,
-    }));
+      'containerimage.descriptor': { digest: indexDigest, mediaType: 'application/vnd.oci.image.index.v1+json' },
+    };
+    if (!omitBuildxConfig) {
+      metadata['containerimage.config.digest'] = wrongBuildxConfig && key === 'api'
+        ? `sha256:${'0'.repeat(64)}`
+        : configDigest;
+    }
+    writeFileSync(join(evidenceDir, `${key}-buildx-metadata.json`), JSON.stringify(metadata));
 
     rows.push([
       key, repository, `kyc-candidate-local:${key}-12345-1-eee4fa18`, archiveSha,
@@ -79,6 +85,24 @@ test('publisher handoff accepts exactly six archives bound to zero-finding scans
   const fixture = createHandoff();
   try {
     assert.deepEqual(await validateHandoff(fixture.evidenceDir, fixture.archiveDir), { validatedImages: 6 });
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff accepts OCI Buildx metadata when the optional config digest field is absent', async () => {
+  const fixture = createHandoff({ omitBuildxConfig: true });
+  try {
+    assert.deepEqual(await validateHandoff(fixture.evidenceDir, fixture.archiveDir), { validatedImages: 6 });
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects a present Buildx config digest that conflicts with the archive identity', async () => {
+  const fixture = createHandoff({ wrongBuildxConfig: true });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }

@@ -280,6 +280,8 @@ test('OCI archive validation binds layer digests and Buildx provenance descripto
   assert.match(ociArchiveValidator, /OCI image index must contain exactly one linux\/amd64 image/);
   assert.match(ociArchiveValidator, /Buildx attestation manifest/);
   assert.match(ociArchiveValidator, /OCI descriptor blob integrity check failed/);
+  assert.match(ociArchiveValidator, /buildx_config_digest is not None and buildx_config_digest != config_digest/);
+  assert.match(ociArchiveValidator, /buildx_descriptor is not None/);
   assert.match(ociArchiveValidator, /archiveSha256/);
   assert.match(ociArchiveValidator, /configDigest/);
 });

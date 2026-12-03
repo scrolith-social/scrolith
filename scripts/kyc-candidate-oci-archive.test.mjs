@@ -42,7 +42,7 @@ function makeArchive(archivePath, layoutPath) {
   throw new Error('Python 3 is required to create the OCI archive test fixture');
 }
 
-function createArchive(root, { corruptLayer = false } = {}) {
+function createArchive(root, { corruptLayer = false, omitConfigMetadata = false, wrongConfigMetadata = false } = {}) {
   const layout = join(root, 'oci-layout-dir');
   mkdirSync(layout, { recursive: true });
   writeFileSync(join(layout, 'oci-layout'), JSON.stringify({ imageLayoutVersion: '1.0.0' }));
@@ -95,10 +95,19 @@ function createArchive(root, { corruptLayer = false } = {}) {
   const indexBytes = Buffer.from(JSON.stringify(index));
   writeFileSync(join(layout, 'index.json'), indexBytes);
   const metadataPath = join(root, 'buildx-metadata.json');
-  writeFileSync(metadataPath, JSON.stringify({
+  const metadata = {
     'containerimage.digest': `sha256:${sha256(indexBytes)}`,
-    'containerimage.config.digest': config.digest,
-  }));
+    'containerimage.descriptor': {
+      digest: `sha256:${sha256(indexBytes)}`,
+      mediaType: 'application/vnd.oci.image.index.v1+json',
+    },
+  };
+  if (!omitConfigMetadata) {
+    metadata['containerimage.config.digest'] = wrongConfigMetadata
+      ? `sha256:${'0'.repeat(64)}`
+      : config.digest;
+  }
+  writeFileSync(metadataPath, JSON.stringify(metadata));
 
   if (corruptLayer) {
     writeFileSync(join(layout, 'blobs', 'sha256', layer.digest.slice('sha256:'.length)), 'tampered-layer');
@@ -145,6 +154,32 @@ test('OCI archive validator rejects blob tampering without echoing file content 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /^OCI archive validation failed; details are omitted\.\r?\n$/);
     assert.doesNotMatch(result.stderr, /candidate\.oci\.tar|synthetic|tampered-layer|C:\\/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator accepts Buildx OCI metadata that omits the optional config digest', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-no-config-metadata-'));
+  try {
+    const fixture = createArchive(temp, { omitConfigMetadata: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.equal(result.status, 0, result.stderr);
+    const identity = JSON.parse(result.stdout);
+    assert.equal(identity.buildxConfigDigest, null);
+    assert.equal(identity.configDigest, fixture.configDigest);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive validator rejects a present Buildx config digest that differs from the verified archive config', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-wrong-config-metadata-'));
+  try {
+    const fixture = createArchive(temp, { wrongConfigMetadata: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /^OCI archive validation failed; details are omitted\.\r?\n$/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

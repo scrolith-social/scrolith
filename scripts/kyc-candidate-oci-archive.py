@@ -133,13 +133,19 @@ def main() -> int:
         metadata = json.load(metadata_file)
     buildx_digest = metadata.get("containerimage.digest")
     buildx_config_digest = metadata.get("containerimage.config.digest")
+    buildx_descriptor = metadata.get("containerimage.descriptor")
     index_digest = "sha256:" + hashlib.sha256(index_bytes).hexdigest()
     platform_digest = platform["digest"]
     config_digest = config["digest"]
     if buildx_digest not in (index_digest, platform_digest):
         fail("Buildx metadata digest does not identify the OCI index or platform manifest")
-    if buildx_config_digest != config_digest:
+    if buildx_config_digest is not None and buildx_config_digest != config_digest:
         fail("Buildx metadata config digest differs from the OCI archive")
+    if buildx_descriptor is not None and (
+        not isinstance(buildx_descriptor, dict)
+        or buildx_descriptor.get("digest") not in (index_digest, platform_digest)
+    ):
+        fail("Buildx metadata descriptor does not identify the OCI index or platform manifest")
 
     result = {
         "schemaVersion": 1,

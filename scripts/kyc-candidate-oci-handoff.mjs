@@ -71,8 +71,11 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
       provenance?.artifact?.platformManifestDigest !== row.platform_manifest_digest ||
       provenance?.artifact?.configDigest !== row.config_digest) fail();
   const metadata = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-buildx-metadata.json`), 'utf8'));
-  if (metadata['containerimage.config.digest'] !== row.config_digest ||
+  if ((metadata['containerimage.config.digest'] !== undefined &&
+       metadata['containerimage.config.digest'] !== row.config_digest) ||
       ![row.index_digest, row.platform_manifest_digest].includes(metadata['containerimage.digest'])) fail();
+  const descriptorDigest = metadata['containerimage.descriptor']?.digest;
+  if (descriptorDigest !== undefined && ![row.index_digest, row.platform_manifest_digest].includes(descriptorDigest)) fail();
 }
 
 export async function validateHandoff(evidenceDir, archiveDir) {

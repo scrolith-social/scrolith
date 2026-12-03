@@ -87,6 +87,26 @@ builds, archive validations, runtime smoke, scans, and SBOM generation remain
 the release gates. The workflow must still complete a fresh exact-head run
 before any image is considered validated.
 
+### OCI metadata validation follow-up — run 47078454502
+
+The first exact-head run after the exporter change built all six OCI archives
+successfully, but the archive validator rejected each before image scanning.
+The redacted Buildx metadata artifact for all six builds identified an
+`application/vnd.oci.image.index.v1+json` descriptor whose digest matched
+`containerimage.digest`; it did not include `containerimage.config.digest`.
+The initial validator incorrectly required that optional metadata field even
+though it independently verifies the archive index, platform manifest, config
+blob digest, every layer digest, and Buildx attestation blobs. Consequently no
+image scan or SBOM completed, and the protected publisher was skipped. This
+was a validator compatibility defect, not a reported image vulnerability.
+
+The follow-up accepts absent config-digest metadata while continuing to verify
+the config descriptor and blob from the OCI archive. If Buildx supplies the
+optional config digest or descriptor digest, it must match the independently
+verified archive identity. This correction still requires a fresh exact-head
+six-image build, unsuppressed scan, SBOM, and Redis runtime-smoke run; the
+failed run is not scan evidence.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and
