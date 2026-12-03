@@ -20,7 +20,9 @@ ENV TZ=Etc/UTC
 WORKDIR /
 LABEL maintainer="ClamAV bugs <clamav-bugs@external.cisco.com>"
 EXPOSE 3310/tcp 7357/tcp
-HEALTHCHECK --interval=30s --timeout=30s --start-period=6m --retries=3 CMD clamdcheck.sh
+# The bounded candidate probe confirmed 127.0.0.1 answers PING while the upstream localhost check fails.
+# Use the same PING/PONG protocol over IPv4 loopback explicitly.
+HEALTHCHECK --interval=30s --timeout=30s --start-period=6m --retries=3 CMD ["/bin/sh", "-ec", "echo PING | nc -w 5 127.0.0.1 3310 | grep -qx PONG"]
 
 # Pin updated Alpine v3.24 x86_64 APK archives by SHA-512 and verify their
 # official Alpine signatures through the trusted keyring inherited from the

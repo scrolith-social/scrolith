@@ -82,10 +82,11 @@ test('ClamAV APKs are pinned to official Alpine v3.24 artifacts and signature ch
 
 test('ClamAV TCP startup retains upstream OCI runtime metadata and one functional health check', () => {
   assert.equal((dockerfile.match(/^\s*HEALTHCHECK\b/gm) ?? []).length, 1);
-  assert.match(
-    dockerfile,
-    /^HEALTHCHECK --interval=30s --timeout=30s --start-period=6m --retries=3 CMD clamdcheck\.sh$/m,
+  assert.ok(
+    dockerfile.includes('HEALTHCHECK --interval=30s --timeout=30s --start-period=6m --retries=3 CMD ["/bin/sh", "-ec", "echo PING | nc -w 5 127.0.0.1 3310 | grep -qx PONG"]'),
+    'the health check must use the verified IPv4 loopback PING/PONG endpoint',
   );
+  assert.doesNotMatch(dockerfile, /CMD clamdcheck\.sh/);
   assert.match(dockerfile, /^ENV PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin$/m);
   assert.match(dockerfile, /^ENV TZ=Etc\/UTC$/m);
   assert.match(dockerfile, /^WORKDIR \/$/m);
