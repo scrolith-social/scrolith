@@ -11,13 +11,46 @@ from pathlib import PurePosixPath
 
 
 class ValidationError(ValueError):
-    def __init__(self, classification: str) -> None:
+    def __init__(self, classification: str, details: str | None = None) -> None:
         super().__init__(classification)
         self.classification = classification
+        self.details = details
 
 
-def fail(classification: str) -> None:
-    raise ValidationError(classification)
+def fail(classification: str, details: str | None = None) -> None:
+    raise ValidationError(classification, details)
+
+
+def media_type_class(value: object) -> str:
+    if not isinstance(value, str):
+        return "other"
+    return {
+        "application/vnd.oci.image.manifest.v1+json": "oci_manifest",
+        "application/vnd.oci.image.index.v1+json": "oci_index",
+        "application/vnd.docker.distribution.manifest.v2+json": "docker_manifest",
+        "application/vnd.docker.distribution.manifest.list.v2+json": "docker_index",
+    }.get(value, "other")
+
+
+def artifact_type_class(value: object) -> str:
+    if value is None:
+        return "none"
+    if not isinstance(value, str):
+        return "other"
+    if value == "application/vnd.docker.attestation.manifest.v1+json":
+        return "docker_attestation"
+    return "other"
+
+
+def annotation_class(descriptor: dict) -> str:
+    annotations = descriptor.get("annotations")
+    if not isinstance(annotations, dict):
+        return "none"
+    if annotations.get("vnd.docker.reference.type") == "attestation-manifest":
+        return "legacy_attestation"
+    if "vnd.docker.reference.type" not in annotations:
+        return "none"
+    return "other"
 
 
 def sha256_stream(stream) -> tuple[str, int]:
@@ -120,7 +153,25 @@ def main() -> int:
             config = manifest.get("config")
             layers = manifest.get("layers")
             if not isinstance(config, dict) or not isinstance(layers, list):
-                fail("platform_manifest_malformed")
+                if isinstance(manifest.get("manifests"), list):
+                    shape = "nested_index"
+                elif config is None and layers is None:
+                    shape = "config_and_layers_missing"
+                elif config is None:
+                    shape = "config_missing"
+                elif layers is None:
+                    shape = "layers_missing"
+                else:
+                    shape = "fields_wrong_type"
+                details = (
+                    f"descriptor_media={media_type_class(descriptor.get('mediaType'))};"
+                    f"manifest_media={media_type_class(manifest.get('mediaType'))};"
+                    f"descriptor_artifact={artifact_type_class(descriptor.get('artifactType'))};"
+                    f"manifest_artifact={artifact_type_class(manifest.get('artifactType'))};"
+                    f"annotation={annotation_class(descriptor)};shape={shape};"
+                    f"subject={'present' if isinstance(manifest.get('subject'), dict) else 'absent'}"
+                )
+                fail("platform_manifest_malformed", details)
             config_bytes = descriptor_blob(archive, members, config)
             image_config = json.loads(config_bytes)
             if not isinstance(image_config, dict):
@@ -208,6 +259,8 @@ if __name__ == "__main__":
             f"OCI archive validation failed; classification={error.classification}.",
             file=sys.stderr,
         )
+        if error.details is not None:
+            print(f"OCI archive validation details; {error.details}.", file=sys.stderr)
         raise SystemExit(1)
     except json.JSONDecodeError:
         print("OCI archive validation failed; classification=json_invalid.", file=sys.stderr)

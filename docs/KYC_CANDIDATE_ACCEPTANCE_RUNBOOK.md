@@ -138,6 +138,24 @@ is evidence of a clean scan. The next exact-head run must complete every image
 scan, SBOM, provenance check, and the Redis archive runtime-smoke check before
 the source can be considered validated.
 
+### OCI descriptor shape follow-up - run 47085737043
+
+[Run 47085737043](https://github.com/scrolith-social/scrolith/actions/runs/47085737043)
+rebuilt all six images successfully, but each archive validator stopped at
+`platform_manifest_malformed`. The redacted evidence contains the safe failure
+classification and successful build exit codes, but not the manifest shape
+needed to tell whether the referenced object is a nested index or another OCI
+form. No Trivy scan, SBOM generation, or Redis runtime smoke completed; the
+publisher remained skipped. The archive structure must not be inferred from
+this failure.
+
+The follow-up adds a private-log parser that emits only enumerated descriptor
+media type, artifact type, annotation category, shape category, and subject
+presence into the redacted evidence artifact. It never copies descriptor values,
+paths, or raw diagnostics. This is diagnostic only. A new exact-head six-image
+run must establish the shape before changing archive validation. Build success
+is not a scan pass.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and

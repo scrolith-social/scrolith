@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { summarizeOciFailure } from './kyc-candidate-oci-failure-summary.mjs';
 
 const helperPath = fileURLToPath(new URL('./kyc-candidate-oci-archive.py', import.meta.url));
+const failureSummaryPath = fileURLToPath(new URL('./kyc-candidate-oci-failure-summary.mjs', import.meta.url));
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
 function writeBlob(layout, value) {
@@ -52,6 +54,7 @@ function createArchive(root, {
   omitAttestationAnnotations = false,
   wrongArtifactType = false,
   wrongAttestationSubject = false,
+  nestedIndexManifest = false,
   configOs = 'linux',
   configArchitecture = 'amd64',
 } = {}) {
@@ -62,7 +65,11 @@ function createArchive(root, {
   const config = writeJsonBlob(layout, { architecture: configArchitecture, os: configOs, config: {} });
   const layerBytes = Buffer.from('synthetic-image-layer');
   const layer = writeBlob(layout, layerBytes);
-  const manifest = writeJsonBlob(layout, {
+  const manifest = writeJsonBlob(layout, nestedIndexManifest ? {
+    schemaVersion: 2,
+    mediaType: 'application/vnd.oci.image.index.v1+json',
+    manifests: [],
+  } : {
     schemaVersion: 2,
     mediaType: 'application/vnd.oci.image.manifest.v1+json',
     config: {
@@ -286,6 +293,84 @@ test('OCI archive validator rejects a present Buildx config digest that differs 
     const result = runValidator(fixture.archivePath, fixture.metadataPath);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /^OCI archive validation failed; classification=buildx_metadata_config_digest_mismatch\.\r?\n$/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI archive failure diagnostics expose only allowlisted descriptor shape categories', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-archive-shape-'));
+  try {
+    const fixture = createArchive(temp, { nestedIndexManifest: true });
+    const result = runValidator(fixture.archivePath, fixture.metadataPath);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stderr.split(/\r?\n/)[0],
+      'OCI archive validation failed; classification=platform_manifest_malformed.');
+    const summary = summarizeOciFailure({ image: 'api', logText: result.stderr });
+    assert.deepEqual(summary, {
+      schemaVersion: 1,
+      image: 'api',
+      status: 'failed',
+      classification: 'platform_manifest_malformed',
+      safeShape: {
+        descriptorMedia: 'oci_manifest',
+        manifestMedia: 'oci_index',
+        descriptorArtifact: 'none',
+        manifestArtifact: 'none',
+        annotation: 'none',
+        shape: 'nested_index',
+        subject: 'absent',
+      },
+    });
+    assert.doesNotMatch(JSON.stringify(summary), /candidate\.oci\.tar|C:\\|synthetic-image-layer/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('OCI failure summarizer rejects arbitrary descriptor values and never copies private log text', () => {
+  const privateMarker = 'SYNTHETIC_PRIVATE_DESCRIPTOR_AND_PATH';
+  const summary = summarizeOciFailure({
+    image: 'redis',
+    logText: [
+      'OCI archive validation failed; classification=platform_manifest_malformed.',
+      `OCI archive validation details; descriptor_media=${privateMarker};manifest_media=oci_index;descriptor_artifact=none;manifest_artifact=none;annotation=none;shape=nested_index;subject=absent.`,
+      `private diagnostic ${privateMarker} D:\\private\\runner.log`,
+    ].join('\n'),
+  });
+  assert.deepEqual(summary, {
+    schemaVersion: 1,
+    image: 'redis',
+    status: 'failed',
+    classification: 'platform_manifest_malformed',
+  });
+  assert.doesNotMatch(JSON.stringify(summary), /SYNTHETIC_PRIVATE|private\\runner|D:/);
+});
+
+test('OCI failure summary CLI writes redacted shape evidence without stdout or stderr', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'kyc-oci-failure-summary-'));
+  try {
+    const logPath = join(temp, 'private-validation.log');
+    const outputPath = join(temp, 'public-summary.json');
+    writeFileSync(logPath, [
+      'OCI archive validation failed; classification=platform_manifest_malformed.',
+      'OCI archive validation details; descriptor_media=oci_manifest;manifest_media=oci_index;descriptor_artifact=none;manifest_artifact=none;annotation=none;shape=nested_index;subject=absent.',
+      'SYNTHETIC_PRIVATE_DATA /private/runner/archive.tar',
+    ].join('\n'), { mode: 0o600 });
+    const result = spawnSync(process.execPath, [
+      failureSummaryPath,
+      '--image', 'frontend',
+      '--log-file', logPath,
+      '--output', outputPath,
+    ], { encoding: 'utf8' });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
+    const output = readFileSync(outputPath, 'utf8');
+    assert.match(output, /"classification": "platform_manifest_malformed"/);
+    assert.match(output, /"shape": "nested_index"/);
+    assert.doesNotMatch(output, /SYNTHETIC_PRIVATE_DATA|private\/runner|archive\.tar/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

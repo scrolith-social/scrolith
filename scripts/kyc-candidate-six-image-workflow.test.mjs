@@ -61,6 +61,7 @@ test('the build checks out the exact PR 201 root and frontend pin with checkout 
   const imageBuild = builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api'));
   assert.doesNotMatch(imageBuild, /--load/);
   assert.match(imageBuild, /kyc-candidate-oci-archive\.py/);
+  assert.match(imageBuild, /kyc-candidate-oci-failure-summary\.mjs/);
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
 });
@@ -288,7 +289,11 @@ test('OCI archive validation derives the platform from verified config and binds
   assert.match(ociArchiveValidator, /buildx_config_digest is not None and buildx_config_digest != config_digest/);
   assert.match(ociArchiveValidator, /buildx_descriptor is not None/);
   assert.match(ociArchiveValidator, /classification=\{error\.classification\}/);
-  assert.match(builder, /validation_classification[\s\S]{0,300}oci-archive-validation\.log/);
+  assert.match(ociArchiveValidator, /descriptor_media=\{media_type_class/);
+  assert.match(ociArchiveValidator, /manifest_artifact=\{artifact_type_class/);
+  assert.match(ociArchiveValidator, /shape=\{shape\}/);
+  assert.match(workflow, /scripts\/kyc-candidate-oci-failure-summary\.mjs/);
+  assert.match(builder, /kyc-candidate-oci-failure-summary\.mjs[\s\S]{0,250}oci-archive-validation\.log/);
   assert.match(builder, /OCI archive validation failed \(\$validation_classification\); details remain private/);
   assert.match(ociArchiveValidator, /archiveSha256/);
   assert.match(ociArchiveValidator, /configDigest/);
@@ -307,8 +312,10 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /47062208591/);
   assert.match(runbook, /47080551740/);
   assert.match(runbook, /47084314845/);
+  assert.match(runbook, /47085737043/);
   assert.match(runbook, /oci_platform_descriptor_count_invalid/);
   assert.match(runbook, /buildx_attestation_descriptor_missing/);
+  assert.match(runbook, /descriptor\s+media type, artifact type, annotation category, shape category, and subject/);
   assert.match(runbook, /artifactType/);
   assert.match(runbook, /load-and-max-provenance-interaction/);
   assert.match(runbook, /type=oci,dest=/);
