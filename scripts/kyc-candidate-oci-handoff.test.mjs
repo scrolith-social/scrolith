@@ -13,7 +13,7 @@ const columns = [
 ];
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
-function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false, wrongScanInputDigest = false } = {}) {
+function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false, wrongScanInputDigest = false, wrongScanInputReference = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'kyc-oci-handoff-'));
   const evidenceDir = join(root, 'evidence');
   const archiveDir = join(root, 'archives');
@@ -70,20 +70,25 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     }
     writeFileSync(join(evidenceDir, `${key}-buildx-metadata.json`), JSON.stringify(metadata));
 
+    const localTag = `kyc-candidate-local:${key}-12345-1-eee4fa18`;
     const scanInputIdentityPath = join(evidenceDir, `${key}-scan-input-identity.json`);
     writeFileSync(scanInputIdentityPath, JSON.stringify({
       schemaVersion: 1,
       inputType: 'oci-layout-directory',
+      reference: wrongScanInputReference && key === 'api'
+        ? 'another-image-tag'
+        : localTag.slice('kyc-candidate-local:'.length),
       archiveSha256: archiveSha,
       platformManifestDigest: platformDigest,
       scanInputManifestDigest: wrongScanInputDigest && key === 'api'
         ? `sha256:${'0'.repeat(64)}`
         : platformDigest,
+      ociLayoutIndexSha256: digest(`${key}:layout-index`),
     }));
     const scanInputIdentitySha = digest(readFileSync(scanInputIdentityPath));
 
     rows.push([
-      key, repository, `kyc-candidate-local:${key}-12345-1-eee4fa18`, archiveSha,
+      key, repository, localTag, archiveSha,
       indexDigest, platformDigest, configDigest, key === 'redis'
         ? 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446'
         : 'none', `${key}.tar`, sbomSha, summarySha, scanInputIdentitySha,
@@ -132,6 +137,15 @@ test('publisher handoff rejects a changed archive after its build and scan evide
 
 test('publisher handoff rejects an OCI scan layout whose manifest differs from the archive platform digest', async () => {
   const fixture = createHandoff({ wrongScanInputDigest: true });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects a scan-input tag that differs from the built archive tag', async () => {
+  const fixture = createHandoff({ wrongScanInputReference: true });
   try {
     await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
   } finally {

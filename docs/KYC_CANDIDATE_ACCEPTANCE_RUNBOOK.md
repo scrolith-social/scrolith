@@ -265,6 +265,32 @@ run must produce all six redacted reports and SBOMs to close the gate.
 
 Reference: [Trivy v0.76 container-image input formats](https://trivy.dev/docs/v0.76/guide/target/container_image/).
 
+### OCI layout inspection follow-up — run 47099424719
+
+[Run 47099424719](https://github.com/scrolith-social/scrolith/actions/runs/47099424719)
+verified the source gate and built all six pinned images successfully. The
+archive/provenance checks completed and Redis archive smoke passed with the
+expected health and non-root user. Skopeo copied each archive into its OCI
+layout, but the subsequent `skopeo inspect --raw` step failed for all six.
+The runner's private stderr was not retained in the artifacts, so the reason
+for that command failure is unknown. Trivy did not run on the images; there are
+no image findings or SBOM results from this run. Dockerfile configuration and
+source secret scans completed, and the protected publisher was skipped.
+
+The builder now validates the OCI layout directly: it locates the single
+reference annotation, requires its descriptor digest to equal the validated
+archive's linux/amd64 platform-manifest digest, and verifies the manifest blob
+size and SHA-256, the OCI layout marker, and every referenced config/layer
+blob's size and SHA-256 before passing the named layout image to Trivy and
+CycloneDX. The identity record binds the archive hash, reference, layout
+index, and manifest digest; the protected publisher checks this record and the
+same archive hash before registry authentication, then publishes the original
+OCI archive and verifies the immutable registry index/config digests. This
+scans the exact image content selected from that archive while preserving its
+provenance metadata for publication. It avoids relying on the failed
+inspection command without attributing an unobserved Skopeo cause. A fresh
+exact-head run must still complete all six image scans and SBOMs.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and

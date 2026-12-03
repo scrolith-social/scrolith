@@ -58,9 +58,11 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (await sha256File(scanInputPath) !== row.scan_input_identity_sha256) fail();
   const scanInput = JSON.parse(await readFile(scanInputPath, 'utf8'));
   if (scanInput?.schemaVersion !== 1 || scanInput?.inputType !== 'oci-layout-directory' ||
+      scanInput?.reference !== row.local_tag.slice('kyc-candidate-local:'.length) ||
       scanInput?.archiveSha256 !== row.archive_sha256 ||
       scanInput?.platformManifestDigest !== row.platform_manifest_digest ||
-      scanInput?.scanInputManifestDigest !== row.platform_manifest_digest) fail();
+      scanInput?.scanInputManifestDigest !== row.platform_manifest_digest ||
+      !/^[a-f0-9]{64}$/.test(scanInput?.ociLayoutIndexSha256 ?? '')) fail();
 
   const summaryPath = resolve(evidenceDir, `${expectedKey}-image-redacted.json`);
   if (await sha256File(summaryPath) !== row.scan_summary_sha256) fail();

@@ -24,6 +24,7 @@ const repositories = [
 const workflow = (await read('../.github/workflows/kyc-candidate-six-image-release.yml')).replace(/\r\n/g, '\n');
 const builder = (await read('./build-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
 const ociArchiveValidator = await read('./kyc-candidate-oci-archive.py');
+const ociLayoutValidator = await read('./kyc-candidate-oci-layout.mjs');
 const ociHandoff = await read('./kyc-candidate-oci-handoff.mjs');
 const buildxDiagnostics = await read('./kyc-candidate-buildx-diagnostics.mjs');
 const buildxDiagnosticsTests = await read('./kyc-candidate-buildx-diagnostics.test.mjs');
@@ -61,7 +62,10 @@ test('the build checks out the exact PR 201 root and frontend pin with checkout 
   const imageBuild = builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api'));
   assert.doesNotMatch(imageBuild, /--load/);
   assert.match(imageBuild, /kyc-candidate-oci-archive\.py/);
+  assert.match(imageBuild, /kyc-candidate-oci-layout\.mjs/);
   assert.match(imageBuild, /kyc-candidate-oci-failure-summary\.mjs/);
+  assert.match(workflow, /'scripts\/kyc-candidate-oci-layout\.mjs'/);
+  assert.match(workflow, /'scripts\/kyc-candidate-oci-layout\.test\.mjs'/);
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
 });
@@ -93,9 +97,15 @@ test('the credential-free build records the exporter canary and builds release i
   assert.match(builder, /local -a build_args=\(buildx build --platform linux\/amd64 --pull --no-cache --provenance=mode=max[\s\\\n]+--metadata-file "\$metadata" --output "type=oci,dest=\$output_archive"\)/);
   assert.doesNotMatch(builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api')), /--load/);
   assert.match(builder, /skopeo copy --preserve-digests --override-os linux --override-arch amd64[\s\S]*"oci-archive:\$output_archive:\$oci_tag" "oci:\$scan_layout:\$oci_tag"/);
-  assert.match(builder, /skopeo inspect --raw "\$scan_input"/);
-  assert.match(builder, /scan_manifest_digest.*platform_manifest_digest/);
-  assert.match(builder, /inputType:"oci-layout-directory"/);
+  assert.match(builder, /kyc-candidate-oci-layout\.mjs"[\s\\\n]+"\$scan_layout" "\$oci_tag" "\$platform_manifest_digest" "\$archive_sha256"/);
+  assert.match(ociLayoutValidator, /org\.opencontainers\.image\.ref\.name/);
+  assert.match(ociLayoutValidator, /descriptor\.digest !== expectedManifestDigest/);
+  assert.match(ociLayoutValidator, /manifestBytes\.length !== descriptor\.size/);
+  assert.match(ociLayoutValidator, /imageLayoutVersion !== '1\.0\.0'/);
+  assert.match(ociLayoutValidator, /await validateBlob\(layoutDirectory, manifest\.config\)/);
+  assert.match(ociLayoutValidator, /for \(const layer of manifest\.layers\) await validateBlob/);
+  assert.match(ociLayoutValidator, /hash\.digest\('hex'\).*descriptor\.digest/);
+  assert.match(ociLayoutValidator, /scanInputManifestDigest: descriptor\.digest/);
   assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$scan_input" --skip-db-update[\s\S]*--output "\$raw_report"/);
   assert.match(builder, /trivy --cache-dir "\$cache_dir" image --input "\$scan_input" --skip-db-update[\s\S]*--format cyclonedx --output "\$sbom_path"/);
   assert.doesNotMatch(builder, /trivy --cache-dir "\$cache_dir" image --input "\$output_archive"/);
@@ -261,6 +271,8 @@ test('publisher verifies and publishes the exact scanned OCI archives, then scan
   assert.match(publisher, /kyc-candidate-oci-handoff\.mjs/);
   assert.match(publisher, /sbom_sha256.*scan_summary_sha256/);
   assert.match(publisher, /scan_input_identity_sha256/);
+  assert.match(publisher, /expected_scan_reference="\$\{local_tag#\*:\}"/);
+  assert.match(publisher, /\.reference == \$reference/);
   assert.match(publisher, /scanInputManifestDigest == \$platform/);
   assert.match(publisher, /kyc-candidate-oci-archive\.py/);
   assert.match(publisher, /skopeo copy --all --preserve-digests --dest-authfile/);
@@ -290,6 +302,7 @@ test('publisher validates downloaded archive evidence before Azure login and aga
   assert.match(ociHandoff, /scan_summary_sha256/);
   assert.match(ociHandoff, /scan_input_identity_sha256/);
   assert.match(ociHandoff, /scanInputManifestDigest/);
+  assert.match(ociHandoff, /scanInput\?\.reference !== row\.local_tag\.slice/);
   assert.match(ociHandoff, /findingCounts/);
   assert.match(ociHandoff, /ociArchiveSha256/);
 });
@@ -334,6 +347,8 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /47084314845/);
   assert.match(runbook, /47085737043/);
   assert.match(runbook, /47088508302/);
+  assert.match(runbook, /OCI layout inspection follow-up — run 47099424719/);
+  assert.match(runbook, /reason\s+for that command failure is unknown/);
   assert.match(runbook, /oci_platform_descriptor_count_invalid/);
   assert.match(runbook, /buildx_attestation_descriptor_missing/);
   assert.match(runbook, /descriptor\s+media type, artifact type, annotation category, shape category, and subject/);
@@ -355,6 +370,7 @@ test('focused workflow contract suite is included in PR-safe repository CI', () 
   assert.match(ci, /scripts\/kyc-candidate-six-image-workflow\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-oci-archive\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-oci-handoff\.test\.mjs/);
+  assert.match(ci, /scripts\/kyc-candidate-oci-layout\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-build-failure-summary\.test\.mjs/);
   assert.match(ci, /scripts\/kyc-candidate-buildx-diagnostics\.test\.mjs/);
   assert.match(ci, /permissions:\n  contents: read/);

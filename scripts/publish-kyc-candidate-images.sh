@@ -115,11 +115,15 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
     continue
   fi
   scan_input_identity="$evidence_dir/${key}-scan-input-identity.json"
+  expected_scan_reference="${local_tag#*:}"
   if [[ "$(sha256sum "$scan_input_identity" | cut -d ' ' -f1)" != "$scan_input_identity_sha256" ]] || \
     ! jq -e --arg archive "$archive_sha256" --arg platform "$platform_manifest_digest" \
+      --arg reference "$expected_scan_reference" \
       '.schemaVersion == 1 and .inputType == "oci-layout-directory" and
+       .reference == $reference and
        .archiveSha256 == $archive and .platformManifestDigest == $platform and
-       .scanInputManifestDigest == $platform' "$scan_input_identity" >/dev/null; then
+       .scanInputManifestDigest == $platform and
+       (.ociLayoutIndexSha256 | test("^[a-f0-9]{64}$"))' "$scan_input_identity" >/dev/null; then
     echo "The $key Trivy input identity does not match its scanned OCI archive; publishing is blocked." >&2
     failures=1
     continue

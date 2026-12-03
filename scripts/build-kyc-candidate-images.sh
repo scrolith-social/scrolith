@@ -214,7 +214,7 @@ build_and_scan_image() {
   local archive_identity="$evidence_dir/${key}-oci-archive-identity.json"
   local build_log="$private_dir/${key}-build.log"
   local build_status config_digest archive_sha256 index_digest platform_manifest_digest dockerfile_sha256 provenance_path raw_report scan_log summary sbom_path
-  local scan_layout scan_input scan_manifest_file scan_manifest_digest scan_input_identity_path scan_input_identity_sha256 oci_tag scan_input_log scan_input_status
+  local scan_layout scan_input scan_input_identity_path scan_input_identity_sha256 oci_tag scan_input_log scan_input_status
   local effective_dockerfile="$source_dir/$dockerfile"
   local effective_dockerfile_label="$dockerfile"
   local effective_context="$source_dir/$context"
@@ -451,7 +451,6 @@ NODE
   oci_tag="${local_tag##*:}"
   scan_layout="$private_dir/${key}-scan-oci-layout"
   scan_input="$scan_layout:$oci_tag"
-  scan_manifest_file="$private_dir/${key}-scan-input-manifest.json"
   scan_input_identity_path="$evidence_dir/${key}-scan-input-identity.json"
   scan_input_log="$private_dir/${key}-scan-input-copy.log"
   mkdir -p "$scan_layout"
@@ -476,25 +475,16 @@ NODE
     failures=1
     return 0
   fi
-  if ! skopeo inspect --raw "$scan_input" > "$scan_manifest_file" 2> "$private_dir/${key}-scan-input-inspect.log"; then
+  if ! node "$tools_dir/scripts/kyc-candidate-oci-layout.mjs" \
+    "$scan_layout" "$oci_tag" "$platform_manifest_digest" "$archive_sha256" \
+    > "$scan_input_identity_path" 2> "$private_dir/${key}-scan-input-validation.log"; then
     write_image_phase "$key" scan_input_failed
-    echo "Image $key OCI scan input manifest could not be inspected; scanning is blocked." >&2
+    echo "Image $key OCI scan layout did not match the validated archive manifest; scanning is blocked." >&2
     failures=1
     return 0
   fi
-  scan_manifest_digest="sha256:$(sha256sum "$scan_manifest_file" | cut -d ' ' -f1)"
-  if [[ "$scan_manifest_digest" != "$platform_manifest_digest" ]]; then
-    write_image_phase "$key" scan_input_failed
-    echo "Image $key OCI scan input manifest differs from the validated archive platform manifest." >&2
-    failures=1
-    return 0
-  fi
-  jq -cn --arg archive "$archive_sha256" --arg platform "$platform_manifest_digest" \
-    --arg scanned "$scan_manifest_digest" \
-    '{schemaVersion:1,inputType:"oci-layout-directory",archiveSha256:$archive,platformManifestDigest:$platform,scanInputManifestDigest:$scanned}' \
-    > "$scan_input_identity_path"
   scan_input_identity_sha256="$(sha256sum "$scan_input_identity_path" | cut -d ' ' -f1)"
-  rm -f -- "$scan_manifest_file" "$private_dir/${key}-scan-input-inspect.log" "$scan_input_log"
+  rm -f -- "$private_dir/${key}-scan-input-validation.log" "$scan_input_log"
   write_image_phase "$key" scan_input_verified
 
   raw_report="$private_dir/${key}-image-scan.raw.json"
