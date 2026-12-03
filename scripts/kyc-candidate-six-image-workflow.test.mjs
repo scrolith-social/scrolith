@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { parseBuildkitVersion } from './kyc-candidate-buildkit-version.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
@@ -67,7 +72,7 @@ test('the credential-free build records the active builder and exercises its exp
   assert.match(builder, /docker version --format 'client=\{\{\.Client\.Version\}\} server=\{\{\.Server\.Version\}\}'/);
   assert.match(builder, /docker buildx version > "\$evidence_dir\/buildx-version\.txt"/);
   assert.match(builder, /docker buildx inspect --bootstrap > "\$private_dir\/buildx-inspect\.log"/);
-  assert.match(builder, /BuildKit version:.*print "buildkit_version=/s);
+  assert.match(builder, /kyc-candidate-buildkit-version\.mjs/);
   assert.match(builder, /buildkit_inspect_status.*grep -Eq '\^buildkit_version=v/);
   assert.match(builder, /FROM --platform=linux\/amd64 alpine:3\.24\.4@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b/);
   assert.match(builder, /local -a args=\(buildx build --platform linux\/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file/);
@@ -76,6 +81,30 @@ test('the credential-free build records the active builder and exercises its exp
   assert.match(builder, /buildx-canary-metadata\.json/);
   assert.match(builder, /run_buildx_exporter_canary\n\nscan_report/);
   assert.ok(builder.indexOf('run_buildx_exporter_canary') < builder.indexOf('build_and_scan_image api'));
+});
+
+test('BuildKit version evidence accepts runner indentation and rejects malformed versions', () => {
+  assert.equal(
+    parseBuildkitVersion('Name: builder\nBuildKit version:     v0.35.1\nEndpoint: private-runner\n'),
+    'v0.35.1',
+  );
+  assert.equal(parseBuildkitVersion('BuildKit version: unavailable detail'), null);
+  assert.equal(parseBuildkitVersion(undefined), null);
+});
+
+test('BuildKit version CLI writes only the allowlisted version to public evidence', () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'kyc-buildkit-version-'));
+  const inputPath = join(tempDir, 'private-inspect.log');
+  const outputPath = join(tempDir, 'version-evidence.txt');
+  const scriptPath = fileURLToPath(new URL('./kyc-candidate-buildkit-version.mjs', import.meta.url));
+
+  try {
+    writeFileSync(inputPath, 'Name: synthetic-private-builder\nBuildKit version:     v0.35.1\nEndpoint: synthetic-private-endpoint\n');
+    execFileSync(process.execPath, [scriptPath, inputPath, outputPath], { stdio: 'pipe' });
+    assert.equal(readFileSync(outputPath, 'utf8'), 'buildkit_version=v0.35.1\n');
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 test('build-and-scan has no cloud identity or secrets and retains redacted scan evidence and exact-run image archives', () => {
   const start = workflow.indexOf('  build-and-scan:\n');

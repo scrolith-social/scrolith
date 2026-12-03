@@ -34,9 +34,10 @@ set +e
 timeout 60s docker buildx inspect --bootstrap > "$private_dir/buildx-inspect.log" 2>&1
 buildkit_inspect_status=$?
 set -e
-printf 'buildkit_inspect_exit_code=%s\n' "$buildkit_inspect_status" > "$evidence_dir/buildkit-version.txt"
-awk -F': ' '/^BuildKit version:/ { print "buildkit_version=" $2; found=1 } END { if (!found) print "buildkit_version=unavailable" }' \
-  "$private_dir/buildx-inspect.log" >> "$evidence_dir/buildkit-version.txt"
+node "$tools_dir/scripts/kyc-candidate-buildkit-version.mjs" \
+  "$private_dir/buildx-inspect.log" "$evidence_dir/buildkit-version.txt"
+printf 'buildkit_inspect_exit_code=%s\n' "$buildkit_inspect_status" \
+  >> "$evidence_dir/buildkit-version.txt"
 trivy --version > "$evidence_dir/trivy-version.txt"
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$evidence_dir/trivy-db-refresh-started-utc.txt"
 trivy --cache-dir "$cache_dir" image --download-db-only > "$private_dir/trivy-db-update.log" 2>&1
