@@ -91,6 +91,8 @@ test('the credential-free build compares Docker-load provenance and OCI exporter
   assert.match(builder, /buildx-diagnostics\/comparison-matrix\.json/);
   assert.ok(builder.indexOf('run_buildx_comparison load_provenance_max') < builder.indexOf('build_and_scan_image api'));
   assert.match(workflow, /Upload allowlisted Buildx comparison evidence[\s\S]*buildx-diagnostics\/[\s\S]*retention-days: 14/);
+  assert.match(workflow, /Print only allowlisted Buildx diagnostic summaries[\s\S]*runner-diagnostics\.json[\s\S]*load_provenance_max\.json[\s\S]*load_provenance_false\.json[\s\S]*oci_provenance_max\.json[\s\S]*comparison-matrix\.json/);
+  assert.doesNotMatch(workflow.slice(workflow.indexOf('Print only allowlisted Buildx diagnostic summaries'), workflow.indexOf('Upload allowlisted Buildx comparison evidence')), /docker info|buildx-inspect\.log|\.raw|private-scan/);
   assert.match(workflow, /'scripts\/kyc-candidate-buildx-diagnostics\.mjs'/);
   assert.match(workflow, /'scripts\/kyc-candidate-buildx-diagnostics\.test\.mjs'/);
   assert.match(buildxDiagnosticsTests, /runner report contains only allowlisted versions/);
