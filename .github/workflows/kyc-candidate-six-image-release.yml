@@ -1,6 +1,17 @@
 name: KYC candidate six-image release
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/kyc-candidate-six-image-release.yml'
+      - '.github/workflows/ci-secrets.yml'
+      - 'deploy/docker/**'
+      - 'scripts/build-kyc-candidate-images.sh'
+      - 'scripts/kyc-candidate-build-failure-summary.mjs'
+      - 'scripts/kyc-candidate-build-failure-summary.test.mjs'
+      - 'scripts/kyc-candidate-six-image-workflow.test.mjs'
+      - 'docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md'
   workflow_dispatch:
     inputs:
       publish_images:
@@ -51,7 +62,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'scrolith-social/scrolith'
-          test "$GITHUB_REF" = 'refs/heads/main'
+          if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]; then
+            test "$GITHUB_REF" = 'refs/heads/main'
+          elif [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            test "$GITHUB_BASE_REF" = 'main'
+          else
+            exit 1
+          fi
 
       - name: Require PR 210 merged with independent approval on its final head
         env:
@@ -164,6 +181,7 @@ jobs:
     if: >-
       ${{
         github.repository == 'scrolith-social/scrolith' &&
+        github.event_name == 'workflow_dispatch' &&
         github.ref == 'refs/heads/main' &&
         inputs.publish_images == true
       }}

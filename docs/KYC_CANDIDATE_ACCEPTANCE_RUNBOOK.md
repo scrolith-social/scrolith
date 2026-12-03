@@ -15,12 +15,13 @@ The candidate acceptance source is pinned to:
 - Registry: `scrolithkycpr179cand20261203.azurecr.io`
 - Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
 
-The workflow must verify the root SHA and gitlink before any build. It builds
-from the exact source commit, uses `linux/amd64` and `--no-cache`, and records
-the root parent list, submodule SHA, Dockerfile hash, Buildx metadata, local
-image config digest, and a source-to-image provenance record. The Redis image
-is mirrored from an immutable upstream digest rather than rebuilt; its upstream
-digest is recorded as its source provenance.
+The workflow verifies the root SHA and gitlink before any build. All six images
+are built for `linux/amd64` with `--pull --no-cache`; the evidence records the
+source commits, root parents, effective Dockerfile and context hashes, Buildx
+metadata, local image config digests, and source-image provenance. Redis is
+rebuilt, not mirrored: the official Redis 7.4.12 amd64 image is used only as a
+digest-pinned binary source, and the final runtime is a separately pinned Alpine
+3.24.4 image containing the fixed signed/checksummed packages described below.
 
 The six required candidate repositories are:
 
@@ -33,38 +34,90 @@ The six required candidate repositories are:
 | mTLS bridge | `scrolith/clamav-tls-bridge` |
 | Redis | `scrolith/kyc-redis` |
 
-No image digest or scan result is claimed yet. As checked on 2026-12-03, PR #210
-is open without an independent approval and has not merged. It targets `main`, has
-head `bcaa6d502ddd5bfbc4adae03137996e01985d625`, and has no recorded reviews. Its
-ordinary frontend/build checks passed, while the manual deployment jobs were
-skipped. The independent-review gate remains closed. The new
-`.github/workflows/kyc-candidate-six-image-release.yml` first requires PR #210
-to be merged to `main` and an independent approval on its final head. Do not
-dispatch PR #210's manual image workflow or this six-image workflow until that
-gate is met, and re-check the live PR state before dispatch. PR #201 also remains
-a draft; the source pins above do not assert that its application changes are
-merged.
+Run #47008701805 ran after PR #212 was merged to `main` at
+`7e50e3afa90e4c8a2748ff0c7e657f38d9dccc30`. Its PR #210 approval gate passed.
+The API, migrator, frontend, ClamAV, and TLS-bridge image builds each exited 1.
+The run retained their raw logs only in a private temporary runner directory and
+did not include those logs in artifacts. Therefore the exact causes of those
+five failures are **not established**; any failure class produced by a future
+run is a bounded diagnostic, not a substitute for private log investigation.
+Redis built, but its unsuppressed report contained 27 vulnerabilities (8 high,
+17 medium, 2 low) and DS-0002 (root/high), DS-0025 (APK install without
+`--no-cache`/high), and DS-0026 (missing health check/low). The prior TLS bridge
+Dockerfile configuration scan also reported DS-0026. The publisher was skipped:
+no image was published, no registry digest was created, and no workload was
+deployed.
 
-The workflow refreshes Trivy data, scans all six local images, all applicable
-Dockerfiles, and the exact pinned source with `UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL`,
-`--exit-code 1`, and `/dev/null` as the ignore file. It retains redacted reports,
-SBOMs, scanner/database metadata, and build provenance as artifacts. Raw reports
-and logs remain in a mode-0700 ephemeral directory and are never uploaded. The
-protected publisher downloads the exact scanned archives, checks their local
-config digests, pushes only to this candidate registry, verifies each immutable
-manifest digest/config digest, then scans each exact `repository@sha256:digest`
-again. A finding or failed scan blocks completion; findings are not suppressed.
+PR #210 was approved and merged; the later scan-only run confirms its approval
+gate passed. PR #212 is also merged. The follow-up changes in this branch do not
+change either pinned application source SHA. Re-check the live main/PR state and
+the approval gate before any later manual dispatch. PR #201's application
+changes and all authenticated candidate acceptance remain separate release
+gates.
 
-The workflow is manual and main-only. `publish_images` defaults to `false`.
-Build/scan uses only `contents: read`; it has no cloud identity or deployment
-secrets. It builds API, migrator, frontend, ClamAV, mTLS bridge, and pinned Redis
-for `linux/amd64` from the exact source. It refreshes Trivy data and runs
-unsuppressed vulnerability, misconfiguration, and secret scans for images,
-Dockerfiles, and source. It records each image's local config digest, Buildx
-metadata, SBOM, source SHA, frontend gitlink, and source-to-image provenance.
-Redacted scan/build evidence is retained for 14 days; the scanned image archives
-are retained for one day only after all local scans pass. Raw reports and logs
-stay in a private mode-0700 runner directory and are never uploaded.
+The workflow refreshes Trivy data, scans all six local images, every effective
+image Dockerfile, and both pinned source and workflow build tooling with
+`UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL`, `--exit-code 1`, and `/dev/null` as the ignore
+file. The TLS bridge uses a workflow-owned effective Dockerfile that compiles
+the bridge from the exact pinned `geezle-backend` source and includes a static,
+scanner-aware `/readyz` health check helper. This is needed because the pinned source recipe uses
+`scratch` and has no Docker health check; its HTTP `/readyz` endpoint already
+tests the bridge's ClamAV `zPING` readiness contract. The helper treats only
+HTTP 200 as ready, does not follow redirects, and fails on timeout. Its test and
+the pinned bridge's tests run in the image build. The older source Dockerfile is
+not the effective recipe in this workflow and is not silently treated as a
+passing config scan.
+
+The Redis effective recipe copies only the Redis server/CLI and required
+`/usr/local/lib` runtime files from official Redis 7.4.12 Alpine3.22 amd64 image
+`sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446`.
+The final stage is official Alpine 3.24.4 amd64 digest
+`sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b`.
+It installs exact official Alpine v3.24 x86_64 APK files only after SHA-512
+checks and Alpine package-signature verification, asserts installed package
+versions, and runs as UID 999/GID 1000. The package set includes `libssl3` and
+`libcrypto3` 3.5.10-r0, BusyBox packages 1.37.0-r32, zlib 1.4-r0, and the
+required `libgcc` runtime package. A Redis `PING` health check is included.
+Container Apps' existing Redis command/arguments remain unchanged. This retains
+Redis 7 behavior while replacing the inherited vulnerable OS layers and unsafe
+image configuration from the old mirror-only approach.
+
+The bridge builder uses the official Go 1.27.4 Alpine 3.24 linux/amd64 digest
+`sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586`;
+the image build asserts `go version` is 1.27.4 before compiling the pinned bridge
+source. The digest was checked against Docker Hub's public tag metadata for
+`golang:1.27.4-alpine3.24`; it is a build-stage input and is not copied into the
+scratch runtime.
+
+The credential-free build job also starts the rebuilt Redis image on an
+isolated Docker network using the same loopback bind, port, snapshot, and AOF
+arguments as the candidate template. It requires a successful `redis-cli PING`,
+the image health status `healthy`, and configured user `999:1000`, then removes
+the uniquely named test container. A failure records only a bounded redacted
+classification in evidence; container logs stay in the private ephemeral
+runner directory.
+
+Image build failures now write an allowlisted JSON summary containing only the
+image name, build command category, exit code, and a fixed safe error class.
+The classifier never copies error lines, paths, environment data, or other log
+text. Raw logs remain mode-0600/0700 under the ephemeral private runner
+directory and are never uploaded or printed. If classification fails, the
+workflow emits a fixed generic class. The report is diagnostic, not proof of the
+underlying cause; investigate the private transient log only within the runner
+and retain no raw log artifact.
+
+Pull requests targeting `main` now run the credential-free build-and-scan job.
+It has only `contents: read` and `pull-requests: read`, no cloud identity, and
+no deployment secrets. Manual dispatch remains main-only;
+`publish_images` defaults to `false`. The publisher still requires the separate
+protected `kyc-candidate-image` environment and cannot run on a pull-request
+event. The build refreshes Trivy data and runs unsuppressed vulnerability,
+misconfiguration, and secret scans on all six images, effective Dockerfiles,
+and pinned/workflow source. Redacted reports, SBOMs, scanner/database metadata,
+and source provenance are retained for 14 days; exact-run image archives are
+retained for one day only after every build and scan succeeds. Raw reports and
+logs are never uploaded. No scan pass is claimed until all six builds and all
+source/config/image scan steps pass.
 
 Publishing is a separate opt-in job behind the protected
 `kyc-candidate-image` GitHub environment. It requests only `contents: read` and

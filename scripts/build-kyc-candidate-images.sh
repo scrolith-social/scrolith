@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 set +x
+umask 077
 
 readonly expected_root_sha='eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
 readonly expected_frontend_sha='4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
 readonly registry='scrolithkycpr179cand20261203.azurecr.io'
-readonly redis_source='redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499'
+readonly redis_source='redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446'
 readonly source_dir="${SOURCE_DIR:?SOURCE_DIR is required}"
 readonly tools_dir="${WORKFLOW_TOOLS_DIR:?WORKFLOW_TOOLS_DIR is required}"
 readonly evidence_dir="${EVIDENCE_DIR:?EVIDENCE_DIR is required}"
@@ -94,60 +95,69 @@ build_and_scan_image() {
   local metadata="$evidence_dir/${key}-buildx-metadata.json"
   local build_log="$private_dir/${key}-build.log"
   local build_status image_id dockerfile_sha256 provenance_path raw_report scan_log summary sbom_path
+  local effective_dockerfile="$source_dir/$dockerfile"
+  local effective_dockerfile_label="$dockerfile"
+  local effective_context="$source_dir/$context"
+  local context_hash source_record_image="$source_image" workflow_tools_commit
+  local summary_path="$evidence_dir/${key}-build-failure.json"
+  local -a build_args=(buildx build --platform linux/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file "$metadata")
 
   if [[ "$key" == 'redis' ]]; then
-    set +e
-    docker buildx imagetools inspect "$source_image" > "$evidence_dir/${key}-upstream-manifest.txt" 2> "$build_log"
-    build_status=$?
-    if [[ "$build_status" -eq 0 ]]; then
-      docker pull --platform linux/amd64 "$source_image" >> "$build_log" 2>&1
-      build_status=$?
+    effective_context="$private_dir/redis-build-context"
+    mkdir -p "$effective_context"
+    effective_dockerfile="$effective_context/Dockerfile"
+    effective_dockerfile_label='deploy/docker/kyc-candidate-redis.Dockerfile'
+    cp "$tools_dir/deploy/docker/kyc-candidate-redis.Dockerfile" "$effective_dockerfile"
+    source_record_image="$redis_source"
+    build_args+=(--build-arg "REDIS_SOURCE_IMAGE=$redis_source")
+  elif [[ "$key" == 'clamav-tls-bridge' ]]; then
+    effective_context="$private_dir/clamav-tls-bridge-build-context"
+    mkdir -p "$effective_context/healthcheck"
+    cp "$source_dir/geezle-backend/deploy/clamav/tlsbridge/go.mod" \
+      "$source_dir/geezle-backend/deploy/clamav/tlsbridge/main.go" \
+      "$source_dir/geezle-backend/deploy/clamav/tlsbridge/main_test.go" "$effective_context/"
+    cp "$tools_dir/deploy/docker/clamav-tlsbridge-healthcheck/main.go" \
+      "$tools_dir/deploy/docker/clamav-tlsbridge-healthcheck/main_test.go" \
+      "$effective_context/healthcheck/"
+    effective_dockerfile="$tools_dir/deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile"
+    effective_dockerfile_label='deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile'
+    source_record_image='golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586'
+  fi
+
+  if [[ -n "$target" ]]; then build_args+=(--target "$target"); fi
+  if [[ "$key" == 'frontend' ]]; then
+    build_args+=(
+      --build-arg 'VITE_API_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io/api'
+      --build-arg 'VITE_BACKEND_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
+      --build-arg 'VITE_SCROLITH_ENV=staging'
+      --build-arg 'VITE_PUBLIC_APP_DOMAIN=kyc-candidate.invalid'
+      --build-arg 'VITE_MESSAGES_TRACE_DEBUG=false'
+      --build-arg 'VITE_INSTANT_GRAPH_ENABLED=false'
+    )
+  fi
+  build_args+=(--tag "$local_tag" --file "$effective_dockerfile" "$effective_context")
+  set +e
+  docker "${build_args[@]}" > "$build_log" 2>&1
+  build_status=$?
+  set -e
+  printf 'build_exit_code=%s\n' "$build_status" > "$evidence_dir/${key}-build-status.txt"
+  if [[ "$build_status" -ne 0 ]]; then
+    if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
+      --image "$key" --command-category buildx-build --exit-code "$build_status" \
+      --log-file "$build_log" --output "$summary_path" > "$private_dir/${key}-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
+      rm -f -- "$summary_path"
+      printf '{"schemaVersion":1,"image":"%s","commandCategory":"buildx-build","exitCode":%s,"classification":"summary-generation-failed"}\n' \
+        "$key" "$build_status" > "$summary_path"
     fi
-    set -e
-    if [[ "$build_status" -ne 0 ]]; then
-      printf 'build_exit_code=%s\n' "$build_status" > "$evidence_dir/${key}-build-status.txt"
-      echo "Pinned Redis source acquisition failed; diagnostics are omitted." >&2
-      failures=1
-      return 0
-    fi
-    docker tag "$source_image" "$local_tag"
-    docker image inspect --format '{{json .RepoDigests}}' "$local_tag" > "$evidence_dir/${key}-upstream-repo-digests.json"
-    expected_source_digest="${source_image##*@}"
-    repo_digests="$(cat "$evidence_dir/${key}-upstream-repo-digests.json")"
-    if [[ "$repo_digests" != *"$expected_source_digest"* ]]; then
-      echo "Pinned Redis source digest was not present in local image metadata." >&2
-      failures=1
-      return 0
-    fi
-  else
-    local -a build_args=(buildx build --platform linux/amd64 --pull --no-cache --load --provenance=mode=max --metadata-file "$metadata")
-    if [[ -n "$target" ]]; then build_args+=(--target "$target"); fi
-    if [[ "$key" == 'frontend' ]]; then
-      build_args+=(
-        --build-arg 'VITE_API_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io/api'
-        --build-arg 'VITE_BACKEND_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
-        --build-arg 'VITE_SCROLITH_ENV=staging'
-        --build-arg 'VITE_PUBLIC_APP_DOMAIN=kyc-candidate.invalid'
-        --build-arg 'VITE_MESSAGES_TRACE_DEBUG=false'
-        --build-arg 'VITE_INSTANT_GRAPH_ENABLED=false'
-      )
-    fi
-    build_args+=(--tag "$local_tag" --file "$source_dir/$dockerfile" "$source_dir/$context")
-    set +e
-    docker "${build_args[@]}" > "$build_log" 2>&1
-    build_status=$?
-    set -e
-    printf 'build_exit_code=%s\n' "$build_status" > "$evidence_dir/${key}-build-status.txt"
-    if [[ "$build_status" -ne 0 ]]; then
-      echo "Image build $key failed; build diagnostics are omitted from the workflow log." >&2
-      failures=1
-      return 0
-    fi
-    if [[ ! -s "$metadata" ]]; then
-      echo "Image build $key did not produce Buildx provenance metadata; publication is blocked." >&2
-      failures=1
-      return 0
-    fi
+    chmod 600 "$summary_path"
+    echo "Image build $key failed; a bounded redacted classification is included in evidence. Raw diagnostics remain private on the ephemeral runner." >&2
+    failures=1
+    return 0
+  fi
+  if [[ ! -s "$metadata" ]]; then
+    echo "Image build $key did not produce Buildx provenance metadata; publication is blocked." >&2
+    failures=1
+    return 0
   fi
 
   image_id="$(docker image inspect --format '{{.Id}}' "$local_tag")"
@@ -156,16 +166,66 @@ build_and_scan_image() {
     failures=1
     return 0
   fi
-  if [[ "$key" != 'redis' ]]; then
-    dockerfile_sha256="$(sha256sum "$source_dir/$dockerfile" | cut -d ' ' -f1)"
-  else
-    dockerfile_sha256='upstream-image-mirror'
+
+  if [[ "$key" == 'redis' ]]; then
+    local smoke_container="kyc-redis-smoke-${run_id}-${run_attempt}"
+    local smoke_log="$private_dir/redis-container-smoke.log"
+    local ping_log="$private_dir/redis-container-smoke-ping.log"
+    local smoke_status=0 ping_status=1 health_status=unknown running_status=false container_user
+    container_user="$(docker image inspect --format '{{.Config.User}}' "$local_tag")"
+    docker run --detach --name "$smoke_container" --network none "$local_tag" \
+      redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no \
+      > "$smoke_log" 2>&1
+    smoke_status=$?
+    if [[ "$smoke_status" -eq 0 ]]; then
+      for _ in $(seq 1 45); do
+        docker exec "$smoke_container" redis-cli --raw -h 127.0.0.1 -p 6379 PING \
+          > "$ping_log" 2>&1
+        ping_status=$?
+        health_status="$(docker inspect --format '{{.State.Health.Status}}' "$smoke_container" 2>> "$smoke_log")" || health_status=unknown
+        running_status="$(docker inspect --format '{{.State.Running}}' "$smoke_container" 2>> "$smoke_log")" || running_status=false
+        if [[ "$ping_status" -eq 0 && "$health_status" == 'healthy' && "$container_user" == '999:1000' ]]; then
+          break
+        fi
+        if [[ "$running_status" != 'true' ]]; then
+          smoke_status=1
+          break
+        fi
+        sleep 1
+      done
+    fi
+    if [[ "$ping_status" -ne 0 || "$health_status" != 'healthy' || "$container_user" != '999:1000' ]]; then
+      smoke_status=1
+      docker logs --tail 50 "$smoke_container" >> "$smoke_log" 2>&1 || true
+    fi
+    docker rm -f "$smoke_container" > "$private_dir/redis-container-cleanup.log" 2>&1 || smoke_status=1
+    printf 'exit_code=%s\nredis_ping=%s\nhealth_status=%s\ncontainer_user=%s\n' \
+      "$smoke_status" "$([[ "$ping_status" -eq 0 ]] && echo passed || echo failed)" \
+      "$health_status" "$container_user" > "$evidence_dir/redis-container-smoke.txt"
+    if [[ "$smoke_status" -ne 0 ]]; then
+      if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
+        --image redis --command-category container-smoke --exit-code 1 \
+        --log-file "$smoke_log" --output "$summary_path" > "$private_dir/redis-smoke-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
+        rm -f -- "$summary_path"
+        printf '{"schemaVersion":1,"image":"redis","commandCategory":"container-smoke","exitCode":1,"classification":"summary-generation-failed"}\n' \
+          > "$summary_path"
+      fi
+      chmod 600 "$summary_path"
+      echo 'Redis runtime smoke check failed; its bounded redacted classification is included in evidence. Raw diagnostics remain private on the ephemeral runner.' >&2
+      failures=1
+    fi
   fi
 
+  dockerfile_sha256="$(sha256sum "$effective_dockerfile" | cut -d ' ' -f1)"
+  context_hash="$(find "$effective_context" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f1)"
+  workflow_tools_commit="$(git -C "$tools_dir" rev-parse HEAD)"
+
   provenance_path="$evidence_dir/${key}-source-image-provenance.json"
-  IMAGE_KEY="$key" IMAGE_REPOSITORY="$repository" SOURCE_IMAGE="$source_image" \
+  IMAGE_KEY="$key" IMAGE_REPOSITORY="$repository" SOURCE_IMAGE="$source_record_image" \
     LOCAL_IMAGE_TAG="$local_tag" LOCAL_IMAGE_ID="$image_id" DOCKERFILE_SHA256="$dockerfile_sha256" \
-    BUILD_METADATA_PATH="$metadata" ROOT_PARENTS="$root_parents" node --input-type=module > "$provenance_path" <<'NODE'
+    BUILD_CONTEXT_SHA256="$context_hash" WORKFLOW_TOOLS_COMMIT="$workflow_tools_commit" \
+    EFFECTIVE_DOCKERFILE="$effective_dockerfile_label" BUILD_METADATA_PATH="$metadata" \
+    ROOT_PARENTS="$root_parents" node --input-type=module > "$provenance_path" <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const metadataPath = process.env.BUILD_METADATA_PATH;
@@ -179,12 +239,15 @@ const record = {
     repository: 'scrolith-social/scrolith',
     rootCommit: 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb',
     rootParents: process.env.ROOT_PARENTS,
-    frontendGitlink: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+    frontendGitlink: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e',
+    workflowToolsCommit: process.env.WORKFLOW_TOOLS_COMMIT
   },
   build: {
     platform: 'linux/amd64',
-    noCache: process.env.IMAGE_KEY !== 'redis',
+    noCache: true,
     dockerfileSha256: process.env.DOCKERFILE_SHA256,
+    buildContextSha256: process.env.BUILD_CONTEXT_SHA256,
+    effectiveDockerfile: process.env.EFFECTIVE_DOCKERFILE,
     buildxMetadataSha256: buildMetadata ? createHash('sha256').update(JSON.stringify(buildMetadata)).digest('hex') : null,
     sourceImage: process.env.SOURCE_IMAGE || null
   },
@@ -199,9 +262,9 @@ NODE
 
   printf 'local_image_tag=%s\nlocal_config_digest=%s\nrepository=%s\n' \
     "$local_tag" "$image_id" "$repository" > "$evidence_dir/${key}-local-image-identity.txt"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$repository" "$local_tag" "$image_id" "$source_image" \
+  printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$repository" "$local_tag" "$image_id" "$source_record_image" \
     >> "$evidence_dir/local-images.tsv"
-  if [[ "$key" != 'redis' ]]; then cp "$metadata" "$evidence_dir/${key}-buildx-metadata.json"; fi
+  cp "$metadata" "$evidence_dir/${key}-buildx-metadata.json"
 
   raw_report="$private_dir/${key}-image-scan.raw.json"
   scan_log="$private_dir/${key}-image-scan.log"
@@ -239,18 +302,21 @@ build_and_scan_image clamav-tls-bridge scrolith/clamav-tls-bridge geezle-backend
 build_and_scan_image redis scrolith/kyc-redis '' '' '' "$redis_source"
 
 for dockerfile in \
-  deploy/docker/backend.Dockerfile \
-  deploy/docker/frontend.Dockerfile \
-  geezle-backend/deploy/clamav/Dockerfile \
-  geezle-backend/deploy/clamav/tlsbridge/Dockerfile; do
-  key="config-$(printf '%s' "$dockerfile" | tr '/.' '--')"
+  "$source_dir/deploy/docker/backend.Dockerfile" \
+  "$source_dir/deploy/docker/frontend.Dockerfile" \
+  "$source_dir/geezle-backend/deploy/clamav/Dockerfile" \
+  "$tools_dir/deploy/docker/kyc-candidate-redis.Dockerfile" \
+  "$tools_dir/deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile"; do
+  relative_name="${dockerfile#"$source_dir"/}"
+  relative_name="${relative_name#"$tools_dir"/}"
+  key="config-$(printf '%s' "$relative_name" | tr '/.' '--')"
   raw_report="$private_dir/${key}.raw.json"
   scan_log="$private_dir/${key}.log"
   summary="$private_dir/${key}-redacted.json"
   if ! scan_report "$key" "$raw_report" "$scan_log" "$summary" \
     trivy --cache-dir "$cache_dir" config --timeout 45m --ignorefile /dev/null \
       --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 --format json \
-      --output "$raw_report" "$source_dir/$dockerfile"; then
+      --output "$raw_report" "$dockerfile"; then
     failures=1
   fi
 done
@@ -262,6 +328,16 @@ if ! scan_report source-secrets "$raw_report" "$scan_log" "$summary" \
   trivy --cache-dir "$cache_dir" fs --skip-db-update --timeout 45m --scanners secret \
     --skip-dirs .git --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
     --exit-code 1 --format json --output "$raw_report" "$source_dir"; then
+  failures=1
+fi
+
+raw_report="$private_dir/workflow-tools-secrets.raw.json"
+scan_log="$private_dir/workflow-tools-secrets.log"
+summary="$private_dir/workflow-tools-secrets-redacted.json"
+if ! scan_report workflow-tools-secrets "$raw_report" "$scan_log" "$summary" \
+  trivy --cache-dir "$cache_dir" fs --skip-db-update --timeout 45m --scanners secret \
+    --skip-dirs .git --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+    --exit-code 1 --format json --output "$raw_report" "$tools_dir"; then
   failures=1
 fi
 

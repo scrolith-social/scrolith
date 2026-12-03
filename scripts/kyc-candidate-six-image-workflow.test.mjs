@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
@@ -21,14 +22,19 @@ const publisher = (await read('./publish-kyc-candidate-images.sh')).replace(/\r\
 const ci = (await read('../.github/workflows/ci-secrets.yml')).replace(/\r\n/g, '\n');
 const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
 
-test('manual dispatch is main-only, publishing defaults off, and PR 210 approval gates all build work', () => {
-  assert.match(workflow, /^on:\n  workflow_dispatch:/m);
-  assert.match(workflow, /publish_images:[\s\S]*required: true\n\s+default: false/);
+test('pull requests run credential-free validation; publication stays manual, main-only and opt-in', () => {
+  assert.match(workflow, /^on:\n  pull_request:\n    branches: \[main\]/m);
+  assert.match(workflow, /workflow_dispatch:[\s\S]*publish_images:[\s\S]*required: true\n\s+default: false/);
   assert.match(workflow, /test "\$GITHUB_REPOSITORY" = 'scrolith-social\/scrolith'/);
-  assert.match(workflow, /test "\$GITHUB_REF" = 'refs\/heads\/main'/);
+  assert.match(workflow, /GITHUB_EVENT_NAME.*workflow_dispatch[\s\S]*GITHUB_REF.*refs\/heads\/main/);
+  assert.match(workflow, /GITHUB_EVENT_NAME.*pull_request[\s\S]*GITHUB_BASE_REF.*main/);
   assert.match(workflow, /kyc-candidate-pr210-gate\.mjs/);
   assert.match(workflow, /needs: require-reviewed-frontend-source/);
-  assert.doesNotMatch(workflow, /^  (push|pull_request|schedule):/m);
+  const publisherJob = workflow.slice(workflow.indexOf('  publish-candidate-images:\n'));
+  assert.match(publisherJob, /github\.event_name == 'workflow_dispatch'/);
+  assert.match(publisherJob, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(publisherJob, /inputs\.publish_images == true/);
+  assert.doesNotMatch(workflow, /^  (push|schedule):/m);
 });
 
 test('the build checks out the exact PR 201 root and frontend pin with checkout credentials disabled', () => {
@@ -68,9 +74,64 @@ test('build-and-scan has no cloud identity or secrets and retains redacted scan 
   assert.match(builder, /--scanners vuln,misconfig,secret/);
   assert.match(builder, /trivy .* config --timeout 45m/s);
   assert.match(builder, /source-secrets/);
+  assert.match(builder, /workflow-tools-secrets/);
+  assert.match(builder, /kyc-candidate-build-failure-summary\.mjs/);
+  assert.match(builder, /Raw diagnostics remain private on the ephemeral runner/);
+  assert.match(builder, /--no-cache --load --provenance=mode=max --metadata-file/);
+  assert.match(builder, /cp "\$metadata" "\$evidence_dir\/\$\{key\}-buildx-metadata\.json"/);
   assert.match(workflow, /redacted build, SBOM, scan and provenance evidence[\s\S]*retention-days: 14/);
   assert.match(workflow, /Upload scanned image archives[\s\S]*retention-days: 1[\s\S]*compression-level: 0/);
   assert.match(workflow, /if: steps\.build-scan\.outcome == 'success'/);
+});
+
+test('Redis is rebuilt from a pinned official Redis 7.4.12 source with fixed signed APKs, non-root user and health check', () => {
+  const redisDockerfile = readFileSync(new URL('../deploy/docker/kyc-candidate-redis.Dockerfile', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(builder, /redis:7\.4\.12-alpine3\.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446/);
+  assert.match(builder, /kyc-candidate-redis\.Dockerfile/);
+  assert.match(redisDockerfile, /redis:7\.4\.12-alpine3\.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446/);
+  for (const version of ['libssl3-3.5.10-r0', 'libcrypto3-3.5.10-r0', 'busybox-1.37.0-r32', 'busybox-binsh-1.37.0-r32', 'ssl_client-1.37.0-r32', 'zlib-1.4-r0']) {
+    assert.ok(redisDockerfile.includes(version), version);
+  }
+  assert.match(redisDockerfile, /sha512sum -c -/);
+  assert.match(redisDockerfile, /apk --repositories-file \/dev\/null add --no-cache/);
+  assert.match(redisDockerfile, /USER 999:1000/);
+  assert.match(redisDockerfile, /HEALTHCHECK[\s\S]*redis-cli[\s\S]*PING/);
+  assert.match(redisDockerfile, /REDIS_VERSION=7\.4\.12/);
+  assert.match(runbook, /Redis 7\.4\.12/);
+});
+
+test('the TLS bridge image uses a tested scanner-aware health check and the exact pinned bridge source', () => {
+  const bridgeDockerfile = readFileSync(new URL('../deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const healthMain = readFileSync(new URL('../deploy/docker/clamav-tlsbridge-healthcheck/main.go', import.meta.url), 'utf8');
+  const healthTest = readFileSync(new URL('../deploy/docker/clamav-tlsbridge-healthcheck/main_test.go', import.meta.url), 'utf8');
+  assert.match(builder, /kyc-candidate-clamav-tlsbridge\.Dockerfile/);
+  assert.match(builder, /tlsbridge\/go\.mod/);
+  assert.match(builder, /tlsbridge\/main\.go/);
+  assert.match(bridgeDockerfile, /golang:1\.27\.4-alpine3\.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586/);
+  assert.match(bridgeDockerfile, /go version \| grep -F 'go1\.27\.4'/);
+  assert.match(bridgeDockerfile, /go test -count=1 \.\/\.\.\./);
+  assert.match(bridgeDockerfile, /FROM scratch AS runtime/);
+  assert.match(bridgeDockerfile, /USER 65532:65532/);
+  assert.match(bridgeDockerfile, /HEALTHCHECK[\s\S]*clamav-readyz-healthcheck/);
+  assert.match(healthMain, /127\.0\.0\.1:8080\/readyz/);
+  assert.match(healthMain, /response\.StatusCode == http\.StatusOK/);
+  assert.match(healthTest, /scanner unavailable/);
+  assert.match(healthTest, /redirect is not followed/);
+  assert.match(healthTest, /FailsClosedOnTimeout/);
+  assert.match(runbook, /scanner-aware `\/readyz` health check/);
+  assert.match(builder, /redis-container-smoke\.txt/);
+  assert.match(builder, /container-smoke/);
+});
+
+test('failed-build evidence contains only an allowlisted classifier and never raw log text', async () => {
+  const helper = await read('./kyc-candidate-build-failure-summary.mjs');
+  const helperTests = await read('./kyc-candidate-build-failure-summary.test.mjs');
+  assert.match(helper, /const images = new Set\(/);
+  assert.match(helper, /const commandCategories = new Set\(/);
+  assert.match(helper, /classification,/);
+  assert.match(helperTests, /never copies build-log text/);
+  assert.match(helperTests, /SYNTHETIC_PRIVATE_BUILD_DETAIL/);
+  assert.match(helperTests, /unclassified-build-failure/);
 });
 
 test('publisher is opt-in, protected by the named environment, and uses only pinned candidate identity and destination', () => {
@@ -120,7 +181,10 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, /Container Registry Repository Reader/);
   assert.match(runbook, /built-in `Reader` at the exact candidate ACR scope/);
   assert.match(runbook, /No registry-wide `AcrPush`/);
-  assert.match(runbook, /PR #210\s+is open without an\s+independent approval and has not merged/);
+  assert.match(runbook, /PR #210 was approved and merged/);
+  assert.match(runbook, /47008701805/);
+  assert.match(runbook, /27 vulnerabilities/);
+  assert.match(runbook, /exact causes of those\s+five failures are \*\*not established\*\*/);
   assert.match(runbook, /USD \$200\s+total incremental spend for a 24-hour acceptance window/);
   assert.match(runbook, /2026-12-10\s+23:59 Singapore time/);
   assert.match(runbook, /account-specific estimate/);
@@ -130,6 +194,7 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
 
 test('focused workflow contract suite is included in PR-safe repository CI', () => {
   assert.match(ci, /scripts\/kyc-candidate-six-image-workflow\.test\.mjs/);
+  assert.match(ci, /scripts\/kyc-candidate-build-failure-summary\.test\.mjs/);
   assert.match(ci, /permissions:\n  contents: read/);
   assert.doesNotMatch(ci, /id-token:\s*write/);
 });
