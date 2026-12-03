@@ -1,0 +1,314 @@
+name: KYC candidate six-image release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_images:
+        description: Publish the six scanned images to the isolated KYC candidate ACR
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: kyc-candidate-six-image-release
+  cancel-in-progress: false
+
+env:
+  SOURCE_ROOT_SHA: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb
+  SOURCE_FRONTEND_SHA: 4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e
+  REGISTRY: scrolithkycpr179cand20261203.azurecr.io
+  REGISTRY_RESOURCE_ID: /subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203
+  AZURE_SUBSCRIPTION_ID_EXPECTED: d256e51d-950a-4141-9209-462302844a14
+  AZURE_TENANT_ID_EXPECTED: 3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5
+  AZURE_CLIENT_ID_EXPECTED: 761db167-7467-4f7b-9a21-94714f222a2d
+
+jobs:
+  require-reviewed-frontend-source:
+    name: Require reviewed and merged PR 210
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out workflow tools without persisting credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Require this exact repository and the default branch
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'scrolith-social/scrolith'
+          test "$GITHUB_REF" = 'refs/heads/main'
+
+      - name: Require PR 210 merged with independent approval on its final head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          private_dir="$(mktemp -d "$RUNNER_TEMP/kyc-pr210-gate.XXXXXX")"
+          chmod 700 "$private_dir"
+          gh api repos/scrolith-social/scrolith/pulls/210 \
+            --jq '{number,state,merged,user:{login:.user.login},base:{ref:.base.ref,repo:{full_name:.base.repo.full_name}},head:{sha:.head.sha,repo:{full_name:.head.repo.full_name}}}' \
+            > "$private_dir/pr.json"
+          gh api --paginate repos/scrolith-social/scrolith/pulls/210/reviews \
+            --jq '.[] | {user:{login:.user.login},state,submitted_at,commit_id}' \
+            | jq --slurp '.' > "$private_dir/reviews.json"
+          node workflow-tools/scripts/kyc-candidate-pr210-gate.mjs \
+            "$private_dir/pr.json" "$private_dir/reviews.json"
+          rm -rf -- "$private_dir"
+
+  build-and-scan:
+    name: Build and scan all six pinned candidate images
+    needs: require-reviewed-frontend-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out workflow tools for scan report redaction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Check out the exact PR 201 root source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb
+          path: source
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify the root SHA and initialize the pinned frontend gitlink
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_ROOT_SHA"
+          gitlink="$(git ls-tree "$SOURCE_ROOT_SHA" geezle | awk '$1 == "160000" { print $3 }')"
+          test "$gitlink" = "$SOURCE_FRONTEND_SHA"
+          git submodule update --init --depth 1 geezle
+          test "$(git -C geezle rev-parse HEAD)" = "$SOURCE_FRONTEND_SHA"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Install the pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241 # v0.2.0
+        with:
+          version: v0.76.2
+          cache: false
+
+      - name: Create isolated evidence and private scan directories
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/kyc-candidate-build-evidence"
+          archive="$RUNNER_TEMP/kyc-candidate-image-archives"
+          private="$(mktemp -d "$RUNNER_TEMP/kyc-candidate-private-scan.XXXXXX")"
+          cache="$RUNNER_TEMP/kyc-candidate-trivy-cache"
+          mkdir -p "$evidence" "$archive" "$cache"
+          chmod 700 "$private" "$archive"
+          printf 'BUILD_EVIDENCE_DIR=%s\nIMAGE_ARCHIVE_DIR=%s\nPRIVATE_SCAN_DIR=%s\nTRIVY_CACHE_DIR=%s\nSOURCE_DIR=%s\nWORKFLOW_TOOLS_DIR=%s\nREGISTRY=%s\n' \
+            "$evidence" "$archive" "$private" "$cache" "$GITHUB_WORKSPACE/source" \
+            "$GITHUB_WORKSPACE/workflow-tools" "$REGISTRY" >> "$GITHUB_ENV"
+
+      - name: Build six pinned images and run unsuppressed scans
+        id: build-scan
+        run: bash workflow-tools/scripts/build-kyc-candidate-images.sh
+
+      - name: Upload redacted build, SBOM, scan and provenance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-candidate-six-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-build-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: false
+
+      - name: Upload scanned image archives for the separately approved publisher
+        if: steps.build-scan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-candidate-six-image-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-image-archives/*.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          include-hidden-files: false
+
+  publish-candidate-images:
+    name: Publish only after candidate environment approval
+    needs:
+      - require-reviewed-frontend-source
+      - build-and-scan
+    if: >-
+      ${{
+        github.repository == 'scrolith-social/scrolith' &&
+        github.ref == 'refs/heads/main' &&
+        inputs.publish_images == true
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment:
+      name: kyc-candidate-image
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out workflow tools without persisting credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Download the exact-run scanned image archives and build evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kyc-candidate-six-image-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-publish/images
+
+      - name: Download the matching exact-run build evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kyc-candidate-six-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-publish/build-evidence
+
+      - name: Verify production-boundary variables before Azure login
+        run: |
+          set -euo pipefail
+          test "$AZURE_CLIENT_ID" = "$AZURE_CLIENT_ID_EXPECTED"
+          test "$AZURE_TENANT_ID" = "$AZURE_TENANT_ID_EXPECTED"
+          test "$AZURE_SUBSCRIPTION_ID" = "$AZURE_SUBSCRIPTION_ID_EXPECTED"
+          test "$REGISTRY" = 'scrolithkycpr179cand20261203.azurecr.io'
+          test "$REGISTRY_RESOURCE_ID" = '/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203'
+
+      - name: Authenticate to the candidate subscription using GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify the authenticated identity, exact ACR and repository-scoped assignments
+        env:
+          AZURE_CORE_OUTPUT: none
+        run: |
+          set -euo pipefail
+          private="$RUNNER_TEMP/kyc-candidate-publisher-private"
+          mkdir -p "$private"
+          chmod 700 "$private"
+          az account show --output json > "$private/account.json" 2> "$private/account-query.log"
+          az acr show --name scrolithkycpr179cand20261203 \
+            --resource-group rg-scrolith-kyc-pr179-candidate-20261127 \
+            --query '{id:id,roleAssignmentMode:roleAssignmentMode}' --output json \
+            > "$private/registry.json" 2> "$private/registry-query.log"
+          az role assignment list --scope "$REGISTRY_RESOURCE_ID" --all --include-inherited false \
+            --query '[].{name:name,principalId:principalId,roleDefinitionId:roleDefinitionId,roleDefinitionName:roleDefinitionName,scope:scope,condition:condition,conditionVersion:conditionVersion}' \
+            --output json > "$private/assignments.json" 2> "$private/assignments-query.log"
+          node workflow-tools/scripts/kyc-candidate-acr-policy.mjs \
+            "$private/account.json" "$private/registry.json" "$private/assignments.json"
+
+      - name: Set up Buildx and pinned Trivy
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Install the pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241 # v0.2.0
+        with:
+          version: v0.76.2
+          cache: false
+
+      - name: Create protected publisher workspaces
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/kyc-candidate-publish"
+          private="$RUNNER_TEMP/kyc-candidate-publish-private"
+          docker_config="$private/docker-config"
+          published="$root/published-evidence"
+          cache="$RUNNER_TEMP/kyc-candidate-publish-trivy-cache"
+          test ! -e "$private"
+          mkdir -p "$docker_config" "$published" "$cache"
+          chmod 700 "$private" "$docker_config"
+          printf 'IMAGE_ARCHIVE_DIR=%s\nBUILD_EVIDENCE_DIR=%s\nPUBLISHED_EVIDENCE_DIR=%s\nPRIVATE_SCAN_DIR=%s\nTRIVY_CACHE_DIR=%s\nDOCKER_CONFIG=%s\nACR_ENTRA_TOKEN_FILE=%s\nWORKFLOW_TOOLS_DIR=%s\nREGISTRY=%s\n' \
+            "$root/images" "$root/build-evidence" "$published" "$private" "$cache" \
+            "$docker_config" "$private/entra-access-token" "$GITHUB_WORKSPACE/workflow-tools" "$REGISTRY" \
+            >> "$GITHUB_ENV"
+
+      - name: Create a restricted Docker auth file through direct ACR OAuth exchange
+        env:
+          AZURE_CORE_OUTPUT: none
+          REGISTRY_HOST: scrolithkycpr179cand20261203.azurecr.io
+          ACR_AUTH_FILE: ${{ runner.temp }}/kyc-candidate-publish-private/docker-config/config.json
+          ACR_ENTRA_TOKEN_FILE: ${{ runner.temp }}/kyc-candidate-publish-private/entra-access-token
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          private="$RUNNER_TEMP/kyc-candidate-publish-private"
+          mkdir -p "$private"
+          chmod 700 "$private"
+          az account get-access-token --resource https://management.azure.com/ \
+            --query accessToken --output tsv > "$ACR_ENTRA_TOKEN_FILE" 2> "$private/token-acquisition.log"
+          chmod 600 "$ACR_ENTRA_TOKEN_FILE"
+          test -s "$ACR_ENTRA_TOKEN_FILE"
+          node workflow-tools/scripts/production-inspector-acr-auth.mjs
+
+      - name: Publish the six scanned archives and rescan each exact immutable digest
+        env:
+          PRIVATE_SCAN_DIR: ${{ runner.temp }}/kyc-candidate-publish-private
+          DOCKER_CONFIG: ${{ runner.temp }}/kyc-candidate-publish-private/docker-config
+          ACR_ENTRA_TOKEN_FILE: ${{ runner.temp }}/kyc-candidate-publish-private/entra-access-token
+        run: bash workflow-tools/scripts/publish-kyc-candidate-images.sh
+
+      - name: Upload digests and redacted exact-digest scan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-candidate-six-image-published-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-publish/published-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: false
+
+      - name: Remove temporary registry credential files
+        if: always()
+        run: |
+          set +x
+          rm -f -- "$RUNNER_TEMP/kyc-candidate-publish-private/docker-config/config.json" \
+            "$RUNNER_TEMP/kyc-candidate-publish-private/entra-access-token" \
+            "$RUNNER_TEMP/kyc-candidate-publish-private/token-acquisition.log"
+
+      - name: Remove local Azure CLI session
+        if: always()
+        env:
+          AZURE_CORE_OUTPUT: none
+        run: az logout --output none 2>/dev/null || true

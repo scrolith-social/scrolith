@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   ACR_AUTH_FAILURE,
   INSPECTOR_STAGING_REGISTRY_HOST,
+  KYC_CANDIDATE_REGISTRY_HOST,
   PRODUCTION_REGISTRY_HOST,
   cleanupAcrAuthFiles,
   prepareSkopeoAuthFile,
@@ -106,6 +107,29 @@ test('supports the exact source-pinned inspector staging registry through the sa
   assert.equal(requestUrl, `https://${INSPECTOR_STAGING_REGISTRY_HOST}/oauth2/exchange`);
   const config = JSON.parse(await readFile(files.authFile, 'utf8'));
   assert.deepEqual(Object.keys(config.auths), [INSPECTOR_STAGING_REGISTRY_HOST]);
+  await assertMissing(files.tokenFile);
+});
+
+test('supports only the exact KYC candidate registry host through the protected candidate publisher path', async (t) => {
+  const files = await makeFiles(t);
+  const { logger } = createLogger();
+  await writeFile(files.tokenFile, accessToken, { mode: 0o600 });
+  let requestUrl;
+
+  await prepareSkopeoAuthFile({
+    registryHost: KYC_CANDIDATE_REGISTRY_HOST,
+    tenantId,
+    ...files,
+    logger,
+    fetchImpl: async (url) => {
+      requestUrl = url;
+      return { ok: true, json: async () => ({ refresh_token: refreshToken }) };
+    },
+  });
+
+  assert.equal(requestUrl, `https://${KYC_CANDIDATE_REGISTRY_HOST}/oauth2/exchange`);
+  const config = JSON.parse(await readFile(files.authFile, 'utf8'));
+  assert.deepEqual(Object.keys(config.auths), [KYC_CANDIDATE_REGISTRY_HOST]);
   await assertMissing(files.tokenFile);
 });
 
