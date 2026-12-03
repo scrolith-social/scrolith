@@ -46,6 +46,16 @@ test('the build checks out the exact PR 201 root and frontend pin with checkout 
   assert.match(builder, /source-image-provenance\.json/);
 });
 
+test('build job passes the evidence directory variable required by the image builder', () => {
+  const start = workflow.indexOf('  build-and-scan:\n');
+  const end = workflow.indexOf('  publish-candidate-images:\n', start);
+  assert.ok(start >= 0 && end > start);
+  const buildJob = workflow.slice(start, end);
+  assert.ok(buildJob.includes('EVIDENCE_DIR=%s'));
+  assert.ok(buildJob.includes('>> "$GITHUB_ENV"'));
+  assert.ok(!buildJob.includes('BUILD_EVIDENCE_DIR=%s'));
+  assert.ok(builder.includes('${EVIDENCE_DIR:?EVIDENCE_DIR is required}'));
+});
 test('build-and-scan has no cloud identity or secrets and retains redacted scan evidence and exact-run image archives', () => {
   const start = workflow.indexOf('  build-and-scan:\n');
   const end = workflow.indexOf('  publish-candidate-images:\n', start);
