@@ -59,8 +59,11 @@ RUN set -eux; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-2.13.9-r5.apk /tmp/libxml2-2.13.9-r5.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libexpat-2.11.0-r0.apk /tmp/libexpat-2.11.0-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-libs-5.8.4-r0.apk /tmp/xz-libs-5.8.4-r0.apk; \
-  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.9-r1.apk /tmp/libssl3-3.5.9-r1.apk; \
-  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.10-r0.apk /tmp/libssl3-3.5.10-r0.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.10-r0.apk /tmp/libcrypto3-3.5.10-r0.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r32.apk /tmp/busybox-1.37.0-r32.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r32.apk /tmp/busybox-binsh-1.37.0-r32.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ssl_client-1.37.0-r32.apk /tmp/ssl_client-1.37.0-r32.apk; \
   echo '2C32E7A8771D468DBB05738779E5DCB992CB46C655F8DB459B509A08DAE9A9FCE942E6321EFE7635E0A43CA1CE9E92C67068E6123C798E8C552F937726DF4949  /tmp/nginx-1.30.8-r0.apk' | sha512sum -c -; \
   echo 'F62D0F11946845D5D1D43FF9A14D1ED69CE5601742CD65783D060ACEBF55999A2813A701C794C47FC25FFA0E03B39481302FD2A20EDB22340E672A9F80795C5A  /tmp/pcre2-10.49-r0.apk' | sha512sum -c -; \
   echo '34F0FEE4793044C61680139BDAF635D425E25FF3A363FD3B516FE43882A35AC2361C881257748870CE9DF08B5A1352932106C73295DE097D830C6DD0A45D7F59  /tmp/zlib-1.4-r0.apk' | sha512sum -c -; \
@@ -68,13 +71,18 @@ RUN set -eux; \
   echo 'EB934C534299DB9E4A3FA8A113FA52E765C80439834CB1BBF3F54A80222B947E500EA4CA91F419C99633B96B7C27FC97E9D0391AF240D8006DF1C16AA40CFAC1  /tmp/libxml2-2.13.9-r5.apk' | sha512sum -c -; \
   echo 'D1E0C1A05604580CF15C0CB668FE1B8D316053DD63474A2E7CA6D37D6477B65FBA2824AAB814DC67B611754D519A85414850B778CA5E859BB251AFF57E46ED9C  /tmp/libexpat-2.11.0-r0.apk' | sha512sum -c -; \
   echo '1B44037E6C5A974B579F17165A61425E1CA9B8B7B4908E8FE03A3C7F993728C2AD7D2E2BB28EEB9BE6DF94FD7870A7EF00BAC72EA5E176A387EF743A1E0EBC71  /tmp/xz-libs-5.8.4-r0.apk' | sha512sum -c -; \
-  echo 'A0B0CC88EC040D18AE8373C240A10132E3D21A7350FAEFC54327D21DC739D17CC773D68D2D0667174B64B2F1A5610AB61DC8B7317D0E0714723D275A41B38636  /tmp/libssl3-3.5.9-r1.apk' | sha512sum -c -; \
-  echo '605130CBC99DAB98DE459BDDCAD4DDEC8B1AD963FE438EEA593A28858B4144F90A154E295C08FAD7E176B3D978B2408EF3F327BDF7215790B4F37EB947FCBE3B  /tmp/libcrypto3-3.5.9-r1.apk' | sha512sum -c -; \
+  echo 'AAABF6A796C42EBE151492B1AC122A839CDDB44B5C499BDAAEBBB6E9AB11AD744AD43559CD3BE9B8FF57C0A97328819447253B16E1CC7E1F6E7473A24533D616  /tmp/libssl3-3.5.10-r0.apk' | sha512sum -c -; \
+  echo '120BF59132E9C31A55BB04CA520621D1A521F3F3936AAA5CCECE9DE4ED43B7E71326DB91B2E5B4CC359E9486B7A526AE0B56BB9971C210CA0371DE8AC7F78E17  /tmp/libcrypto3-3.5.10-r0.apk' | sha512sum -c -; \
+  echo '4879E4E5DA49448FB75283DBC78CAE3B02457ED66D662C1BE86DA322F6059288496D0F7EE8F04B2C6CEA2A821E7CBD2F748C68B77B9049856134997DAF1FF203  /tmp/busybox-1.37.0-r32.apk' | sha512sum -c -; \
+  echo '2B01D3E21109D73AC5DDB718CA6CBB7A1C92F82128E09DB711B63CA076CA374CEBDD2DD38881198D61BA13BCE7612F4ECBD25E050BBEFFE5FD9005465A18E6F6  /tmp/busybox-binsh-1.37.0-r32.apk' | sha512sum -c -; \
+  echo '00BC11C55E69C16C7BCF2738AC3D69B6F0C65FF70B898E8CE2BCDC6AAD0705DFE5342290729D66E896295D55A4BFC0CFB31BD5ECC979A9A23654B95EFA5A941F  /tmp/ssl_client-1.37.0-r32.apk' | sha512sum -c -; \
   apk --repositories-file /dev/null add --no-cache \
     /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
     /tmp/libexpat-2.11.0-r0.apk /tmp/xz-libs-5.8.4-r0.apk \
-    /tmp/libssl3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk; \
+    /tmp/libssl3-3.5.10-r0.apk /tmp/libcrypto3-3.5.10-r0.apk \
+    /tmp/busybox-1.37.0-r32.apk /tmp/busybox-binsh-1.37.0-r32.apk \
+    /tmp/ssl_client-1.37.0-r32.apk; \
   apk list -I | grep -F 'zlib-1.4-r0 '; \
   apk list -I | grep -F 'nginx-1.30.8-r0 '; \
   apk list -I | grep -F 'pcre2-10.49-r0 '; \
@@ -82,12 +90,17 @@ RUN set -eux; \
   apk list -I | grep -F 'libxml2-2.13.9-r5 '; \
   apk list -I | grep -F 'libexpat-2.11.0-r0 '; \
   apk list -I | grep -F 'xz-libs-5.8.4-r0 '; \
-  apk list -I | grep -F 'libssl3-3.5.9-r1 '; \
-  apk list -I | grep -F 'libcrypto3-3.5.9-r1 '; \
+  apk list -I | grep -F 'libssl3-3.5.10-r0 '; \
+  apk list -I | grep -F 'libcrypto3-3.5.10-r0 '; \
+  apk list -I | grep -F 'busybox-1.37.0-r32 '; \
+  apk list -I | grep -F 'busybox-binsh-1.37.0-r32 '; \
+  apk list -I | grep -F 'ssl_client-1.37.0-r32 '; \
   rm -f /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
     /tmp/libexpat-2.11.0-r0.apk /tmp/xz-libs-5.8.4-r0.apk \
-    /tmp/libssl3-3.5.9-r1.apk /tmp/libcrypto3-3.5.9-r1.apk
+    /tmp/libssl3-3.5.10-r0.apk /tmp/libcrypto3-3.5.10-r0.apk \
+    /tmp/busybox-1.37.0-r32.apk /tmp/busybox-binsh-1.37.0-r32.apk \
+    /tmp/ssl_client-1.37.0-r32.apk
 
 # Alpine's packaged nginx.conf loads virtual hosts from http.d (conf.d is a
 # root-context include), so place the frontend server block in http.d.

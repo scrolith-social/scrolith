@@ -137,6 +137,50 @@ command arguments, source, deployment output, logs, or the PR. The parameter
 validator rejects unapproved parameter names, non-digest image values, and
 unversioned/non-Key-Vault URLs without printing the supplied values.
 
+## Image-scan findings and unresolved policy gate
+
+The scan-only workflow run [#47107581972](https://github.com/scrolith-social/scrolith/actions/runs/47107581972)
+used the earlier PR #213 source and did not publish an image. Its frontend
+report found BusyBox `1.37.0-r31` (fixed in `1.37.0-r32`) and OpenSSL
+`3.5.9-r1` (the Alpine v3.24 security database lists `3.5.10-r0` as fixed for
+the reported findings). The frontend Dockerfile in this source change pins the
+official v3.24 x86_64 APK URLs, SHA-512 checksums, exact installed versions,
+and retains APK signature verification through the trusted keys in its
+digest-pinned Alpine base. The build must still pass before those package
+changes are considered validated.
+
+The same run's ClamAV report included old Alpine packages and a duplicate
+health check. The ClamAV Dockerfile now pins the official
+`clamav/clamav:1.4.7` linux/amd64 digest
+`sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d`.
+The exact base-image SBOM reports Alpine 3.24.4 and `brotli-libs 1.2.1-r0`.
+The Dockerfile updates BusyBox and OpenSSL from fixed, SHA-512-pinned Alpine
+APK files, verifies package signatures with the base's trusted keyring, and
+asserts the installed versions. The immutable upstream image config provides
+one `CMD-SHELL clamdcheck.sh` health check; that check pings the ClamD TCP
+listener on localhost port 3310. The derived Dockerfile does not declare a
+second health check. The exact derived ClamAV image has not yet been rebuilt
+and rescanned, so this is not a scan-pass claim.
+
+The migrator remains blocked by Trivy misconfiguration `DS-0026` (no
+`HEALTHCHECK`). It is a one-shot `prisma migrate deploy` container, not a
+long-running service. Its process exit code and the job's completion state are
+the meaningful health outcomes; a Docker health check would not establish
+migration success or readiness and could report healthy after the process has
+exited. No dummy health check, suppression, or scanner-severity change is
+proposed. A security-policy decision is required on how this one-shot image
+should be evaluated. No technically valid zero-finding remediation has been
+identified. The current unsuppressed six-image scan therefore remains blocked
+on `DS-0026`; candidate image publication and deployment remain NO-GO until the
+security owner resolves the policy and the required exact-source image checks
+pass.
+
+The official sources used for package review are the
+[Alpine v3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json),
+[Alpine package index](https://pkgs.alpinelinux.org/packages?arch=x86_64&branch=v3.24&repo=main),
+[Alpine package-signature documentation](https://docs.alpinelinux.org/user-handbook/0.1a/Installing/manual.html),
+and [Cisco-Talos ClamAV container health-check documentation](https://github.com/Cisco-Talos/clamav/blob/main/README.Docker.md).
+
 ## Operator sequence — pending separate authorization
 
 These commands are examples for a later approved candidate change window; they
