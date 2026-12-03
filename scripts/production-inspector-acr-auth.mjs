@@ -4,11 +4,16 @@ import { fileURLToPath } from 'node:url';
 
 export const PRODUCTION_REGISTRY_HOST = 'scrolithprodsea2026.azurecr.io';
 export const INSPECTOR_STAGING_REGISTRY_HOST = 'scrolithinspstg20261129.azurecr.io';
+export const KYC_CANDIDATE_REGISTRY_HOST = 'scrolithkycpr179cand20261203.azurecr.io';
 export const ACR_AUTH_FAILURE = 'Direct ACR OAuth authentication failed; credential and response details withheld.';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACR_AUTH_USERNAME = '00000000-0000-0000-0000-000000000000';
-const APPROVED_REGISTRY_HOSTS = new Set([PRODUCTION_REGISTRY_HOST, INSPECTOR_STAGING_REGISTRY_HOST]);
+const APPROVED_REGISTRY_HOSTS = new Set([
+  PRODUCTION_REGISTRY_HOST,
+  INSPECTOR_STAGING_REGISTRY_HOST,
+  KYC_CANDIDATE_REGISTRY_HOST
+]);
 
 function validateExchangeInputs({ registryHost, tenantId, accessToken, fetchImpl }) {
   if (!APPROVED_REGISTRY_HOSTS.has(registryHost)) {
