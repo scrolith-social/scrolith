@@ -1,0 +1,380 @@
+name: Scrolitha Core candidate image build and scan
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/scrolitha-core-image-build-scan.yml
+      - docs/SCROLITHA_CORE_CANDIDATE_IMAGE.md
+      - scripts/scrolitha_core_oci_evidence.py
+      - scripts/test_scrolitha_core_oci_evidence.py
+      - scripts/scrolitha-core-image-workflow.test.mjs
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full approved Scrolitha Core source SHA (must match the reviewed pin)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrolitha-core-image-${{ github.event.pull_request.head.sha || inputs.source_sha || github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  APPROVED_SOURCE_SHA: b592a147814420b5a0ebc9055699bf5e389c2e18
+  APPROVED_QWEN_MANIFEST_SHA256: 500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41
+  TRIVY_VERSION: 0.77.0
+  TRIVY_CHECKSUMS_SHA256: 8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a
+
+jobs:
+  validate-source-and-contract:
+    name: Validate approved Core source and credential-free workflow contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha || 'b592a147814420b5a0ebc9055699bf5e389c2e18' }}
+    steps:
+      - name: Check out workflow and tests without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: false
+
+      - name: Check out the approved Core source without submodules
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Verify exact source and Qwen 3 8B manifest
+        working-directory: source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          APPROVED_SOURCE_SHA: ${{ env.APPROVED_SOURCE_SHA }}
+          APPROVED_QWEN_MANIFEST_SHA256: ${{ env.APPROVED_QWEN_MANIFEST_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main || {
+              echo 'Manual Core image builds may be dispatched only from protected default branch main.' >&2
+              exit 1
+            }
+          fi
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Core source must be a full lowercase commit SHA.' >&2; exit 1; }
+          test "$SOURCE_SHA" = "$APPROVED_SOURCE_SHA" || { echo 'Core source differs from the independently approved PR #177 pin.' >&2; exit 1; }
+          test "$(git rev-parse HEAD)" = "$APPROVED_SOURCE_SHA"
+          core_dir=geezle-backend/infra/scrolitha-core
+          test -f "$core_dir/Dockerfile"
+          test -f "$core_dir/model-manifests/qwen3-8b.json"
+          grep -Fq 'SCROLITHA_OLLAMA_MODEL=qwen3:8b' "$core_dir/Dockerfile"
+          grep -Fq 'ollama pull qwen3:8b' "$core_dir/Dockerfile"
+          actual_manifest_sha="$(sha256sum "$core_dir/model-manifests/qwen3-8b.json" | awk '{print $1}')"
+          test "$actual_manifest_sha" = "$APPROVED_QWEN_MANIFEST_SHA256" || {
+            echo 'Qwen 3 8B manifest does not match the reviewed immutable manifest.' >&2
+            exit 1
+          }
+          printf 'Approved Core source: %s\nQwen 3 8B manifest SHA-256: %s\n' "$SOURCE_SHA" "$actual_manifest_sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Node.js 22.18.0
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: '22.18.0'
+
+      - name: Test Core image workflow contract
+        run: node --test --test-reporter=spec scripts/scrolitha-core-image-workflow.test.mjs
+
+      - name: Test OCI provenance and Qwen manifest evidence verifier
+        env:
+          SCROLITHA_CORE_SOURCE_DIR: ${{ github.workspace }}/source/geezle-backend/infra/scrolitha-core
+        run: python3 -m unittest -v scripts/test_scrolitha_core_oci_evidence.py
+
+      - name: Validate workflow syntax
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.11 .github/workflows/scrolitha-core-image-build-scan.yml
+
+  build-and-scan:
+    name: Build exact Core source to OCI and run unsuppressed scans
+    needs: validate-source-and-contract
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest-8-cores
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha || 'b592a147814420b5a0ebc9055699bf5e389c2e18' }}
+    steps:
+      - name: Check out workflow and evidence tools without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: workflow-tools
+          persist-credentials: false
+          submodules: false
+
+      - name: Check out the exact approved Core source without submodules
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Initialize private evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/scrolitha-core-evidence"
+          mkdir -m 700 -p "$evidence_dir"
+          printf 'EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
+          printf 'OCI_ARCHIVE=%s\n' "$RUNNER_TEMP/scrolitha-core.oci.tar" >> "$GITHUB_ENV"
+          printf 'OCI_LAYOUT=%s\n' "$RUNNER_TEMP/scrolitha-core-oci-layout" >> "$GITHUB_ENV"
+
+      - name: Initialize private evidence directory and verify source pin
+        id: source
+        working-directory: source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          APPROVED_SOURCE_SHA: ${{ env.APPROVED_SOURCE_SHA }}
+          APPROVED_QWEN_MANIFEST_SHA256: ${{ env.APPROVED_QWEN_MANIFEST_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -m 700 -p "$EVIDENCE_DIR"
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$SOURCE_SHA" = "$APPROVED_SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$APPROVED_SOURCE_SHA"
+          core_dir=geezle-backend/infra/scrolitha-core
+          actual_manifest_sha="$(sha256sum "$core_dir/model-manifests/qwen3-8b.json" | awk '{print $1}')"
+          test "$actual_manifest_sha" = "$APPROVED_QWEN_MANIFEST_SHA256"
+          printf '{"sourceCommit":"%s","corePath":"%s","qwenManifestSha256":"%s"}\n' \
+            "$SOURCE_SHA" "$core_dir" "$actual_manifest_sha" > "$EVIDENCE_DIR/source.json"
+          printf 'source_sha=%s\nqwen_manifest_sha256=%s\n' "$SOURCE_SHA" "$actual_manifest_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Verify available disk and record Docker versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          runner_free="$(df -B1 --output=avail "$RUNNER_TEMP" | tail -n 1 | tr -d ' ')"
+          docker_free="$(df -B1 --output=avail "$docker_root" | tail -n 1 | tr -d ' ')"
+          required=$((80 * 1024 * 1024 * 1024))
+          printf 'runner_temp_available_bytes=%s\ndocker_root_available_bytes=%s\ndocker_root=%s\n' \
+            "$runner_free" "$docker_free" "$docker_root" > "$EVIDENCE_DIR/disk-capacity.txt"
+          test "$runner_free" -ge "$required" || { echo 'Insufficient free space in runner temporary storage; 80 GiB is required.' >&2; exit 1; }
+          test "$docker_free" -ge "$required" || { echo 'Insufficient free space for the Docker image store; 80 GiB is required.' >&2; exit 1; }
+          docker version --format '{{.Client.Version}}|{{.Server.Version}}' > "$EVIDENCE_DIR/docker-version.txt"
+
+      - name: Set up pinned Buildx and BuildKit
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          version: v0.39.1
+          driver: docker-container
+          driver-opts: image=moby/buildkit:v0.35.1
+
+      - name: Record builder versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx version > "$EVIDENCE_DIR/buildx-version.txt"
+          docker buildx inspect --bootstrap 2>&1 | grep -Ei '^(Name|Driver|BuildKit|Buildkit version|Platforms):' > "$EVIDENCE_DIR/builder-summary.txt"
+          grep -Fq 'Driver: docker-container' "$EVIDENCE_DIR/builder-summary.txt"
+
+      - name: Build pinned Qwen 3 8B Core image as OCI archive with max provenance and SBOM
+        id: build
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          source_context="https://github.com/scrolith-social/scrolith.git#${SOURCE_SHA}:geezle-backend/infra/scrolitha-core"
+          docker buildx build \
+            --pull --no-cache \
+            --platform linux/amd64 \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
+            --build-arg "ACR_BUILD_NONCE=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --tag "scrolitha-core-candidate:source-${SOURCE_SHA}" \
+            --output "type=oci,dest=${OCI_ARCHIVE}" \
+            --file Dockerfile \
+            "$source_context" 2>&1 | tee "$EVIDENCE_DIR/build.log"
+
+      - name: Verify exact image digest, embedded source provenance, and Buildx SBOM
+        id: evidence
+        if: ${{ always() && steps.build.outcome == 'success' && steps.source.outcome == 'success' }}
+        working-directory: workflow-tools
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/scrolitha_core_oci_evidence.py \
+            --archive "$OCI_ARCHIVE" \
+            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
+            --source-sha "$SOURCE_SHA" \
+            --source-dir "$GITHUB_WORKSPACE/source/geezle-backend/infra/scrolitha-core" \
+            --evidence-dir "$EVIDENCE_DIR"
+
+      - name: Install checksum-verified Trivy and refresh its vulnerability database
+        id: trivy-db
+        if: ${{ always() && steps.evidence.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
+          mkdir -m 700 -p "$trivy_root" "$RUNNER_TEMP/trivy-cache"
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
+            --output "$trivy_root/checksums.txt"
+          printf '%s  %s\n' "$TRIVY_CHECKSUMS_SHA256" "$trivy_root/checksums.txt" | sha256sum --check --status
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output "$trivy_root/trivy.tar.gz"
+          expected_binary_sha="$(awk '$2 == "trivy_'"$TRIVY_VERSION"'_Linux-64bit.tar.gz" { print $1 }' "$trivy_root/checksums.txt")"
+          test "${#expected_binary_sha}" -eq 64
+          printf '%s  %s\n' "$expected_binary_sha" "$trivy_root/trivy.tar.gz" | sha256sum --check --status
+          tar -xzf "$trivy_root/trivy.tar.gz" -C "$trivy_root" trivy
+          "$trivy_root/trivy" --version | tee "$EVIDENCE_DIR/trivy-version.txt"
+          "$trivy_root/trivy" image --cache-dir "$RUNNER_TEMP/trivy-cache" --download-db-only --no-progress \
+            2>&1 | tee "$EVIDENCE_DIR/trivy-db-refresh.log"
+          test -s "$RUNNER_TEMP/trivy-cache/db/metadata.json"
+          cp "$RUNNER_TEMP/trivy-cache/db/metadata.json" "$EVIDENCE_DIR/trivy-db-metadata.json"
+
+      - name: Extract verified OCI layout and run unsuppressed image and Dockerfile scans
+        id: scan
+        if: ${{ always() && steps.trivy-db.outcome == 'success' }}
+        working-directory: workflow-tools
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/source/deploy/postgres/extract-inspector-oci-layout.py" \
+            "$OCI_ARCHIVE" "$OCI_LAYOUT" 2>&1 | tee "$EVIDENCE_DIR/oci-layout-extract.log"
+          trivy="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          set +e
+          "$trivy" image \
+            --cache-dir "$RUNNER_TEMP/trivy-cache" \
+            --config= --ignorefile= --secret-config= \
+            --input "$OCI_LAYOUT" \
+            --platform linux/amd64 \
+            --scanners vuln,secret \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json \
+            --output "$EVIDENCE_DIR/trivy-image.json" \
+            --exit-code 1 --no-progress \
+            > "$EVIDENCE_DIR/trivy-image.log" 2>&1
+          image_scan_rc=$?
+          "$trivy" config \
+            --config= --ignorefile= \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json \
+            --output "$EVIDENCE_DIR/trivy-dockerfile.json" \
+            --exit-code 1 --no-progress \
+            "$GITHUB_WORKSPACE/source/geezle-backend/infra/scrolitha-core/Dockerfile" \
+            > "$EVIDENCE_DIR/trivy-dockerfile.log" 2>&1
+          dockerfile_scan_rc=$?
+          set -e
+          python3 - "$EVIDENCE_DIR" "$image_scan_rc" "$dockerfile_scan_rc" "$SOURCE_SHA" <<'PY'
+          import json
+          import pathlib
+          import sys
+          evidence = pathlib.Path(sys.argv[1])
+          codes = {"image": int(sys.argv[2]), "dockerfile": int(sys.argv[3])}
+          result = {"sourceCommit": sys.argv[4], "exitCodes": codes, "counts": {}}
+          for name, path in (("image", evidence / "trivy-image.json"), ("dockerfile", evidence / "trivy-dockerfile.json")):
+              if path.is_file():
+                  report = json.loads(path.read_text(encoding="utf-8"))
+                  counts = {key: 0 for key in ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")}
+                  for item in report.get("Results") or []:
+                      for finding in item.get("Vulnerabilities") or []:
+                          severity = finding.get("Severity", "UNKNOWN").upper()
+                          if severity in counts:
+                              counts[severity] += 1
+                      for finding in item.get("Misconfigurations") or []:
+                          severity = finding.get("Severity", "UNKNOWN").upper()
+                          if severity in counts:
+                              counts[severity] += 1
+                      for finding in item.get("Secrets") or []:
+                          severity = finding.get("Severity", "UNKNOWN").upper()
+                          if severity in counts:
+                              counts[severity] += 1
+                  result["counts"][name] = counts
+          (evidence / "scan-summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(result["counts"], sort_keys=True))
+          PY
+          printf 'image_scan_exit_code=%s\ndockerfile_scan_exit_code=%s\n' "$image_scan_rc" "$dockerfile_scan_rc" >> "$GITHUB_OUTPUT"
+
+      - name: Add bounded evidence summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            printf '## Scrolitha Core candidate image evidence\n\n'
+            printf -- '- Approved source: `%s`\n' "$SOURCE_SHA"
+            printf -- '- Qwen 3 8B manifest SHA-256: `%s`\n' "${{ steps.source.outputs.qwen_manifest_sha256 }}"
+            if [[ -s "$EVIDENCE_DIR/image-identity.json" ]]; then
+              digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["imageDigest"])' "$EVIDENCE_DIR/image-identity.json")"
+              printf -- '- OCI image digest: `%s`\n' "$digest"
+            else
+              printf -- '- OCI image digest: unavailable; build/evidence verification did not complete\n'
+            fi
+            if [[ -s "$EVIDENCE_DIR/scan-summary.json" ]]; then
+              printf -- '- Scan counts: `%s`\n' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8"))["counts"], sort_keys=True))' "$EVIDENCE_DIR/scan-summary.json")"
+            else
+              printf -- '- Scan counts: unavailable; scans did not complete\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain OCI archive and complete build, SBOM, provenance, and scan evidence
+        id: retain
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: scrolitha-core-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/scrolitha-core.oci.tar
+            ${{ runner.temp }}/scrolitha-core-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
+
+      - name: Fail closed unless build, provenance, refreshed database, and every scan passed
+        if: always()
+        shell: bash
+        env:
+          SOURCE_OUTCOME: ${{ steps.source.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          EVIDENCE_OUTCOME: ${{ steps.evidence.outcome }}
+          TRIVY_DB_OUTCOME: ${{ steps.trivy-db.outcome }}
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          IMAGE_SCAN_RC: ${{ steps.scan.outputs.image_scan_exit_code }}
+          DOCKERFILE_SCAN_RC: ${{ steps.scan.outputs.dockerfile_scan_exit_code }}
+          RETAIN_OUTCOME: ${{ steps.retain.outcome }}
+        run: |
+          set -euo pipefail
+          test "$SOURCE_OUTCOME" = success
+          test "$BUILD_OUTCOME" = success
+          test "$EVIDENCE_OUTCOME" = success
+          test "$TRIVY_DB_OUTCOME" = success
+          test "$SCAN_OUTCOME" = success
+          test "$IMAGE_SCAN_RC" = 0 || { echo 'Exact OCI image scan failed or reported findings.' >&2; exit 1; }
+          test "$DOCKERFILE_SCAN_RC" = 0 || { echo 'Core Dockerfile scan failed or reported findings.' >&2; exit 1; }
+          test "$RETAIN_OUTCOME" = success
+          test -s "$EVIDENCE_DIR/trivy-image.json"
+          test -s "$EVIDENCE_DIR/trivy-dockerfile.json"
+          test -s "$EVIDENCE_DIR/sbom.spdx.json"
+          test -s "$EVIDENCE_DIR/build-provenance.json"
+          test -s "$EVIDENCE_DIR/image-identity.json"
