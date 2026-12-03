@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { parseBuildkitVersion } from './kyc-candidate-buildkit-version.mjs';
+import { evaluateTrivyImagePolicy } from './kyc-candidate-scan-policy.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const ROOT_SHA = 'fbb4741fc5aebc4d406927c520de39840ecb0997';
@@ -405,4 +406,98 @@ test('Buildx diagnostic artifacts contain sanitized evidence only and never raw 
   assert.match(builder, /docker image rm "\$local_tag"/);
   assert.match(builder, /rm -f -- "\$output_archive" "\$metadata"/);
   assert.doesNotMatch(buildJob, /path:.*private-scan|path:.*private_dir|buildx-canary\.log/);
+});
+
+const policyImages = ['api', 'migrator', 'frontend', 'clamav', 'clamav-tls-bridge', 'redis'];
+const migratorDS0026 = {
+  ID: 'DS-0026',
+  Type: 'Dockerfile Security Check',
+  Title: 'No HEALTHCHECK defined',
+  Severity: 'LOW',
+  Resolution: 'Add HEALTHCHECK instruction in Dockerfile',
+};
+
+function makePolicyReport(image, { vulnerabilities = [], misconfigurations = [], secrets = [] } = {}) {
+  const artifactName = '/runner/private/' + image + '-scan-oci-layout:' + image + '-47211340455-1-fbb4741f';
+  const results = [];
+  if (vulnerabilities.length) results.push({ Target: 'Node.js', Vulnerabilities: vulnerabilities });
+  if (misconfigurations.length) results.push({ Target: artifactName, Misconfigurations: misconfigurations });
+  if (secrets.length) results.push({ Target: artifactName, Secrets: secrets });
+  return {
+    artifactName,
+    artifactType: 'container_image',
+    findingCounts: {
+      vulnerabilities: vulnerabilities.length,
+      misconfigurations: misconfigurations.length,
+      secrets: secrets.length,
+    },
+    results,
+  };
+}
+
+test('candidate image scan policy passes all six clean OCI image reports', () => {
+  for (const image of policyImages) {
+    const result = evaluateTrivyImagePolicy(makePolicyReport(image), image, { today: '2026-12-04' });
+    assert.equal(result.decision, 'pass');
+    assert.equal(result.disposition, 'no_findings');
+  }
+});
+
+test('candidate image scan policy records only the expiring one-shot migrator DS-0026 disposition', () => {
+  const result = evaluateTrivyImagePolicy(
+    makePolicyReport('migrator', { misconfigurations: [migratorDS0026] }),
+    'migrator',
+    { today: '2026-12-04' },
+  );
+  assert.equal(result.decision, 'pass');
+  assert.equal(result.disposition, 'accepted_one_shot_migrator_DS-0026');
+  assert.deepEqual(result.acceptedFinding, { id: 'DS-0026', type: 'Dockerfile Security Check', severity: 'LOW', title: 'No HEALTHCHECK defined' });
+  assert.equal(result.reviewBy, '2027-03-04');
+  assert.match(result.rationale, /one-shot migration job/);
+});
+
+test('candidate image scan policy rejects every additional, different, or expired finding', () => {
+  const extraMisconfiguration = { ID: 'DS-0025', Title: 'apk add is missing --no-cache', Severity: 'HIGH' };
+  const cases = [
+    [makePolicyReport('migrator', { vulnerabilities: [{ VulnerabilityID: 'CVE-2026-12345', Severity: 'LOW' }] }), 'migrator', '2026-12-04'],
+    [makePolicyReport('migrator', { secrets: [{ RuleID: 'synthetic', Severity: 'LOW' }] }), 'migrator', '2026-12-04'],
+    [makePolicyReport('migrator', { misconfigurations: [{ ...migratorDS0026, Severity: 'HIGH' }] }), 'migrator', '2026-12-04'],
+    [makePolicyReport('migrator', { misconfigurations: [{ ...migratorDS0026, Type: 'Different check' }] }), 'migrator', '2026-12-04'],
+    [makePolicyReport('migrator', { misconfigurations: [extraMisconfiguration] }), 'migrator', '2026-12-04'],
+    [makePolicyReport('migrator', { misconfigurations: [migratorDS0026, extraMisconfiguration] }), 'migrator', '2026-12-04'],
+    [makePolicyReport('clamav', { misconfigurations: [migratorDS0026] }), 'clamav', '2026-12-04'],
+    [makePolicyReport('migrator', { misconfigurations: [migratorDS0026] }), 'migrator', '2027-03-05'],
+  ];
+  for (const [report, image, today] of cases) {
+    assert.equal(evaluateTrivyImagePolicy(report, image, { today }).decision, 'fail');
+  }
+});
+
+test('candidate image scan policy rejects identity and finding-count mismatches', () => {
+  const wrongIdentity = makePolicyReport('migrator', { misconfigurations: [migratorDS0026] });
+  wrongIdentity.artifactName = wrongIdentity.artifactName.replace('migrator-47211340455-1-', 'api-47211340455-1-');
+  assert.equal(evaluateTrivyImagePolicy(wrongIdentity, 'migrator', { today: '2026-12-04' }).decision, 'fail');
+
+  const wrongCounts = makePolicyReport('migrator', { misconfigurations: [migratorDS0026] });
+  wrongCounts.findingCounts.misconfigurations = 0;
+  assert.equal(evaluateTrivyImagePolicy(wrongCounts, 'migrator', { today: '2026-12-04' }).decision, 'fail');
+});
+
+test('image scan policy keeps full unsuppressed Trivy results and only allows the exact migrator disposition', () => {
+  assert.match(builder, /--scanners vuln,misconfig,secret/);
+  assert.match(builder, /--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 0/);
+  assert.match(builder, /kyc-candidate-scan-policy\.mjs/);
+  assert.match(builder, /policy-disposition\.json/);
+  assert.match(workflow, /'scripts\/kyc-candidate-scan-policy\.mjs'/);
+  assert.match(runbook, /DS-0026/);
+  assert.match(runbook, /2027-03-04/);
+  assert.match(runbook, /no HEALTHCHECK would not provide a useful job outcome/i);
+});
+
+test('ClamAV candidate image runs a bounded runtime and EICAR smoke against its exact OCI archive', () => {
+  assert.match(builder, /if \[\[ "\$key" == 'clamav' \]\]; then[\s\S]*clamav-container-smoke\.txt/);
+  assert.match(builder, /--network bridge --memory=4g --cpus=2/);
+  assert.match(builder, /seq 1 720/);
+  assert.match(builder, /clamdscan --no-summary[\s\S]*clamav-eicar-test/);
+  assert.match(builder, /runtime_smoke_passed/);
 });

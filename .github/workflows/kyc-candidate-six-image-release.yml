@@ -12,6 +12,7 @@ on:
       - 'scripts/kyc-candidate-build-failure-summary.test.mjs'
       - 'scripts/kyc-candidate-buildx-diagnostics.mjs'
       - 'scripts/kyc-candidate-buildx-diagnostics.test.mjs'
+      - 'scripts/kyc-candidate-scan-policy.mjs'
       - 'scripts/kyc-candidate-oci-archive.py'
       - 'scripts/kyc-candidate-oci-archive.test.mjs'
       - 'scripts/kyc-candidate-oci-layout.mjs'

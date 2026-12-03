@@ -652,15 +652,24 @@ account, or ACR under this runbook.
 PR #201 is independently approved by `webskilldesign` on its current head
 `fbb4741fc5aebc4d406927c520de39840ecb0997`. That approval is source review
 only; it does not authorize image publication, candidate provisioning, or
-deployment. The reviewed head is one commit ahead of the previous root pin
-`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`, with the earlier pin as its merge
-base and no commits behind. The exact frontend gitlink remains
+deployment. The reviewed head is two commits ahead of root pin
+`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`, with that pin as its merge base
+and no commits behind. It is one commit ahead of PR #213's prior pin
+`08f3c7e0957cf643b06d5e90cd56e218dffb9d7f`. The exact frontend gitlink remains
 `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`.
 
 PR #213 now uses those exact pins and checks the ancestry before building. The
 older six-image results recorded above apply to `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`
-and are not scan evidence for the reviewed source. A fresh non-publishing
-six-image build, SBOM/provenance capture, Redis smoke test, and unsuppressed
-image scans are required on the updated PR #213 head. The one-shot migrator's
-Trivy `DS-0026` finding remains open pending a real remediation or an explicit
-security-policy decision; it is not suppressed.
+and are not scan evidence for the reviewed source. Run [47211340455](https://github.com/scrolith-social/scrolith/actions/runs/47211340455)
+provides the fresh non-publishing six-image build, SBOM/provenance capture,
+Redis smoke test, and unsuppressed image scans on the updated PR #213 head.
+The migrator's Trivy `DS-0026` remains visible and is governed by the dated
+policy disposition below; it is not suppressed.
+
+## Migrator image policy disposition — 2026-12-04
+
+The exact-head scan on PR #201 source SHA fbb4741fc5aebc4d406927c520de39840ecb0997 built all six candidate images. Run [47211340455](https://github.com/scrolith-social/scrolith/actions/runs/47211340455) generated OCI archive identity, max-provenance evidence, SBOMs, and full Trivy reports for all six images. It found no vulnerabilities or secrets in any image. API, frontend, ClamAV, the TLS bridge, and Redis had no image misconfigurations; the migrator had one LOW finding, DS-0026 (“No HEALTHCHECK defined”). The ClamAV-derived image scan was clean. The Redis runtime PING and health check passed as UID/GID 999:1000. That run did not perform a ClamAV container smoke; the follow-up adds readiness, clean-file, and EICAR-signature checks against the exact OCI archive.
+
+**Disposition:** accept only DS-0026 on the one-shot Prisma migrator as non-blocking through 2027-03-04. A Docker HEALTHCHECK would not provide a useful job outcome because the migration container exits when its work completes; the container exit code is authoritative. The Trivy finding remains visible in the redacted report, with no ignore file, suppression, or severity filter. A separate policy check permits only the exact LOW DS-0026 finding on the exact migrator image identity. It rejects all vulnerabilities, secrets, other misconfigurations, severity or title changes, report-count mismatches, wrong image identities, and this exception after its review date. Reassess by 2027-03-04; the gate fails from 2027-03-05 until renewed.
+
+This disposition is for candidate image validation. It does not authorize publication, candidate deployment, or production deployment. The publisher remains skipped until the separate review and release gates pass.

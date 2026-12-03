@@ -180,15 +180,27 @@ scan_report() {
   mv -- "$summary_path" "$evidence_dir/${name}-redacted.json"
   rm -f -- "$raw_path" "$log_path" "$redaction_log"
 
-  set +e
-  node --input-type=module - "$evidence_dir/${name}-redacted.json" <<'NODE'
+  if [[ "$name" == *-image ]]; then
+    local image_name="${name%-image}"
+    local policy_path="$evidence_dir/${name}-policy-disposition.json"
+    set +e
+    node "$tools_dir/scripts/kyc-candidate-scan-policy.mjs" \
+      "$evidence_dir/${name}-redacted.json" "$image_name" "$policy_path" \
+      > "$private_dir/${name}-policy-check.log" 2>&1
+    summary_status=$?
+    set -e
+    rm -f -- "$private_dir/${name}-policy-check.log"
+  else
+    set +e
+    node --input-type=module - "$evidence_dir/${name}-redacted.json" <<'NODE'
 import { readFileSync } from 'node:fs';
 const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const counts = report.findingCounts;
 if (!counts || counts.vulnerabilities + counts.misconfigurations + counts.secrets !== 0) process.exit(1);
 NODE
-  summary_status=$?
-  set -e
+    summary_status=$?
+    set -e
+  fi
 
   if [[ "$scan_status" -ne 0 || "$summary_status" -ne 0 ]]; then
     printf 'findings_or_scanner_failure=true\n' >> "$evidence_dir/${name}-scan-status.txt"
@@ -393,6 +405,100 @@ build_and_scan_image() {
     fi
   fi
 
+  if [[ "$key" == 'clamav' ]]; then
+    local smoke_container="kyc-clamav-smoke-$run_id-$run_attempt"
+    local smoke_log="$private_dir/clamav-container-smoke.log"
+    local clean_scan_log="$private_dir/clamav-container-clean-scan.log"
+    local eicar_scan_log="$private_dir/clamav-container-eicar-scan.log"
+    local smoke_status=0 health_status=unknown running_status=false
+    local container_user=unavailable loaded_config_digest=unavailable
+    local clean_status=1 eicar_status=2 clean_result=not_run eicar_result=not_run
+    oci_tag="${local_tag##*:}"
+    write_image_phase "$key" runtime_smoke_started
+    if ! skopeo copy --override-os linux --override-arch amd64 \
+      "oci-archive:$output_archive:$oci_tag" "docker-daemon:$local_tag" \
+      > "$private_dir/clamav-oci-import.log" 2>&1; then
+      smoke_status=1
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      container_user="$(docker image inspect --format '{{.Config.User}}' "$local_tag")"
+      loaded_config_digest="$(docker image inspect --format '{{.Id}}' "$local_tag")"
+      if [[ "$loaded_config_digest" != "$config_digest" || "$container_user" != 'clamav' ]]; then
+        smoke_status=1
+      fi
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      docker run --detach --name "$smoke_container" --network bridge --memory=4g --cpus=2 "$local_tag" \
+        > "$smoke_log" 2>&1 || smoke_status=1
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      for _ in $(seq 1 720); do
+        health_status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$smoke_container" 2>> "$smoke_log")" || health_status=unknown
+        running_status="$(docker inspect --format '{{.State.Running}}' "$smoke_container" 2>> "$smoke_log")" || running_status=false
+        if [[ "$health_status" == 'healthy' ]]; then break; fi
+        if [[ "$health_status" == 'unhealthy' || "$running_status" != 'true' ]]; then smoke_status=1; break; fi
+        sleep 1
+      done
+      if [[ "$health_status" != 'healthy' ]]; then smoke_status=1; fi
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      docker exec "$smoke_container" /bin/sh -ec \
+        "printf '%s\\n' 'Scrolith clean ClamAV smoke sample' > /tmp/kyc-clamav-clean.txt" \
+        > "$private_dir/clamav-clean-sample-create.log" 2>&1 || smoke_status=1
+    fi
+    if [[ "$smoke_status" -eq 0 ]]; then
+      set +e
+      docker exec "$smoke_container" clamdscan --no-summary /tmp/kyc-clamav-clean.txt \
+        > "$clean_scan_log" 2>&1
+      clean_status=$?
+      docker exec "$smoke_container" /bin/sh -ec \
+        "printf '%s' 'WDVPIVAlQEFQWzRcUFpYNTQoUF4pN0NDKTd9JEVJQ0FSLVNUQU5EQVJELUFOVElWSVJVUy1URVNULUZJTEUhJEgrSCo=' | base64 -d > /tmp/kyc-eicar-test.com" \
+        > "$private_dir/clamav-eicar-sample-create.log" 2>&1
+      local eicar_create_status=$?
+      if [[ "$eicar_create_status" -eq 0 ]]; then
+        docker exec "$smoke_container" clamdscan --no-summary /tmp/kyc-eicar-test.com \
+          > "$eicar_scan_log" 2>&1
+        eicar_status=$?
+      fi
+      set -e
+      if [[ "$clean_status" -eq 0 ]]; then clean_result=passed; else smoke_status=1; fi
+      if [[ "$eicar_status" -eq 1 ]] && grep -Eiq 'Eicar.*FOUND|FOUND.*Eicar' "$eicar_scan_log"; then
+        eicar_result=detected
+      else
+        smoke_status=1
+      fi
+    fi
+    if [[ "$smoke_status" -ne 0 ]] && docker container inspect "$smoke_container" >/dev/null 2>&1; then
+      docker logs --tail 50 "$smoke_container" >> "$smoke_log" 2>&1 || true
+      cat "$clean_scan_log" "$eicar_scan_log" >> "$smoke_log" 2>/dev/null || true
+    fi
+    if docker container inspect "$smoke_container" >/dev/null 2>&1; then
+      docker rm -f "$smoke_container" > "$private_dir/clamav-container-cleanup.log" 2>&1 || smoke_status=1
+    fi
+    docker image rm "$local_tag" > "$private_dir/clamav-image-cleanup.log" 2>&1 || smoke_status=1
+    printf 'exit_code=%s\nhealth_status=%s\ncontainer_user=%s\nclean_sample=%s\neicar_signature=%s\nnetwork_mode=bridge\n' \
+      "$smoke_status" "$health_status" "$container_user" "$clean_result" "$eicar_result" \
+      > "$evidence_dir/clamav-container-smoke.txt"
+    printf 'archive_sha256=%s\nindex_digest=%s\nplatform_manifest_digest=%s\nconfig_digest=%s\n' \
+      "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" \
+      >> "$evidence_dir/clamav-container-smoke.txt"
+    if [[ "$smoke_status" -ne 0 ]]; then
+      write_image_phase "$key" runtime_smoke_failed
+      if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
+        --image clamav --command-category container-smoke --exit-code 1 \
+        --log-file "$smoke_log" --output "$summary_path" > "$private_dir/clamav-smoke-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
+        rm -f -- "$summary_path"
+        printf '{"schemaVersion":1,"image":"clamav","commandCategory":"container-smoke","exitCode":1,"classification":"summary-generation-failed"}\n' \
+          > "$summary_path"
+      fi
+      chmod 600 "$summary_path"
+      echo 'ClamAV runtime smoke check failed; its bounded redacted classification is included in evidence. Raw diagnostics remain private on the ephemeral runner.' >&2
+      failures=1
+    else
+      write_image_phase "$key" runtime_smoke_passed
+    fi
+  fi
+
   write_image_phase "$key" provenance_started
   dockerfile_sha256="$(sha256sum "$effective_dockerfile" | cut -d ' ' -f1)"
   context_hash="$(find "$effective_context" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f1)"
@@ -496,7 +602,7 @@ NODE
   if ! scan_report "${key}-image" "$raw_report" "$scan_log" "$summary" \
     trivy --cache-dir "$cache_dir" image --input "$scan_input" --skip-db-update --timeout 45m \
       --scanners vuln,misconfig,secret --image-config-scanners misconfig,secret \
-      --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
+      --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 0 \
       --format json --output "$raw_report"; then
     failures=1
     write_image_phase "$key" image_scan_failed
