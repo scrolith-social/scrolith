@@ -195,6 +195,17 @@ NODE
   return 0
 }
 
+write_image_phase() {
+  local key="$1" phase="$2" phase_path="$evidence_dir/${key}-phase-status.txt"
+  case "$key" in api|migrator|frontend|clamav|clamav-tls-bridge|redis) ;; *) return 1 ;; esac
+  case "$phase" in
+    build_started|build_failed|build_completed|archive_validation_started|archive_validation_failed|archive_validated|runtime_smoke_started|runtime_smoke_failed|runtime_smoke_passed|provenance_started|provenance_recorded|image_scan_started|image_scan_failed|image_scan_passed|sbom_started|sbom_failed|sbom_generated|image_evidence_recorded) ;;
+    *) return 1 ;;
+  esac
+  printf 'image=%s\nphase=%s\n' "$key" "$phase" > "$phase_path.tmp"
+  mv -f -- "$phase_path.tmp" "$phase_path"
+}
+
 build_and_scan_image() {
   local key="$1" repository="$2" dockerfile="$3" context="$4" target="$5" source_image="$6"
   local local_tag="kyc-candidate-local:${key}-${run_id}-${run_attempt}-${expected_root_sha:0:8}"
@@ -245,12 +256,14 @@ build_and_scan_image() {
     )
   fi
   build_args+=(--tag "$local_tag" --file "$effective_dockerfile" "$effective_context")
+  write_image_phase "$key" build_started
   set +e
   docker "${build_args[@]}" > "$build_log" 2>&1
   build_status=$?
   set -e
   printf 'build_exit_code=%s\n' "$build_status" > "$evidence_dir/${key}-build-status.txt"
   if [[ "$build_status" -ne 0 ]]; then
+    write_image_phase "$key" build_failed
     if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
       --image "$key" --command-category buildx-build --exit-code "$build_status" \
       --log-file "$build_log" --output "$summary_path" > "$private_dir/${key}-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
@@ -263,12 +276,15 @@ build_and_scan_image() {
     failures=1
     return 0
   fi
+  write_image_phase "$key" build_completed
   if [[ ! -s "$metadata" || ! -s "$output_archive" ]]; then
+    write_image_phase "$key" archive_validation_failed
     echo "Image build $key did not produce its OCI archive and Buildx metadata; publication is blocked." >&2
     failures=1
     return 0
   fi
 
+  write_image_phase "$key" archive_validation_started
   if ! python3 "$tools_dir/scripts/kyc-candidate-oci-archive.py" \
     "$output_archive" "$metadata" > "$archive_identity" 2> "$private_dir/${key}-oci-archive-validation.log"; then
     validation_summary="$private_dir/${key}-oci-archive-failure-summary.json"
@@ -284,10 +300,12 @@ build_and_scan_image() {
       cp -- "$validation_summary" "$archive_identity"
       validation_classification="$(jq -er '.classification' "$archive_identity")"
     fi
+    write_image_phase "$key" archive_validation_failed
     echo "Image $key OCI archive validation failed ($validation_classification); details remain private." >&2
     failures=1
     return 0
   fi
+  write_image_phase "$key" archive_validated
   archive_sha256="$(jq -er '.archiveSha256' "$archive_identity")"
   index_digest="$(jq -er '.indexDigest' "$archive_identity")"
   platform_manifest_digest="$(jq -er '.platformManifestDigest' "$archive_identity")"
@@ -303,6 +321,7 @@ build_and_scan_image() {
     local ping_log="$private_dir/redis-container-smoke-ping.log"
     local smoke_status=0 ping_status=1 health_status=unknown running_status=false container_user oci_tag loaded_config_digest
     oci_tag="${local_tag##*:}"
+    write_image_phase "$key" runtime_smoke_started
     if ! skopeo copy --override-os linux --override-arch amd64 \
       "oci-archive:$output_archive:$oci_tag" "docker-daemon:$local_tag" \
       > "$private_dir/redis-oci-import.log" 2>&1; then
@@ -355,6 +374,7 @@ build_and_scan_image() {
       "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" \
       >> "$evidence_dir/redis-container-smoke.txt"
     if [[ "$smoke_status" -ne 0 ]]; then
+      write_image_phase "$key" runtime_smoke_failed
       if ! node "$tools_dir/scripts/kyc-candidate-build-failure-summary.mjs" \
         --image redis --command-category container-smoke --exit-code 1 \
         --log-file "$smoke_log" --output "$summary_path" > "$private_dir/redis-smoke-summary.log" 2>&1 || [[ ! -s "$summary_path" ]]; then
@@ -365,9 +385,12 @@ build_and_scan_image() {
       chmod 600 "$summary_path"
       echo 'Redis runtime smoke check failed; its bounded redacted classification is included in evidence. Raw diagnostics remain private on the ephemeral runner.' >&2
       failures=1
+    else
+      write_image_phase "$key" runtime_smoke_passed
     fi
   fi
 
+  write_image_phase "$key" provenance_started
   dockerfile_sha256="$(sha256sum "$effective_dockerfile" | cut -d ' ' -f1)"
   context_hash="$(find "$effective_context" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f1)"
   workflow_tools_commit="$(git -C "$tools_dir" rev-parse HEAD)"
@@ -420,19 +443,25 @@ NODE
     "$local_tag" "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" "$repository" \
     > "$evidence_dir/${key}-local-image-identity.txt"
   cp "$metadata" "$evidence_dir/${key}-buildx-metadata.json"
+  write_image_phase "$key" provenance_recorded
 
   raw_report="$private_dir/${key}-image-scan.raw.json"
   scan_log="$private_dir/${key}-image-scan.log"
   summary="$private_dir/${key}-image-scan-redacted.json"
+  write_image_phase "$key" image_scan_started
   if ! scan_report "${key}-image" "$raw_report" "$scan_log" "$summary" \
     trivy --cache-dir "$cache_dir" image --input "$output_archive" --skip-db-update --timeout 45m \
       --scanners vuln,misconfig,secret --image-config-scanners misconfig,secret \
       --ignorefile /dev/null --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
       --format json --output "$raw_report"; then
     failures=1
+    write_image_phase "$key" image_scan_failed
+  else
+    write_image_phase "$key" image_scan_passed
   fi
 
   sbom_path="$evidence_dir/${key}-sbom.cdx.json"
+  write_image_phase "$key" sbom_started
   set +e
   trivy --cache-dir "$cache_dir" image --input "$output_archive" --skip-db-update --timeout 45m \
     --format cyclonedx --output "$sbom_path" > "$private_dir/${key}-sbom.log" 2>&1
@@ -442,6 +471,9 @@ NODE
   if [[ "$build_status" -ne 0 || ! -s "$sbom_path" ]]; then
     echo "SBOM generation failed for $key; diagnostics are omitted." >&2
     failures=1
+    write_image_phase "$key" sbom_failed
+  else
+    write_image_phase "$key" sbom_generated
   fi
 
   scan_summary_path="$evidence_dir/${key}-image-redacted.json"
@@ -454,6 +486,7 @@ NODE
       "$key" "$repository" "$local_tag" "$archive_sha256" "$index_digest" \
       "$platform_manifest_digest" "$config_digest" "$tsv_source_image" "$key.tar" \
       "$sbom_sha256" "$scan_summary_sha256" >> "$evidence_dir/local-images.tsv"
+    write_image_phase "$key" image_evidence_recorded
   else
     echo "Image $key is missing its SBOM or redacted archive scan result; publication is blocked." >&2
     failures=1

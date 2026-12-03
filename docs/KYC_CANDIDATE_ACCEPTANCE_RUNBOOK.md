@@ -177,6 +177,33 @@ both forms and malformed/corrupt descriptors. The fix still requires a fresh
 exact-head six-image run; no release image is validated until all six unsuppressed
 image scans, SBOMs, provenance checks, and the Redis archive smoke pass.
 
+### Archive validation passed; image scan evidence incomplete - run 47091414434
+
+[Run 47091414434](https://github.com/scrolith-social/scrolith/actions/runs/47091414434)
+passed the PR 210 source/approval gate. The API image Buildx command exited 0;
+the nested OCI archive passed structural validation and produced build metadata
+and source provenance. Its recorded archive SHA-256 was
+`91e921c52d34b85d2466a7ecabbd0e77d83d00f84385bfa582396b923c865b9e`, with OCI
+index digest
+`sha256:dbcc7c7683532390fa6193e5fb3cc416727b7fa1add599b86b7c7b597054a601`,
+platform manifest digest
+`sha256:cea6f20dfb9e0242570a58a57d4b9e6f40cda8e432cf820da2c09a78d22e023e`,
+and config digest
+`sha256:03b9e3f68ef2e7e961ba409569f7c10d87edceadf5874523bcf47d4ef64b5d2d`.
+
+The redacted evidence artifact has no API image scan status, scan summary, or
+SBOM, and has no per-image evidence for migrator, frontend, ClamAV, TLS bridge,
+or Redis. The run log reports only a generic nonzero step exit; its cause is not
+established. The publisher was skipped and no image was published. Therefore no
+image scan or six-image validation passes can be claimed from this run.
+
+The follow-up adds per-image phase records with a fixed image and phase
+allowlist. They are included in the existing redacted evidence artifact and
+record progress through build, archive validation, Redis smoke, provenance,
+image scan, and SBOM generation. They do not include command text, paths, raw
+logs, or scanner output. A fresh exact-head run is required to determine where
+execution stopped and to produce all six scan/SBOM/provenance results.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and

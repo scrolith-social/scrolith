@@ -159,6 +159,13 @@ test('build-and-scan has no cloud identity or secrets and retains redacted scan 
   assert.match(builder, /archiveSha256/);
   assert.match(builder, /indexDigest/);
   assert.match(builder, /platformManifestDigest/);
+  assert.match(builder, /write_image_phase\(\)/);
+  assert.match(builder, /phase-status\.txt/);
+  assert.match(builder, /build_started\|build_failed\|build_completed/);
+  assert.match(builder, /archive_validation_started\|archive_validation_failed\|archive_validated/);
+  assert.match(builder, /image_scan_started\|image_scan_failed\|image_scan_passed/);
+  assert.match(builder, /sbom_started\|sbom_failed\|sbom_generated/);
+  assert.doesNotMatch(builder, /BASH_COMMAND|CURRENT_COMMAND|raw_command/);
   assert.match(workflow, /redacted build, SBOM, scan and provenance evidence[\s\S]*retention-days: 14/);
   assert.match(workflow, /Upload exact scanned OCI archives[\s\S]*kyc-candidate-six-image-oci-archives[\s\S]*retention-days: 1[\s\S]*compression-level: 0/);
   assert.match(workflow, /Install Skopeo for exact OCI archive smoke import/);
