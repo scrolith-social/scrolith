@@ -155,7 +155,8 @@ test('build-and-scan has no cloud identity or secrets and retains redacted scan 
   assert.match(builder, /Raw diagnostics remain private on the ephemeral runner/);
   assert.match(builder, /--no-cache --provenance=mode=max[\s\\\n]+--metadata-file "\$metadata" --output "type=oci,dest=\$output_archive"/);
   assert.doesNotMatch(builder.slice(builder.indexOf('build_and_scan_image()'), builder.indexOf('build_and_scan_image api')), /--load/);
-  assert.match(builder, /cp "\$metadata" "\$evidence_dir\/\$\{key\}-buildx-metadata\.json"/);
+  assert.match(builder, /local_tag="kyc-candidate-local:\$\{key\}-\$\{run_id\}-\$\{run_attempt\}-\$\{expected_root_sha:0:8\}"[\s\S]*metadata="\$evidence_dir\/\$\{key\}-buildx-metadata\.json"/);
+  assert.doesNotMatch(builder, /cp "\$metadata" "\$evidence_dir\/\$\{key\}-buildx-metadata\.json"/);
   assert.match(builder, /archiveSha256/);
   assert.match(builder, /indexDigest/);
   assert.match(builder, /platformManifestDigest/);

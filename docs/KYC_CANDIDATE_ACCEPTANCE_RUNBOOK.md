@@ -204,6 +204,32 @@ image scan, and SBOM generation. They do not include command text, paths, raw
 logs, or scanner output. A fresh exact-head run is required to determine where
 execution stopped and to produce all six scan/SBOM/provenance results.
 
+### Provenance metadata self-copy diagnosis — run 47094900168
+
+[Run 47094900168](https://github.com/scrolith-social/scrolith/actions/runs/47094900168)
+verified the pinned PR 201 root/frontend source and passed the PR 210 gate. Its
+API Buildx invocation and OCI archive validation succeeded. The API archive was
+recorded with SHA-256
+`a5e3acd07ac6e1a56b4672074066f474d62844f641cfc63b9b37834dd93a83c4`, OCI index
+`sha256:a036db8cf594481c653aba2978ed28a51d77696d29d3c99291255050aa701736`, and
+platform manifest
+`sha256:b21ffc8828a14ef4fc7f1f217ad72bff936b3c6cfa565c9ef2c827c387e41a40`.
+The API phase record stopped at `provenance_started`; the failed Actions log
+contained only the generic step exit and no safe underlying error detail. The
+redacted artifact nevertheless contained the API source provenance and the
+Buildx metadata at the evidence path. Source inspection then established the
+cause: the script's `metadata` variable already named
+`$evidence_dir/${key}-buildx-metadata.json`, and a later `cp` attempted to copy
+that file onto itself. GNU `cp` returns failure for this case, stopping the
+loop before API scanning and SBOM generation. The redundant copy is removed;
+the Buildx metadata is already written directly to the artifact path. A
+regression assertion rejects reintroduction of the self-copy. This diagnosis
+does not validate any image scan: run 47094900168 produced no API Trivy result,
+no API SBOM, and no completed evidence record for any of the other five images.
+The publisher was skipped, no image was published, and no workload was
+deployed. A new exact-head six-image run must complete all scans, SBOMs,
+provenance checks, and Redis archive runtime smoke before validation can pass.
+
 PR #210 was approved and merged; the later scan-only run confirms its approval
 gate passed. PR #212 is also merged. The follow-up changes in this branch do not
 change either pinned application source SHA. Re-check the live main/PR state and

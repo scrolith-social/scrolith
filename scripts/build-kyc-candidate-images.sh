@@ -442,7 +442,6 @@ NODE
   printf 'local_image_tag=%s\narchive_sha256=%s\nindex_digest=%s\nplatform_manifest_digest=%s\nconfig_digest=%s\nrepository=%s\n' \
     "$local_tag" "$archive_sha256" "$index_digest" "$platform_manifest_digest" "$config_digest" "$repository" \
     > "$evidence_dir/${key}-local-image-identity.txt"
-  cp "$metadata" "$evidence_dir/${key}-buildx-metadata.json"
   write_image_phase "$key" provenance_recorded
 
   raw_report="$private_dir/${key}-image-scan.raw.json"
