@@ -1,10 +1,8 @@
 # KYC candidate image and acceptance runbook
 
-**Current decision: NO-GO for candidate provisioning, image publication, and upload acceptance.**
-This document describes a reviewable candidate-only path. No candidate app, role
-assignment, registry image, database role, secret, runner, or deployment was created by
-this change. Production resources, settings, traffic, AI flags, and secrets were
-not accessed or changed.
+**Current decision (2026-12-04):** The six pinned candidate images were published to the candidate ACR and rescanned successfully in run [47291578371](https://github.com/scrolith-social/scrolith/actions/runs/47291578371). Candidate workload provisioning and authenticated KYC/profile-photo upload acceptance remain **NO-GO** until the remaining gates in the latest status section are satisfied. This candidate release does not deploy to production.
+
+This runbook tracks candidate-only release status and keeps historical run results below.
 
 ## Scope and immutable source
 
@@ -736,3 +734,52 @@ The fix uses IPv4 loopback only for the container health probe. The ClamD listen
 The non-publishing candidate run [47243965488](https://github.com/scrolith-social/scrolith/actions/runs/47243965488) built all six images from root source `978bf012d959d0ac0a410ece8a8197029c14dc63`. The API and migrator scans found vulnerabilities in `mongoose@9.12.1` (CVE-2026-142596 HIGH and CVE-2026-142595 MEDIUM); the other four images passed their vulnerability scans and runtime checks. The workflow input `publish_images` was false, so the publisher was skipped and no images were published.
 
 PR #201 now updates the backend dependency and lockfile to Mongoose `9.12.2` at source commit `18b574e454f6d48e4eb7c79656a87d822bef3c5b`. The candidate release workflow, builder and publisher scripts, OCI handoff checks, parameter validator, and deployment template are pinned to that exact root commit in this follow-up. A fresh exact-head six-image build, unsuppressed scans, SBOM/provenance checks, and runtime smoke must pass before any image can be considered validated. Independent review of the new PR #201 head, candidate upload/reload acceptance, account-specific cost evidence, private-runner access, and owner spending/cleanup authorization remain required before publication or provisioning.
+
+
+## Candidate publication and deployment preflight — 2026-12-04
+
+### Image publication
+
+Run [47291578371](https://github.com/scrolith-social/scrolith/actions/runs/47291578371) passed the PR 210 approval gate, built and scanned all six pinned candidate images, received the separate protected `kyc-candidate-image` environment approval, published each OCI archive, verified each immutable registry digest, and passed the follow-up registry scan. Published evidence is retained in [artifact 15819989751](https://github.com/scrolith-social/scrolith/actions/runs/47291578371/artifacts/15819989751). The source pins are root `18b574e454f6d48e4eb7c79656a87d822bef3c5b` and frontend `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`.
+
+| Image | Immutable candidate digest | Vulnerabilities | Misconfigurations | Secrets |
+|---|---|---:|---:|---:|
+| API | `sha256:9f3e3e34530fb529b937b1b294187d28eda0afa16ee8dd7e35e764de849ed074` | 0 | 0 | 0 |
+| Migrator | `sha256:2c3c4994ed30a2c67e984f68c131f6474d7260674a652d9dc190554338c5e4e1` | 0 | 1 LOW (`DS-0026`, covered by the dated one-shot migrator policy disposition above) | 0 |
+| Frontend | `sha256:3094b89d9652e20933e37d0ed82735205e7e00ceefce864140ce795a7ffe5522` | 0 | 0 | 0 |
+| ClamAV | `sha256:7cba2d03ffa1b62fe83e1375875ea4d18d56b702a787c4a81b89cb087cfa66d0` | 0 | 0 | 0 |
+| ClamAV TLS bridge | `sha256:d71ace171e3a2e1241e2bdf711c882d3da487aa81cfec14d5c853caf80ae45ac` | 0 | 0 | 0 |
+| Redis | `sha256:c6c5c60d14eed654177bfe66c67de80c1ca13afd6222a73e01f0cb051032eada` | 0 | 0 | 0 |
+
+The published digests are candidate-only and must be supplied to the deployment as immutable `@sha256` references. They do not establish KYC application acceptance or production deployment.
+
+### Source review and exact-head CI
+
+PR #201 remains draft at root head `18b574e454f6d48e4eb7c79656a87d822bef3c5b`. `webskilldesign` approved that exact source head. The approval is source review only; it does not approve workload deployment or production release. The exact-head checks have since completed successfully: Backend PR Verification [47246274519](https://github.com/scrolith-social/scrolith/actions/runs/47246274519), Backend API Production Release build/scan [47246274532](https://github.com/scrolith-social/scrolith/actions/runs/47246274532), Prisma Drift [47246274558](https://github.com/scrolith-social/scrolith/actions/runs/47246274558), Inspector Validation [47246274537](https://github.com/scrolith-social/scrolith/actions/runs/47246274537), and Integration Tests [47246274638](https://github.com/scrolith-social/scrolith/actions/runs/47246274638). The PR-event production-release publisher and deployer jobs were skipped. The PR remains draft until the authenticated candidate acceptance below passes.
+
+### Live candidate inventory
+
+A read-only Azure check on 2026-12-04 confirmed the candidate resource group, environment, PostgreSQL server, private Blob account, candidate registry, three private Key Vaults, and candidate managed identities are present. The acceptance database `scrolith_kyc_acceptance_test` and private Blob container `kyc-acceptance-20261201` exist. The three vaults have RBAC authorization enabled, public network access disabled, purge protection enabled, and 90-day soft-delete retention.
+
+The six-repository ACR Reader and Writer conditions (condition version 2.0) already include the API, migrator, frontend, ClamAV, TLS bridge, and Redis repositories. The publisher also has built-in Reader scoped to this one registry for control-plane metadata. These assignments are present; the candidate release does not need to broaden them.
+
+No candidate Container Apps or Container Apps jobs are deployed. No VM, Bastion host, or virtual-network gateway was found in the subscription, so there is no current private browser runner or owner access path. The authenticated KYC upload/reload, profile-photo upload/reload, scanner-outage, and candidate mTLS acceptance cases have not been run.
+
+The signed-in Cloud Shell principal was denied `Microsoft.KeyVault/vaults/secrets/readMetadata/action` on the candidate vaults. No secret names, versioned URIs, or values were read. Do not grant broader secret-value access simply to discover references. Before workload deployment, the owner must provide or provision the nine required versioned references through the approved secure process: API runtime database URL, JWT signing key, scanner client CA, client certificate and private key; scanner server certificate and private key plus scanner client CA; and migrator database URL. Secret values must remain out of chat, parameters, command arguments, logs, artifacts, and Git.
+
+Candidate database runtime/migrator roles and migrations still require candidate-only review and validation from an approved private path. No private runner is available at present, and no public signup URL is allowed.
+
+### Cost and what-if status
+
+Azure Cost Analysis for this resource group showed `$20.89` actual and a `$177.25` December forecast, with no budget configured. These figures describe the current resource-group baseline; they do not include candidate API/frontend/scanner replicas or a private runner and are not the required incremental 24-hour acceptance estimate. The workload template sets one minimum replica for API, frontend, and scanner, so a shutdown deadline and cleanup operator must be recorded before applying it. Preserve the existing environment, VNet, PostgreSQL, Blob account, ACR, Key Vaults, and private endpoints during cleanup.
+
+A read-only subscription-scope what-if against main commit `bec200ee234645b87f956f1549f375b5065e4007`, with `deployWorkloads=false` and ACR access changes disabled, created no workloads. It surfaced only existing candidate resource updates: managed-identity role assignments, private endpoint DNS zone groups, and the existing Blob container. Live checks confirmed the role principals and DNS zone IDs already match the candidate identities and vault private DNS zone. The Blob container currently has public access `None`, default encryption scope `$account-encryption-key`, and `denyEncryptionScopeOverride=false`; the template now states those defaults explicitly so a new what-if can verify they are preserved. This was an infrastructure-only preview, not a workload what-if or approval to deploy.
+
+### Remaining candidate gates
+
+1. Confirm the versioned Key Vault secret references without sharing secret values.
+2. Review/validate candidate PostgreSQL runtime and migrator roles and the required migrations through the private candidate network.
+3. Approve a time-limited private browser-runner design and owner access path; none currently exists.
+4. Record the incremental 24-hour and full-month cost, spending cap, shutdown deadline, and cleanup operator for the deployed workloads and runner.
+5. Compile and review a fresh full-workload what-if using the six exact digests, exact source pins, actual versioned Key Vault URIs, and the candidate-only deployment acknowledgment.
+6. Deploy only after that exact what-if is reviewed; then execute the synthetic authenticated acceptance plan. No production change is part of this gate.
