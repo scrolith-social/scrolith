@@ -54,7 +54,7 @@ param frontendSourceCommit string = ''
 @description('Exact PR #201 root commit used for API, migrator, ClamAV, and bridge images.')
 @allowed([
   ''
-  'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
+  '18b574e454f6d48e4eb7c79656a87d822bef3c5b'
 ])
 param rootSourceCommit string = ''
 
