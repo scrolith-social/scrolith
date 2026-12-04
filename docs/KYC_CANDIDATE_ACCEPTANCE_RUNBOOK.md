@@ -720,3 +720,12 @@ The exact-head run [47229353710](https://github.com/scrolith-social/scrolith/act
 PR #201 now changes the single Docker health check to send the same ClamD PING/PONG request explicitly to IPv4 loopback `127.0.0.1:3310`, with a bounded five-second netcat timeout. The ClamD listener address is unchanged. This change is pinned for candidate validation to root source `978bf012d959d0ac0a410ece8a8197029c14dc63`, with frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`.
 
 Fresh exact-head source CI and candidate image validation are required. The candidate workflow remains non-publishing; candidate deployment and production deployment remain separate gated actions.
+
+
+## Exact-head IPv4 health-check validation — 2026-12-04
+
+The source pin at root `978bf012d959d0ac0a410ece8a8197029c14dc63` passed the six-image candidate workflow [47232109531](https://github.com/scrolith-social/scrolith/actions/runs/47232109531). All six images built and archived with SBOM/provenance evidence, then passed the unsuppressed Trivy gate except for the dated one-shot migrator disposition: zero vulnerabilities and secrets across all images, zero misconfigurations except LOW DS-0026 on the migrator. Redis PING/health passed.
+
+The ClamAV image was healthy as `clamav`; its Docker health check exited 0, the clean sample passed, and EICAR was detected. The exact candidate evidence is retained in [artifact 15786897197](https://github.com/scrolith-social/scrolith/actions/runs/47232109531/artifacts/15786897197). The publisher was skipped; no image was published and no workload was deployed.
+
+The fix uses IPv4 loopback only for the container health probe. The ClamD listener and application scanner endpoint were not changed. Authenticated KYC-document and profile-photo upload/reload acceptance remains a separate candidate application gate.
