@@ -25,6 +25,7 @@ const repositories = [
 
 const workflow = (await read('../.github/workflows/kyc-candidate-six-image-release.yml')).replace(/\r\n/g, '\n');
 const builder = (await read('./build-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
+const acceptanceWrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
 const ociArchiveValidator = await read('./kyc-candidate-oci-archive.py');
 const ociLayoutValidator = await read('./kyc-candidate-oci-layout.mjs');
 const ociHandoff = await read('./kyc-candidate-oci-handoff.mjs');
@@ -33,6 +34,11 @@ const buildxDiagnosticsTests = await read('./kyc-candidate-buildx-diagnostics.te
 const publisher = (await read('./publish-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
 const ci = (await read('../.github/workflows/ci-secrets.yml')).replace(/\r\n/g, '\n');
 const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
+
+test('the acceptance wrapper pins the same reviewed root source as the six-image candidate builds', () => {
+  assert.match(acceptanceWrapper, new RegExp(`'${ROOT_SHA}'`));
+  assert.doesNotMatch(acceptanceWrapper, new RegExp(`'${PREVIOUS_ROOT_SHA}'`));
+});
 
 test('pull requests run credential-free validation; publication stays manual, main-only and opt-in', () => {
   assert.match(workflow, /^on:\n  pull_request:\n    branches: \[main\]/m);
