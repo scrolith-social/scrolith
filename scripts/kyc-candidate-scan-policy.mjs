@@ -2,6 +2,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const IMAGE_NAMES = new Set(['api', 'migrator', 'frontend', 'clamav', 'clamav-tls-bridge', 'redis']);
+const CANDIDATE_REGISTRY = 'scrolithkycpr179cand20261203.azurecr.io';
+const IMAGE_REPOSITORIES = Object.freeze({
+  api: 'kyc-api',
+  migrator: 'kyc-migrator',
+  frontend: 'kyc-frontend-candidate',
+  clamav: 'clamav',
+  'clamav-tls-bridge': 'clamav-tls-bridge',
+  redis: 'kyc-redis',
+});
 const POLICY_REVIEW_BY = '2027-03-04';
 const ACCEPTED_MIGRATOR_FINDING = {
   id: 'DS-0026',
@@ -20,17 +29,31 @@ function isNonNegativeInteger(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-export function evaluateTrivyImagePolicy(report, image, { today = new Date().toISOString().slice(0, 10) } = {}) {
+export function evaluateTrivyImagePolicy(report, image, {
+  today = new Date().toISOString().slice(0, 10),
+  expectedArtifactName = null,
+} = {}) {
   if (!IMAGE_NAMES.has(image) || report?.artifactType !== 'container_image' ||
       typeof report?.artifactName !== 'string' || !Array.isArray(report?.results)) {
     return fail(image, 'invalid_report_identity');
   }
 
-  const imageTag = report.artifactName.split(':').at(-1) || '';
-  const tagPrefix = image + '-';
-  const tagSuffix = imageTag.startsWith(tagPrefix) ? imageTag.slice(tagPrefix.length) : '';
-  if (!/^[0-9]+-[0-9]+-[a-f0-9]{8}$/.test(tagSuffix)) {
-    return fail(image, 'image_tag_mismatch');
+  if (expectedArtifactName === null) {
+    const imageTag = report.artifactName.split(':').at(-1) || '';
+    const tagPrefix = image + '-';
+    const tagSuffix = imageTag.startsWith(tagPrefix) ? imageTag.slice(tagPrefix.length) : '';
+    if (!/^[0-9]+-[0-9]+-[a-f0-9]{8}$/.test(tagSuffix)) {
+      return fail(image, 'image_tag_mismatch');
+    }
+  } else {
+    const repository = IMAGE_REPOSITORIES[image];
+    const immutablePrefix = `${CANDIDATE_REGISTRY}/scrolith/${repository}@sha256:`;
+    const digest = typeof expectedArtifactName === 'string' && expectedArtifactName.startsWith(immutablePrefix)
+      ? expectedArtifactName.slice(immutablePrefix.length)
+      : '';
+    if (expectedArtifactName !== report.artifactName || !/^[a-f0-9]{64}$/.test(digest)) {
+      return fail(image, 'immutable_reference_mismatch');
+    }
   }
 
   const counts = report.findingCounts;
@@ -106,7 +129,7 @@ export function evaluateTrivyImagePolicy(report, image, { today = new Date().toI
 }
 
 function main() {
-  const [reportPath, image, outputPath] = process.argv.slice(2);
+  const [reportPath, image, outputPath, expectedArtifactName] = process.argv.slice(2);
   if (!reportPath || !image || !outputPath) {
     process.stderr.write('Redacted image report, image key, and policy evidence path are required.\n');
     return 2;
@@ -114,7 +137,9 @@ function main() {
 
   try {
     const report = JSON.parse(readFileSync(reportPath, 'utf8'));
-    const result = evaluateTrivyImagePolicy(report, image);
+    const result = evaluateTrivyImagePolicy(report, image, {
+      expectedArtifactName: expectedArtifactName === undefined ? null : expectedArtifactName,
+    });
     writeFileSync(outputPath, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
     return result.decision === 'pass' ? 0 : 1;
   } catch {
