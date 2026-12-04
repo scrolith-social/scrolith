@@ -8,6 +8,7 @@ on:
       - '.github/workflows/ci-secrets.yml'
       - 'deploy/docker/**'
       - 'scripts/build-kyc-candidate-images.sh'
+      - 'scripts/publish-kyc-candidate-images.sh'
       - 'scripts/kyc-candidate-build-failure-summary.mjs'
       - 'scripts/kyc-candidate-build-failure-summary.test.mjs'
       - 'scripts/kyc-candidate-buildx-diagnostics.mjs'
