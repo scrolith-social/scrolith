@@ -117,6 +117,9 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Run publisher evidence validator tests
+        run: node --test workflow-tools/scripts/kyc-candidate-oci-handoff.test.mjs
+
       - name: Check out the exact PR 201 root source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
