@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 const WORKLOAD_ACK = 'DEPLOY_KYC_CANDIDATE_WORKLOADS';
 const ACR_ACCESS_ACK = 'UPDATE_KYC_CANDIDATE_ACR_ABAC';
 const EXPECTED_FRONTEND_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
-const EXPECTED_ROOT_SOURCE_COMMIT = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
+const EXPECTED_ROOT_SOURCE_COMMIT = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
 const EXPECTED_CANDIDATE_ENVIRONMENT_DOMAIN = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const DIGEST_KEYS = [
   'apiImageDigestHex',

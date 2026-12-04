@@ -10,18 +10,19 @@ not accessed or changed.
 
 The current candidate acceptance source is pinned to:
 
-- Root/API/migrator/scanner source: `6d00c74ff9dae4e41bec375ca2521e8ecb6dc914` (PR #201 ClamAV startup fix; fresh review pending)
+- Root/API/migrator/scanner source: `18b574e454f6d48e4eb7c79656a87d822bef3c5b` (PR #201 patched Mongoose dependency; fresh review pending)
 - Frontend `geezle` submodule: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`
 - Registry: `scrolithkycpr179cand20261203.azurecr.io`
 - Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
 
-The pinned root commit is four commits ahead of the previous source pin
-`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`; it preserves that commit as an
-ancestor. The PR #201 approval applies to the earlier head
-`fbb4741fc5aebc4d406927c520de39840ecb0997`, so the new source commit is
-pending fresh independent review. The workflow fetches complete root history
-and the image builder checks this ancestry, then verifies the exact root SHA
-and frontend gitlink before any build. All six images
+The pinned source descends from the previous release pin
+`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb` and includes the ClamAV IPv4
+health-check correction plus the Mongoose security update. The latest PR #201
+independent approval applies to the earlier head
+`978bf012d959d0ac0a410ece8a8197029c14dc63`; the current source commit
+`18b574e454f6d48e4eb7c79656a87d822bef3c5b` requires fresh independent review. The workflow fetches complete
+root history and the image builder checks this ancestry, then verifies the
+exact root SHA and frontend gitlink before any build. All six images
 are built for `linux/amd64` with `--pull --no-cache --provenance=mode=max` and
 exported as OCI layout archives (`--output type=oci,dest=...`), not loaded with
 `--load`. The evidence records source commits, root parents, effective
@@ -729,3 +730,9 @@ The source pin at root `978bf012d959d0ac0a410ece8a8197029c14dc63` passed the six
 The ClamAV image was healthy as `clamav`; its Docker health check exited 0, the clean sample passed, and EICAR was detected. The exact candidate evidence is retained in [artifact 15786897197](https://github.com/scrolith-social/scrolith/actions/runs/47232109531/artifacts/15786897197). The publisher was skipped; no image was published and no workload was deployed.
 
 The fix uses IPv4 loopback only for the container health probe. The ClamD listener and application scanner endpoint were not changed. Authenticated KYC-document and profile-photo upload/reload acceptance remains a separate candidate application gate.
+
+## Mongoose vulnerability remediation — 2026-12-04
+
+The non-publishing candidate run [47243965488](https://github.com/scrolith-social/scrolith/actions/runs/47243965488) built all six images from root source `978bf012d959d0ac0a410ece8a8197029c14dc63`. The API and migrator scans found vulnerabilities in `mongoose@9.12.1` (CVE-2026-142596 HIGH and CVE-2026-142595 MEDIUM); the other four images passed their vulnerability scans and runtime checks. The workflow input `publish_images` was false, so the publisher was skipped and no images were published.
+
+PR #201 now updates the backend dependency and lockfile to Mongoose `9.12.2` at source commit `18b574e454f6d48e4eb7c79656a87d822bef3c5b`. The candidate release workflow, builder and publisher scripts, OCI handoff checks, parameter validator, and deployment template are pinned to that exact root commit in this follow-up. A fresh exact-head six-image build, unsuppressed scans, SBOM/provenance checks, and runtime smoke must pass before any image can be considered validated. Independent review of the new PR #201 head, candidate upload/reload acceptance, account-specific cost evidence, private-runner access, and owner spending/cleanup authorization remain required before publication or provisioning.

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
+export const ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
 export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
 const columns = ['key', 'repository', 'local_tag', 'archive_sha256', 'index_digest', 'platform_manifest_digest', 'config_digest', 'source_image', 'archive_file', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256'];
@@ -47,7 +47,7 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   const row = Object.fromEntries(columns.map((column, index) => [column, fields[index]]));
   if (row.key !== expectedKey || row.repository !== expectedRepository) fail();
   if (expectedKey === 'redis' ? row.source_image !== REDIS_SOURCE : row.source_image !== 'none') fail();
-  if (!new RegExp(`^kyc-candidate-local:${expectedKey}-[0-9]+-[0-9]+-eee4fa18$`).test(row.local_tag)) fail();
+  if (!new RegExp(`^kyc-candidate-local:${expectedKey}-[0-9]+-[0-9]+-18b574e4$`).test(row.local_tag)) fail();
   if (row.archive_file !== `${expectedKey}.tar`) fail();
   for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256']) assertSha256(row[field]);
   for (const field of ['index_digest', 'platform_manifest_digest', 'config_digest']) assertSha256(row[field], true);

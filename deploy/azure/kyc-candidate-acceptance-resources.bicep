@@ -59,7 +59,7 @@ param frontendSourceCommit string = ''
 @description('Exact PR #201 root commit used to build the API, migrator, ClamAV, and TLS bridge images.')
 @allowed([
   ''
-  'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
+  '18b574e454f6d48e4eb7c79656a87d822bef3c5b'
 ])
 param rootSourceCommit string = ''
 
@@ -119,7 +119,7 @@ var candidateDatabaseName = 'scrolith_kyc_acceptance_test'
 var candidateBlobContainerName = 'kyc-acceptance-20261201'
 var frontendImage = '${acrLoginServer}/scrolith/kyc-frontend-candidate@sha256:${frontendImageDigestHex}'
 var expectedFrontendSourceCommit = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
-var expectedRootSourceCommit = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
+var expectedRootSourceCommit = '18b574e454f6d48e4eb7c79656a87d822bef3c5b'
 var acrLoginServer = 'scrolithkycpr179cand20261203.azurecr.io'
 var apiImage = '${acrLoginServer}/scrolith/kyc-api@sha256:${apiImageDigestHex}'
 var migratorImage = '${acrLoginServer}/scrolith/kyc-migrator@sha256:${migratorImageDigestHex}'

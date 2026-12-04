@@ -2,7 +2,7 @@
 set -euo pipefail
 set +x
 
-readonly expected_root_sha='eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
+readonly expected_root_sha='18b574e454f6d48e4eb7c79656a87d822bef3c5b'
 readonly expected_frontend_sha='4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
 readonly registry='scrolithkycpr179cand20261203.azurecr.io'
 readonly evidence_dir="${BUILD_EVIDENCE_DIR:?BUILD_EVIDENCE_DIR is required}"
@@ -130,7 +130,7 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
   fi
   if ! jq -e --arg archive "$archive_sha256" --arg index "$index_digest" \
     --arg platform "$platform_manifest_digest" --arg config "$config_digest" \
-    '.source.rootCommit == "eee4fa18f3a84d554aadea5ac0b2073f0dd51efb" and
+    '.source.rootCommit == "18b574e454f6d48e4eb7c79656a87d822bef3c5b" and
      .source.frontendGitlink == "4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e" and
      .artifact.ociArchiveSha256 == $archive and .artifact.ociIndexDigest == $index and
      .artifact.platformManifestDigest == $platform and .artifact.configDigest == $config' \
@@ -140,7 +140,7 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
     continue
   fi
 
-  readonly_tag="kyc-${run_id}-${run_attempt}-${key}-eee4fa18"
+  readonly_tag="kyc-${run_id}-${run_attempt}-${key}-18b574e4"
   image_tag="$registry/$repository:$readonly_tag"
   image_log="$private_dir/${key}-push.log"
   manifest_file="$private_dir/${key}-manifest.json"
