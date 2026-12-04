@@ -170,6 +170,8 @@ resource candidateBlobContainer 'Microsoft.Storage/storageAccounts/blobServices/
   name: candidateBlobContainerName
   properties: {
     publicAccess: 'None'
+    defaultEncryptionScope: '$account-encryption-key'
+    denyEncryptionScopeOverride: false
   }
 }
 
