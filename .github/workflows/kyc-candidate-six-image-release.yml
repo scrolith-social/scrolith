@@ -13,6 +13,8 @@ on:
       - 'scripts/kyc-candidate-buildx-diagnostics.mjs'
       - 'scripts/kyc-candidate-buildx-diagnostics.test.mjs'
       - 'scripts/kyc-candidate-scan-policy.mjs'
+      - 'scripts/kyc-candidate-acr-policy.mjs'
+      - 'scripts/kyc-candidate-acr-policy.test.mjs'
       - 'scripts/kyc-candidate-oci-archive.py'
       - 'scripts/kyc-candidate-oci-archive.test.mjs'
       - 'scripts/kyc-candidate-oci-layout.mjs'
@@ -322,10 +324,38 @@ jobs:
             echo "::error::Candidate ACR metadata query failed."
             exit 1
           fi
-          if ! az role assignment list --scope "$REGISTRY_RESOURCE_ID" --all --fill-principal-name false --fill-role-definition-name false \
-            --query '[].{name:name,principalId:principalId,roleDefinitionId:roleDefinitionId,roleDefinitionName:roleDefinitionName,scope:scope,condition:condition,conditionVersion:conditionVersion}' \
-            --output json > "$private/assignments.json" 2> "$private/assignments-query.log"; then
-            echo "::error::Candidate ACR role-assignment query failed."
+          assignments_ndjson="$private/assignment-pages.ndjson"
+          assignment_page="$private/assignment-page.json"
+          : > "$assignments_ndjson"
+          next_url="https://management.azure.com${REGISTRY_RESOURCE_ID}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&%24filter=atScope%28%29"
+          page_count=0
+          while [[ -n "$next_url" ]]; do
+            page_count=$((page_count + 1))
+            if (( page_count > 100 )) || [[ "$next_url" != https://management.azure.com/* ]]; then
+              echo "::error::Candidate ACR role-assignment pagination validation failed."
+              exit 1
+            fi
+            if ! az rest --method get --url "$next_url" --output json \
+              > "$assignment_page" 2> "$private/assignments-query.log"; then
+              echo "::error::Candidate ACR role-assignment query failed."
+              exit 1
+            fi
+            if ! jq -e '.value | type == "array"' "$assignment_page" >/dev/null 2>&1; then
+              echo "::error::Candidate ACR role-assignment response was invalid."
+              exit 1
+            fi
+            if ! jq -c '.value[] | {name: (.name // ((.id // "") | split("/")[-1])),principalId:.properties.principalId,roleDefinitionId:.properties.roleDefinitionId,roleDefinitionName:null,scope:.properties.scope,condition:(.properties.condition // null),conditionVersion:(.properties.conditionVersion // null)}' \
+              "$assignment_page" >> "$assignments_ndjson" 2> "$private/assignments-normalize.log"; then
+              echo "::error::Candidate ACR role-assignment response could not be normalized."
+              exit 1
+            fi
+            if ! next_url="$(jq -r '.nextLink // empty' "$assignment_page" 2> "$private/next-link-query.log")"; then
+              echo "::error::Candidate ACR role-assignment pagination response was invalid."
+              exit 1
+            fi
+          done
+          if ! jq -s '.' "$assignments_ndjson" > "$private/assignments.json" 2> "$private/assignments-normalize.log"; then
+            echo "::error::Candidate ACR role-assignment response could not be normalized."
             exit 1
           fi
           if ! node workflow-tools/scripts/kyc-candidate-acr-policy.mjs \
