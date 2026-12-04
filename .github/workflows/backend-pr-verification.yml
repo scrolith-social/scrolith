@@ -76,8 +76,11 @@ jobs:
           cache: npm
           cache-dependency-path: geezle-backend/package-lock.json
 
-      - name: Check the KYC frontend runtime Dockerfile contract
-        run: node --test scripts/kyc-frontend-runtime-contract.test.mjs
+      - name: Check KYC frontend and ClamAV runtime Dockerfile contracts
+        run: >-
+          node --test
+          scripts/kyc-frontend-runtime-contract.test.mjs
+          scripts/kyc-clamav-runtime-contract.test.mjs
 
       - name: Validate isolated KYC acceptance deployment contract
         working-directory: .

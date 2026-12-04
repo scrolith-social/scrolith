@@ -14,13 +14,19 @@ This plan is limited to the isolated KYC candidate resources in subscription
 database, Redis, storage, DNS, or identity. The subscription's production apps
 and the separate Scrolitha candidate are out of scope.
 
-The reviewed source pins for this plan are root
-`e97a565914263981dc838ca33462a8165399090f` and frontend submodule
-`48d807666e4d59477e931c5452dd6f80a8f9740f`. The candidate frontend is pinned
-to
-`scrolithkyccand20261126.azurecr.io/scrolith/kyc-frontend-candidate@sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f`.
-Do not replace this digest with a tag or an older image. The frontend source
-allows only the candidate API host
+The PR #201 application baseline at the start of this follow-up is root
+`23e96dd642f5a06580ab4892397b962b54165fed` and frontend submodule
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. This follow-up changes only the
+candidate deployment inputs, validator, tests, and runbook; runtime application
+source is unchanged. Record the exact root commit used for API/migrator image
+build provenance, and keep the frontend source pin at the exact submodule
+commit below. The previously pinned frontend
+digest `sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f`
+was built from older frontend source and is not evidence for PR #201. The PR #201
+frontend image must be built and scanned from the exact submodule commit above.
+Its immutable digest is not yet recorded; the deployment template and parameter
+validator now require that digest plus the exact source commit. Do not use a tag
+or the older digest. The frontend source allows only the candidate API host
 `ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io`.
 The template output must match that exact origin before a browser test; if the
 existing environment's default domain has changed, this frontend image is not
@@ -36,7 +42,7 @@ The read-only inventory checked for this change found:
 | VNet `vnet-kyc-pr179-cand-20261127` | Exists; includes `owner-browser-vm` and private-endpoint subnets |
 | PostgreSQL Flexible Server `scrolithkycpg179sea27` | PostgreSQL 17, Ready, private network, no public access; existing candidate server |
 | Blob account `scrolithkycpr179b27` | Standard LRS, public access disabled, default-deny network, existing private endpoint |
-| Candidate ACR `scrolithkyccand20261126` | Basic, legacy registry permission mode; candidate frontend digest is present |
+| Candidate ACR `scrolithkyccand20261126` | Basic, legacy registry mode; located in separate resource group `rg-scrolith-kyc-private-candidate-20261126`; its previously observed frontend digest is stale for PR #201 |
 | Candidate API, frontend, scanner apps and migrator job | No Container Apps or jobs exist in the candidate resource group |
 | Private browser runner/VM | No VM/runner was found; the subnet exists but is not itself a browser runner |
 
@@ -45,6 +51,14 @@ candidate API, and no candidate scanner is present. Do not send a signup URL
 or begin acceptance requests until the candidate apps are deployed, healthy,
 reachable from an owner-approved private runner, and confirmed not to route to
 production.
+
+The current task's deployment boundary permits resource changes only in
+`rg-scrolith-kyc-pr179-candidate-20261127`. Building/pushing images to the
+candidate ACR would modify a registry in a different resource group. Do not
+publish there or deploy workloads until the owner separately authorizes that
+registry scope or supplies a candidate registry inside the approved resource
+group. The current ACR is also in legacy permission mode; do not change its
+permission mode as part of this acceptance task.
 
 ## Upload retention behavior included in this PR
 
@@ -123,6 +137,83 @@ command arguments, source, deployment output, logs, or the PR. The parameter
 validator rejects unapproved parameter names, non-digest image values, and
 unversioned/non-Key-Vault URLs without printing the supplied values.
 
+## Image-scan findings and unresolved policy gate
+
+The scan-only workflow run [#47107581972](https://github.com/scrolith-social/scrolith/actions/runs/47107581972)
+used the earlier PR #213 source and did not publish an image. Its frontend
+report found BusyBox `1.37.0-r31` (fixed in `1.37.0-r32`) and OpenSSL
+`3.5.9-r1` (the Alpine v3.24 security database lists `3.5.10-r0` as fixed for
+the reported findings). The frontend Dockerfile in this source change pins the
+official v3.24 x86_64 APK URLs, SHA-512 checksums, exact installed versions,
+and retains APK signature verification through the trusted keys in its
+digest-pinned Alpine base. The build must still pass before those package
+changes are considered validated.
+
+The earlier run's ClamAV report included old Alpine packages and a duplicate
+health check. The ClamAV Dockerfile pins the official
+`clamav/clamav:1.4.7` linux/amd64 digest
+`sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d`.
+The exact base-image SBOM reports Alpine 3.24.4 and `brotli-libs 1.2.1-r0`.
+The Dockerfile updates BusyBox and OpenSSL from fixed, SHA-512-pinned Alpine
+APK files, verifies package signatures with the base's trusted keyring, and
+asserts the installed versions. The immutable upstream image config provides
+one `CMD-SHELL clamdcheck.sh` health check; that check pings the ClamD TCP
+listener on localhost port 3310. The exact derived image was rebuilt in the
+later scan described below; its inherited APK history finding required a
+separate source correction.
+
+The exact-head, non-publishing six-image run
+[#47190908786](https://github.com/scrolith-social/scrolith/actions/runs/47190908786)
+used root `08f3c7e0957cf643b06d5e90cd56e218dffb9d7f`, frontend gitlink
+`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`, Trivy 0.76.2, and refreshed
+vulnerability data. All six builds completed and all six unsuppressed scans
+ran. API, frontend, TLS bridge, and Redis had zero vulnerability,
+misconfiguration, or secret findings. ClamAV had zero vulnerabilities and
+secrets but one HIGH `DS-0025`; migrator had zero vulnerabilities and secrets
+but one LOW `DS-0026`. The scan gate failed and the OCI artifacts were not
+published. Redacted reports, SBOMs, provenance, and build metadata are retained
+as workflow artifacts; raw reports and private logs are not part of those
+artifacts.
+
+The ClamAV `DS-0025` is inherited from the exact official upstream image
+manifest `sha256:854da67394465b68afb26408a33110cadfaa92c0e35615846d8b8ffe7a66630d`.
+Its image config history records `apk add` without `--no-cache`, followed by
+cache deletion in the same upstream layer. The derived Dockerfile's own package
+installation already uses `apk --repositories-file /dev/null add --no-cache`.
+The follow-up source change copies the same immutable upstream root filesystem
+into a `scratch` final stage. Because Docker `COPY` defaults ownership to root,
+it restores the non-root owners observed in the pinned OCI layers: `clamav`
+(`100:101`) on `/var/lib/clamav` and `/var/log/clamav`, plus `root:shadow`
+(`0:42`) on `/etc/shadow` and `/etc/shadow-`. It also restores the upstream
+PATH, UTC timezone, working directory, maintainer label, exposed ports, and one
+functional `clamdcheck.sh` health check. This is intended to remove the
+inherited command history while preserving runtime contents and behavior. It is
+not considered remediated until a fresh exact-source build and unsuppressed
+scan confirm the finding is absent and the ClamAV runtime smoke test passes.
+Docker's documented default ownership for `COPY` is root; see the
+[Dockerfile COPY reference](https://docs.docker.com/reference/dockerfile/#copy---chown).
+
+The migrator remains blocked by Trivy misconfiguration `DS-0026` (no
+`HEALTHCHECK`). It is a one-shot `prisma migrate deploy` container, not a
+long-running service. Its process exit code and the job's completion state are
+the meaningful health outcomes; a Docker health check would not establish
+migration success or readiness and could report healthy after the process has
+exited. No dummy health check, suppression, or scanner-severity change is
+proposed. A security-policy decision is required on how this one-shot image
+should be evaluated. No technically valid zero-finding remediation has been
+identified. Run `#47190908786` remains blocked on both ClamAV `DS-0025` and
+migrator `DS-0026`. The proposed ClamAV history normalization must pass a fresh
+exact-source build, scan, and runtime smoke check. For the migrator, candidate
+image publication and deployment remain NO-GO until the security owner makes a
+documented policy decision or a technically valid remediation is established;
+no finding is suppressed.
+
+The official sources used for package review are the
+[Alpine v3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json),
+[Alpine package index](https://pkgs.alpinelinux.org/packages?arch=x86_64&branch=v3.24&repo=main),
+[Alpine package-signature documentation](https://docs.alpinelinux.org/user-handbook/0.1a/Installing/manual.html),
+and [Cisco-Talos ClamAV container health-check documentation](https://github.com/Cisco-Talos/clamav/blob/main/README.Docker.md).
+
 ## Operator sequence — pending separate authorization
 
 These commands are examples for a later approved candidate change window; they
@@ -152,10 +243,12 @@ were **not run** for this PR.
    VNet, PG server, Blob account, or ACR settings. Then deploy this phase only
    after separate owner authorization. No deployment is approved by this PR.
 3. Before workload deployment, obtain reviewed, built, scanned immutable
-   candidate ACR digests for API runtime, migrator, ClamAV, mTLS bridge, and
-   Redis. The currently existing API/scanner images were not verified as built
-   from this root SHA; do not reuse stale images. The FE digest above is already
-   pinned. Provision synthetic candidate secrets in the new per-purpose
+   candidate ACR digests for API runtime, migrator, frontend, ClamAV, mTLS
+   bridge, and Redis. Every application image must have provenance for the
+   exact root source; the frontend provenance must identify submodule commit
+   `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. The currently existing
+   frontend/API/scanner images were not all verified as built from these PR #201
+   pins; do not reuse stale images. Provision synthetic candidate secrets in the new per-purpose
    Key Vaults through the approved secure process. Use TLS-verified PostgreSQL
    URLs for the candidate database only. API runtime and migrator must have
    separate database principals. The production role scripts are guarded for
@@ -178,11 +271,13 @@ were **not run** for this PR.
      --parameters @<protected-workload-parameters.json>
    ```
 
-   Required settings are `deployWorkloads=true` and
-   `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS`. Bicep also requires five
+   Required settings are `deployWorkloads=true`,
+   `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS`, and
+   `frontendSourceCommit=4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Bicep also requires six
    64-character digest inputs and nine HTTPS secret references containing a
    `/secrets/` path. Before deployment, run the parameter validator above; it
-   enforces lowercase 64-character SHA-256 hex digests and versioned
+   enforces lowercase 64-character SHA-256 hex digests, the exact reviewed
+   frontend source commit, and versioned
    `*.vault.azure.net/secrets/<name>/<version>` references, and checks that
    each URI hostname matches its API, scanner, or migrator vault. Treat the
    protected parameter file and deployment record as sensitive metadata; never

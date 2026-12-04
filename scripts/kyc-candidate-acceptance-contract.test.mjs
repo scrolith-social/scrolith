@@ -5,6 +5,7 @@ import { validateCandidateParameters } from './validate-kyc-candidate-params.mjs
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const FE_DIGEST = '00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f';
+const FE_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const API_HOST = 'ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 
 const completeWorkloadParameters = () => {
@@ -13,9 +14,10 @@ const completeWorkloadParameters = () => {
     workloadApproval: { value: 'DEPLOY_KYC_CANDIDATE_WORKLOADS' },
     apiVaultName: { value: 'kv-kyc-api-acceptance' },
     scannerVaultName: { value: 'kv-kyc-scan-acceptance' },
-    migratorVaultName: { value: 'kv-kyc-mig-accept' }
+    migratorVaultName: { value: 'kv-kyc-mig-accept' },
+    frontendSourceCommit: { value: FE_SOURCE_COMMIT }
   };
-  for (const key of ['apiImageDigestHex', 'migratorImageDigestHex', 'clamAvImageDigestHex', 'scannerBridgeImageDigestHex', 'redisImageDigestHex']) {
+  for (const key of ['apiImageDigestHex', 'migratorImageDigestHex', 'frontendImageDigestHex', 'clamAvImageDigestHex', 'scannerBridgeImageDigestHex', 'redisImageDigestHex']) {
     parameters[key] = { value: 'a'.repeat(64) };
   }
   const apiVaultSecrets = new Set([
@@ -40,14 +42,19 @@ const completeWorkloadParameters = () => {
   return parameters;
 };
 
-test('deployment defaults to infrastructure-only and pins the provided frontend manifest', async () => {
+test('deployment defaults to infrastructure-only and requires the PR #201 frontend source and immutable digest', async () => {
   const wrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   assert.match(wrapper, /targetScope = 'subscription'/);
   assert.match(wrapper, /param deployWorkloads bool = false/);
   assert.match(wrapper, /rg-scrolith-kyc-pr179-candidate-20261127/);
   assert.match(wrapper, /scope: resourceGroup\(candidateResourceGroupName\)/);
-  assert.match(resources, new RegExp(`scrolithkyccand20261126\\.azurecr\\.io/scrolith/kyc-frontend-candidate@sha256:${FE_DIGEST}`));
+  assert.match(resources, /var frontendImage = '\$\{acrLoginServer\}\/scrolith\/kyc-frontend-candidate@sha256:\$\{frontendImageDigestHex\}'/);
+  assert.match(resources, new RegExp(`expectedFrontendSourceCommit = '${FE_SOURCE_COMMIT}'`));
+  assert.match(wrapper, /frontendImageDigestHex: frontendImageDigestHex/);
+  assert.match(wrapper, /frontendSourceCommit: frontendSourceCommit/);
+  assert.match(resources, /frontendSourceCommit == expectedFrontendSourceCommit/);
+  assert.doesNotMatch(resources, new RegExp(FE_DIGEST));
   assert.match(resources, /workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS'/);
   assert.match(resources, /output workloadDeploymentEnabled bool = workloadDeploymentEnabled/);
 });
@@ -105,10 +112,14 @@ test('migrator job is manual and all workload images use immutable digest refere
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   assert.match(resources, /triggerType: 'Manual'/);
   assert.match(resources, /replicaRetryLimit: 0/);
-  for (const image of ['apiImage', 'migratorImage', 'clamAvImage', 'scannerBridgeImage', 'redisImage']) {
+  for (const image of ['apiImage', 'migratorImage', 'frontendImage', 'clamAvImage', 'scannerBridgeImage', 'redisImage']) {
     assert.match(resources, new RegExp(`image: ${image}`));
     const imageLine = resources.split(/\r?\n/).find((line) => line.startsWith(`var ${image} = `));
-    assert.ok(imageLine?.includes('@sha256:${'), `${image} must use a digest input`);
+    if (image === 'frontendImage') {
+      assert.ok(imageLine?.includes('@sha256:${frontendImageDigestHex}'), `${image} must use its candidate digest input`);
+    } else {
+      assert.ok(imageLine?.includes('@sha256:${'), `${image} must use a digest input`);
+    }
   }
 });
 
@@ -121,12 +132,21 @@ test('parameter validation accepts the disabled infrastructure phase without wor
   } }), { workloadDeploymentReady: false });
 });
 
-test('parameter validation requires immutable digests and versioned candidate Key Vault references before workload readiness', () => {
+test('parameter validation requires six immutable digests, the exact frontend source, and versioned candidate Key Vault references', () => {
   const parameters = completeWorkloadParameters();
   assert.deepEqual(validateCandidateParameters({ parameters }), { workloadDeploymentReady: true });
   parameters.apiImageDigestHex.value = 'latest';
   assert.throws(() => validateCandidateParameters({ parameters }), /lowercase SHA-256 image digest/);
   parameters.apiImageDigestHex.value = 'a'.repeat(64);
+  parameters.frontendImageDigestHex.value = 'latest';
+  assert.throws(() => validateCandidateParameters({ parameters }), /lowercase SHA-256 image digest is required for frontendImageDigestHex/);
+  parameters.frontendImageDigestHex.value = 'b'.repeat(64);
+  delete parameters.frontendSourceCommit;
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 frontend pin/);
+  parameters.frontendSourceCommit = { value: FE_SOURCE_COMMIT };
+  parameters.frontendSourceCommit.value = '0'.repeat(40);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 frontend pin/);
+  parameters.frontendSourceCommit.value = FE_SOURCE_COMMIT;
   parameters.runtimeDatabaseUrlSecretUri.value = 'https://kv-kyc-acceptance.vault.azure.net/secrets/db';
   assert.throws(() => validateCandidateParameters({ parameters }), /versioned Azure Key Vault secret URI/);
   parameters.runtimeDatabaseUrlSecretUri.value = 'https://kv-kyc-scan-acceptance.vault.azure.net/secrets/db/version-1';

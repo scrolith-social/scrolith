@@ -64,6 +64,12 @@ import {
   uploadToGcsMedia
 } from '../services/storage/gcsMediaStorage';
 import { serveRangedObject } from '../utils/httpRange';
+import {
+  createUploadIdempotencyConflict,
+  createUploadIdempotencyIdentity,
+  isSameIdempotentUpload,
+  type UploadIdempotencyIdentity
+} from '../services/storage/uploadIdempotency';
 
 const UPLOAD_DIR = path.join(__dirname, '..', '..', 'uploads');
 const TEMP_UPLOAD_DIR = path.join(UPLOAD_DIR, '.tmp');
@@ -1170,6 +1176,68 @@ const buildStorageKeyForUpload = (originalName: string, prefix = '') => {
   const safeOriginalName = safeFilename(path.basename(originalName || 'upload.bin'));
   const uniqueName = `${Date.now()}-${uuidv4().slice(0, 8)}-${safeOriginalName}`;
   return cleanPrefix ? `${cleanPrefix}/${uniqueName}` : uniqueName;
+};
+
+const sha256UploadedFile = async (file: Express.Multer.File): Promise<string> => {
+  const hash = crypto.createHash('sha256');
+  if (file.buffer && Buffer.isBuffer(file.buffer)) {
+    hash.update(file.buffer);
+    return hash.digest('hex');
+  }
+  if (!file.path || !fs.existsSync(file.path)) {
+    throw Object.assign(new Error('Upload content could not be verified.'), { status: 400, code: 'UPLOAD_CONTENT_INVALID' });
+  }
+  for await (const chunk of fs.createReadStream(file.path)) {
+    hash.update(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return hash.digest('hex');
+};
+
+const normalizeUploadedFileRecord = (record: any, category: string, storageProvider: string, baseUrl: string) => normalizeRecord({
+  id: record.id,
+  user_id: record.ownerId,
+  owner_role: record.ownerRole?.toLowerCase(),
+  name: record.originalName,
+  type: record.mimeType,
+  size: Number(record.size),
+  url: record.url,
+  storage_key: record.storageKey,
+  storage_provider: record.storageProvider || storageProvider,
+  thumbnail_url: record.thumbnailUrl ||
+    (String(record.mimeType || '').startsWith('video/') ? buildUploadsUrl(DEFAULT_VIDEO_THUMBNAIL_FILENAME, baseUrl) : null),
+  width: record.width,
+  height: record.height,
+  duration: record.duration,
+  visibility: record.visibility,
+  category,
+  created_at: record.createdAt
+});
+
+const deleteUploadedStorageObject = async (provider: string, storageKey: string) => {
+  if (!storageKey) return;
+  if (provider === GCS_MEDIA_STORAGE_PROVIDER) {
+    await MediaStorageService.deleteMediaObject({ storageProvider: GCS_MEDIA_STORAGE_PROVIDER, storageKey });
+  } else if (provider === DATABASE_STORAGE_PROVIDER) {
+    await deleteDatabaseStorageByName(storageKey);
+  } else if (provider === FIREBASE_STORAGE_PROVIDER) {
+    await deleteFirebaseStorageByName(storageKey);
+  } else if (provider === AZURE_BLOB_STORAGE_PROVIDER) {
+    await deleteBlobByName(storageKey);
+  } else {
+    const filePath = path.resolve(UPLOAD_DIR, stripUploadsPrefix(storageKey));
+    if (isPathWithin(UPLOAD_DIR, filePath)) safeUnlink(filePath);
+  }
+};
+
+const cleanupIdempotentObjectIfUnclaimed = async (identity: UploadIdempotencyIdentity, provider: string, storageKey: string) => {
+  let winner: any;
+  try {
+    winner = await prisma.file.findUnique({ where: { id: identity.fileId } });
+  } catch {
+    return;
+  }
+  if (winner?.storageKey === storageKey) return;
+  await deleteUploadedStorageObject(provider, storageKey);
 };
 
 const buildMediaMetadataForAzure = async (
@@ -3085,7 +3153,7 @@ export const serveLegacyUploadAsset = async (req: Request, res: Response) => {
   }
 };
 
-const persistUploadedFile = async (params: {
+export const persistUploadedFile = async (params: {
   req: Request;
   file: Express.Multer.File;
   userId: string | null;
@@ -3093,12 +3161,30 @@ const persistUploadedFile = async (params: {
 }) => {
   const { req, file, userId, ownerRole } = params;
   const now = new Date();
-  const fileId = uuidv4();
   const baseUrl = getBaseFileUrl(req);
-  const storageProvider = resolveStorageProvider();
   const visibility = resolveVisibility(req.body?.visibility);
   const normalizedMimeType = resolveUploadMimeType(file.mimetype, file.originalname || file.filename);
   const category = inferCategory(normalizedMimeType, req.body?.category || req.body?.file_category);
+  const requestKey = String(req.get('Idempotency-Key') || '').trim();
+  let idempotency: UploadIdempotencyIdentity | null = null;
+  if (requestKey) {
+    const contentSha256 = await sha256UploadedFile(file);
+    idempotency = createUploadIdempotencyIdentity({ userId: userId || '', requestKey, contentSha256 });
+    const existing = await prisma.file.findUnique({ where: { id: idempotency.fileId } });
+    if (existing) {
+      if (!isSameIdempotentUpload(existing, {
+        userId: userId || '',
+        mimeType: normalizedMimeType,
+        sizeBytes: Number(file.size || 0),
+        identity: idempotency,
+        visibility
+      })) throw createUploadIdempotencyConflict();
+      safeUnlink(file.path);
+      return normalizeUploadedFileRecord(existing, category, existing.storageProvider, baseUrl);
+    }
+  }
+  const fileId = idempotency?.fileId || uuidv4();
+  const storageProvider = resolveStorageProvider();
 
   let storageKey = '';
   let url = '';
@@ -3117,6 +3203,7 @@ const persistUploadedFile = async (params: {
         filePath: file.path && fs.existsSync(file.path) ? file.path : undefined,
         contentType: normalizedMimeType,
         originalName: file.originalname || file.filename || 'upload.bin',
+        objectKey: idempotency?.storageKey,
         ownerId: userId,
         category: String(req.body?.category || category || 'general'),
         visibility: visibility as any,
@@ -3150,15 +3237,14 @@ const persistUploadedFile = async (params: {
       }
       safeUnlink(file.path);
     } catch (gcsError) {
-      if (uploadedKey) {
+      const cleanupKey = uploadedKey || idempotency?.storageKey;
+      if (cleanupKey) {
         try {
-          await MediaStorageService.deleteMediaObject({
-            storageProvider: GCS_MEDIA_STORAGE_PROVIDER,
-            storageKey: uploadedKey
-          });
+          if (idempotency) await cleanupIdempotentObjectIfUnclaimed(idempotency, storageProvider, cleanupKey);
+          else await MediaStorageService.deleteMediaObject({ storageProvider: GCS_MEDIA_STORAGE_PROVIDER, storageKey: cleanupKey });
         } catch (cleanupError) {
           console.warn('Failed to cleanup GCS object after upload failure:', {
-            storageKey: uploadedKey,
+            storageKey: cleanupKey,
             error: String((cleanupError as any)?.message || cleanupError)
           });
         }
@@ -3171,42 +3257,34 @@ const persistUploadedFile = async (params: {
     if (!sourceBuffer) {
       throw new Error('Database storage upload could not read the uploaded file buffer');
     }
-    storageKey = buildStorageKeyForUpload(file.originalname || file.filename || 'upload.bin');
+    storageKey = idempotency?.storageKey || buildStorageKeyForUpload(file.originalname || file.filename || 'upload.bin');
     filename = storageKey;
-    await uploadBufferToDatabaseStorage({
-      buffer: sourceBuffer,
-      contentType: normalizedMimeType,
-      fileName: storageKey
-    });
-    if (!(await databaseStorageExistsByName(storageKey))) {
-      throw new Error('Database storage verification failed before File record create');
+    try {
+      await uploadBufferToDatabaseStorage({ buffer: sourceBuffer, contentType: normalizedMimeType, fileName: storageKey });
+      if (!(await databaseStorageExistsByName(storageKey))) throw new Error('Database storage verification failed before File record create');
+      url = buildFileContentUrl(fileId, baseUrl);
+      mediaMetadata = await buildMediaMetadataForDatabaseStorage({ ...file, mimetype: normalizedMimeType }, storageKey, baseUrl);
+      safeUnlink(file.path);
+    } catch (storageError) {
+      if (idempotency) await cleanupIdempotentObjectIfUnclaimed(idempotency, storageProvider, storageKey).catch(() => undefined);
+      throw storageError;
     }
-    url = buildFileContentUrl(fileId, baseUrl);
-    mediaMetadata = await buildMediaMetadataForDatabaseStorage(
-      { ...file, mimetype: normalizedMimeType },
-      storageKey,
-      baseUrl
-    );
-    safeUnlink(file.path);
   } else if (storageProvider === FIREBASE_STORAGE_PROVIDER) {
     if (!file.buffer || !Buffer.isBuffer(file.buffer)) {
       throw new Error('Firebase Storage upload requires multer memoryStorage (file.buffer is missing)');
     }
-    storageKey = buildStorageKeyForUpload(file.originalname || file.filename || 'upload.bin');
+    storageKey = idempotency?.storageKey || buildStorageKeyForUpload(file.originalname || file.filename || 'upload.bin');
     filename = storageKey;
-    await uploadBufferToFirebaseStorage({
-      buffer: file.buffer,
-      contentType: normalizedMimeType,
-      fileName: storageKey
-    });
-    url = buildFileContentUrl(fileId, baseUrl);
-    mediaMetadata = await buildMediaMetadataForFirebaseStorage(
-      { ...file, mimetype: normalizedMimeType },
-      storageKey,
-      baseUrl
-    );
+    try {
+      await uploadBufferToFirebaseStorage({ buffer: file.buffer, contentType: normalizedMimeType, fileName: storageKey });
+      url = buildFileContentUrl(fileId, baseUrl);
+      mediaMetadata = await buildMediaMetadataForFirebaseStorage({ ...file, mimetype: normalizedMimeType }, storageKey, baseUrl);
+    } catch (storageError) {
+      if (idempotency) await cleanupIdempotentObjectIfUnclaimed(idempotency, storageProvider, storageKey).catch(() => undefined);
+      throw storageError;
+    }
   } else if (storageProvider === AZURE_BLOB_STORAGE_PROVIDER) {
-    storageKey = buildStorageKeyForUpload(file.originalname || file.filename || 'upload.bin');
+    storageKey = idempotency?.storageKey || buildStorageKeyForUpload(file.originalname || file.filename || 'upload.bin');
     try {
       const uploaded = await MediaStorageService.upload({
         buffer: file.buffer && Buffer.isBuffer(file.buffer) ? file.buffer : undefined,
@@ -3230,7 +3308,8 @@ const persistUploadedFile = async (params: {
     } catch (azureUploadError) {
       for (const blobKey of new Set(azureUploadedKeys)) {
         try {
-          await deleteBlobByName(blobKey);
+          if (idempotency) await cleanupIdempotentObjectIfUnclaimed(idempotency, storageProvider, blobKey);
+          else await deleteBlobByName(blobKey);
         } catch {
           // Keep the upload error primary; orphan cleanup is best effort and logged by operators.
         }
@@ -3242,7 +3321,20 @@ const persistUploadedFile = async (params: {
     // Development / legacy local driver only — writes under uploads/.
     const fallbackFilename =
       file.filename || `${Date.now()}-${safeFilename(file.originalname || 'upload.bin')}`;
-    const filePath = file.path || path.join(UPLOAD_DIR, fallbackFilename);
+    let filePath = file.path || path.join(UPLOAD_DIR, fallbackFilename);
+    if (idempotency) {
+      filePath = path.resolve(UPLOAD_DIR, idempotency.storageKey);
+      if (!isPathWithin(UPLOAD_DIR, filePath)) throw new Error('Invalid idempotent upload path');
+      try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        if (file.path && path.resolve(file.path) !== filePath) fs.copyFileSync(file.path, filePath);
+        else if (file.buffer && Buffer.isBuffer(file.buffer)) fs.writeFileSync(filePath, file.buffer);
+        if (file.path && path.resolve(file.path) !== filePath) safeUnlink(file.path);
+      } catch (storageError) {
+        await cleanupIdempotentObjectIfUnclaimed(idempotency, storageProvider, getRelativeUploadPath(filePath)).catch(() => undefined);
+        throw storageError;
+      }
+    }
     storageKey = getRelativeUploadPath(filePath);
     filename = fallbackFilename;
     url = buildFileContentUrl(fileId, baseUrl);
@@ -3275,7 +3367,7 @@ const persistUploadedFile = async (params: {
         createdAt: now
       }
     });
-    created = storageProvider === AZURE_BLOB_STORAGE_PROVIDER
+    created = storageProvider === AZURE_BLOB_STORAGE_PROVIDER && !idempotency
       ? await createRecordWithAzureUploadCleanup({
           createRecord,
           uploadedBlobNames: azureUploadedKeys,
@@ -3285,6 +3377,30 @@ const persistUploadedFile = async (params: {
         })
       : await createRecord();
   } catch (createError) {
+    if (idempotency) {
+      let winner: any = null;
+      let winnerLookupSucceeded = false;
+      try {
+        winner = await prisma.file.findUnique({ where: { id: idempotency.fileId } });
+        winnerLookupSucceeded = true;
+      } catch {
+        // Preserve storage when commit status is ambiguous; a retry can reconcile it.
+      }
+      if (winner && isSameIdempotentUpload(winner, {
+        userId: userId || '',
+        mimeType: normalizedMimeType,
+        sizeBytes: Number(file.size || 0),
+        identity: idempotency,
+        visibility
+      })) {
+        return normalizeUploadedFileRecord(winner, category, storageProvider, baseUrl);
+      }
+      if (winnerLookupSucceeded && winner?.storageKey !== storageKey) {
+        try { await deleteUploadedStorageObject(storageProvider, storageKey); } catch { /* cleanup remains retryable */ }
+      }
+      if ((createError as any)?.code === 'P2002') throw createUploadIdempotencyConflict();
+      throw createError;
+    }
     // If File row failed after a durable cloud write, best-effort delete the object.
     if (storageProvider === GCS_MEDIA_STORAGE_PROVIDER && storageKey) {
       try {
@@ -3319,26 +3435,7 @@ const persistUploadedFile = async (params: {
     });
   }
 
-  return normalizeRecord({
-    id: created.id,
-    user_id: created.ownerId,
-    owner_role: created.ownerRole?.toLowerCase(),
-    name: created.originalName,
-    type: created.mimeType,
-    size: Number(created.size),
-    url: created.url,
-    storage_key: created.storageKey,
-    storage_provider: created.storageProvider || storageProvider,
-    thumbnail_url:
-      created.thumbnailUrl ||
-      (String(created.mimeType || '').startsWith('video/') ? buildUploadsUrl(DEFAULT_VIDEO_THUMBNAIL_FILENAME, baseUrl) : null),
-    width: created.width,
-    height: created.height,
-    duration: created.duration,
-    visibility: created.visibility,
-    category,
-    created_at: created.createdAt
-  });
+  return normalizeUploadedFileRecord(created, category, storageProvider, baseUrl);
 };
 
 export const uploadFile = async (req: Request, res: Response) => {
@@ -3454,6 +3551,15 @@ export const uploadFile = async (req: Request, res: Response) => {
     res.json({ success: true, data: toClientFile(responseRecord, getBaseFileUrl(req)) });
   } catch (error) {
     safeUnlink(req.file?.path);
+    const errorCode = String((error as any)?.code || '');
+    if (['UPLOAD_IDEMPOTENCY_CONFLICT', 'UPLOAD_REQUEST_ID_INVALID', 'UPLOAD_AUTH_REQUIRED', 'UPLOAD_CONTENT_INVALID'].includes(errorCode)) {
+      res.status(Number((error as any)?.status) || 409).json({
+        success: false,
+        error: String((error as any)?.message || 'Upload could not be safely retried.'),
+        code: errorCode
+      });
+      return;
+    }
     console.error('Failed to upload file:', safeLogLine(error));
     res.status(500).json({ success: false, error: 'Failed to upload file' });
   }

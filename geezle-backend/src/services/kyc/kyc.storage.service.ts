@@ -25,6 +25,7 @@ import {
 } from './kyc.constants';
 
 export type KycStorageNamespace = 'quarantine' | 'clean' | 'rejected';
+export const KYC_STORAGE_OPERATION_TIMEOUT_MS = 45_000;
 
 const trim = (value: unknown) => String(value || '').trim();
 
@@ -74,12 +75,30 @@ export const uploadKycObject = async (params: {
 
   const checksum = sha256Hex(params.buffer);
 
-  await uploadBufferToBlob({
-    buffer: params.buffer,
-    contentType:
-      params.contentType || 'application/octet-stream',
-    fileName: objectKey
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, KYC_STORAGE_OPERATION_TIMEOUT_MS);
+  try {
+    await uploadBufferToBlob({
+      buffer: params.buffer,
+      contentType:
+        params.contentType || 'application/octet-stream',
+      fileName: objectKey,
+      abortSignal: controller.signal
+    });
+  } catch {
+    // The deterministic key is already recorded in the upload reservation.
+    // A retry also removes it before reusing the same object name.
+    throw Object.assign(
+      new Error(timedOut ? 'KYC storage operation timed out' : 'KYC storage operation failed'),
+      { code: timedOut ? 'KYC_STORAGE_TIMEOUT' : 'KYC_STORAGE_FAILED', status: 503 }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 
   return {
     objectKey,
@@ -137,8 +156,10 @@ export const deleteKycObject = async (
 
   assertAzureKycStorageConfigured();
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), KYC_STORAGE_OPERATION_TIMEOUT_MS);
   try {
-    await deleteBlobByName(key);
+    await deleteBlobByName(key, controller.signal);
   } catch (error: any) {
     // Deleting an already-removed object is idempotent.
     if (
@@ -148,7 +169,12 @@ export const deleteKycObject = async (
       return;
     }
 
-    throw error;
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error('KYC storage cleanup timed out'), { code: 'KYC_STORAGE_CLEANUP_TIMEOUT', status: 503 });
+    }
+    throw Object.assign(new Error('KYC storage cleanup failed'), { code: 'KYC_STORAGE_CLEANUP_FAILED', status: 503 });
+  } finally {
+    clearTimeout(timer);
   }
 };
 
@@ -156,20 +182,29 @@ export const promoteKycObject = async (params: {
   quarantineKey: string;
   buffer: Buffer;
   contentType: string;
+  cleanObjectId?: string;
 }) => {
   const clean = await uploadKycObject({
     namespace: 'clean',
     buffer: params.buffer,
-    contentType: params.contentType
+    contentType: params.contentType,
+    objectId: params.cleanObjectId
   });
 
-  // Quarantine cleanup is best-effort after the clean object
-  // has already been successfully persisted.
+  // Keep the database reservation in progress until quarantine removal is
+  // confirmed. On failure, the caller retains both deterministic keys for retry.
   try {
     await deleteKycObject(params.quarantineKey);
   } catch {
-    // Do not turn a successful clean promotion into an upload
-    // failure solely because quarantine cleanup failed.
+    try {
+      await deleteKycObject(clean.objectKey);
+    } catch {
+      // Both object keys remain recorded on the in-progress row for recovery.
+    }
+    throw Object.assign(new Error('KYC quarantine cleanup failed'), {
+      code: 'KYC_STORAGE_CLEANUP_FAILED',
+      status: 503
+    });
   }
 
   return clean;

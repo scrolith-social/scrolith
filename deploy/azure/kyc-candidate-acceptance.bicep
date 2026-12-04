@@ -28,6 +28,17 @@ param apiImageDigestHex string = ''
 @description('Reviewed migrator image digest hex; required only when deployWorkloads is true.')
 param migratorImageDigestHex string = ''
 
+@description('Reviewed frontend image digest hex; required only when deployWorkloads is true.')
+@maxLength(64)
+param frontendImageDigestHex string = ''
+
+@description('Exact geezle submodule commit used to build the candidate frontend image.')
+@allowed([
+  ''
+  '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+])
+param frontendSourceCommit string = ''
+
 @description('Reviewed ClamAV image digest hex; required only when deployWorkloads is true.')
 param clamAvImageDigestHex string = ''
 
@@ -77,6 +88,8 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
     migratorVaultName: migratorVaultName
     apiImageDigestHex: apiImageDigestHex
     migratorImageDigestHex: migratorImageDigestHex
+    frontendImageDigestHex: frontendImageDigestHex
+    frontendSourceCommit: frontendSourceCommit
     clamAvImageDigestHex: clamAvImageDigestHex
     scannerBridgeImageDigestHex: scannerBridgeImageDigestHex
     redisImageDigestHex: redisImageDigestHex

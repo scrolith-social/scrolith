@@ -33,6 +33,18 @@ describe('production CORS preflight', () => {
     }
   });
 
+  test('allows the idempotency header used by retry-safe file and KYC uploads', async () => {
+    const response = await request(app)
+      .options('/api/kyc/uploads')
+      .set('Origin', 'https://scrolith.com')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'authorization,content-type,idempotency-key');
+
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe('https://scrolith.com');
+    expect(response.headers['access-control-allow-headers']).toContain('idempotency-key');
+  });
+
   test('allows the temporary frontend canary origin', async () => {
     const origin = 'https://auth-logout-fix---scrolith-frontend-ui2ik4yg6q-uc.a.run.app';
     const response = await preflight(origin);
