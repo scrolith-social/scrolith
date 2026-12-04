@@ -86,7 +86,12 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
   [[ "$sbom_sha256" =~ ^[0-9a-f]{64}$ ]]
   [[ "$scan_summary_sha256" =~ ^[0-9a-f]{64}$ ]]
   [[ "$scan_input_identity_sha256" =~ ^[0-9a-f]{64}$ ]]
-  [[ "$source_image" == 'none' || "$source_image" =~ ^redis:7\.4\.12-alpine3\.22@sha256:[0-9a-f]{64}$ ]]
+  case "$key:$source_image" in
+    api:none|migrator:none|frontend:none|clamav:none) ;;
+    clamav-tls-bridge:golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586) ;;
+    redis:redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446) ;;
+    *) echo "Build artifact contained an unapproved base image for $key; publishing is blocked." >&2; exit 1 ;;
+  esac
   [[ "$local_tag" =~ ^kyc-candidate-local:[a-z0-9-]+$ ]]
   [[ "$archive_file" == "$key.tar" ]]
   archive="$archive_dir/$archive_file"
@@ -227,14 +232,24 @@ PY
   fi
   mv -- "$redacted_tmp" "$published_dir/${key}-remote-scan-redacted.json"
   rm -f -- "$raw_report" "$scan_log" "$redaction_log"
-  summary_status=0
-  node --input-type=module - "$published_dir/${key}-remote-scan-redacted.json" <<'NODE' || summary_status=$?
-import { readFileSync } from 'node:fs';
-const summary = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const counts = summary.findingCounts;
-if (!counts || counts.vulnerabilities + counts.misconfigurations + counts.secrets !== 0) process.exit(1);
-NODE
-  if [[ "$scan_status" -ne 0 || "$summary_status" -ne 0 ]]; then
+  policy_file="$published_dir/${key}-remote-scan-policy.json"
+  policy_log="$private_dir/${key}-remote-scan-policy.log"
+  policy_status=0
+  node "$tools_dir/scripts/kyc-candidate-scan-policy.mjs" \
+    "$published_dir/${key}-remote-scan-redacted.json" "$key" "$policy_file" "$image_ref" \
+    > "$policy_log" 2>&1 || policy_status=$?
+  rm -f -- "$policy_log"
+  if [[ "$policy_status" -ne 0 ]]; then
+    echo "Remote scan policy rejected $key; findings retained in redacted evidence." >&2
+    failures=1
+  elif ! jq -e --argjson scanner_exit_code "$scan_status" '
+    .decision == "pass" and
+    ((.disposition == "no_findings" and $scanner_exit_code == 0) or
+     (.image == "migrator" and
+      .disposition == "accepted_one_shot_migrator_DS-0026" and
+      $scanner_exit_code == 1))
+  ' "$policy_file" >/dev/null; then
+    echo "Remote scan status did not match the exact candidate policy for $key." >&2
     failures=1
   fi
 done < "$images_file"
