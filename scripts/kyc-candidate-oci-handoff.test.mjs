@@ -92,7 +92,8 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     const scanInputIdentitySha = digest(readFileSync(scanInputIdentityPath));
 
     rows.push([
-      indexDigest, platformDigest, configDigest, rowSource, `${'${key}'}.tar`, sbomSha, summarySha, scanInputIdentitySha,
+      key, repository, localTag, archiveSha,
+      indexDigest, platformDigest, configDigest, rowSource, `${key}.tar`, sbomSha, summarySha, scanInputIdentitySha,
     ].join('\t'));
   }
   writeFileSync(join(evidenceDir, 'local-images.tsv'), `${rows.join('\n')}\n`);
