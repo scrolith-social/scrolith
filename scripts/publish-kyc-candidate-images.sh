@@ -50,6 +50,12 @@ expected_rows+=$'redis\tscrolith/kyc-redis'
 actual_rows="$(tail -n +2 "$images_file" | cut -f1-2)"
 test "$actual_rows" = "$expected_rows"
 [[ "$(wc -l < "$images_file")" -eq 7 ]]
+for key in api migrator frontend clamav clamav-tls-bridge redis; do
+  test -s "$archive_dir/$key.tar"
+  test -s "$evidence_dir/${key}-source-image-provenance.json"
+  test -s "$evidence_dir/${key}-sbom.cdx.json"
+done
+node "$tools_dir/scripts/kyc-candidate-oci-handoff.mjs" "$evidence_dir" "$archive_dir"
 
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$published_dir/trivy-db-refresh-started-utc.txt"
 if ! trivy --cache-dir "$cache_dir" image --download-db-only > "$private_dir/trivy-db-update.log" 2>&1; then
@@ -62,29 +68,74 @@ cp "$cache_dir/db/metadata.json" "$published_dir/trivy-db-metadata.json"
 trivy --version > "$published_dir/trivy-version.txt"
 rm -f -- "$private_dir/trivy-db-update.log"
 
-printf 'image_key\trepository\ttag\tmanifest_digest\timmutable_reference\tlocal_config_digest\n' \
+printf 'image_key\trepository\ttag\tmanifest_digest\timmutable_reference\tplatform_manifest_digest\tconfig_digest\tarchive_sha256\tsbom_sha256\tscan_summary_sha256\tscan_input_identity_sha256\n' \
   > "$published_dir/published-images.tsv"
 failures=0
 private_files_retained=false
 
-while IFS=$'\t' read -r key repository local_tag local_config_digest source_image; do
+while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest platform_manifest_digest config_digest source_image archive_file sbom_sha256 scan_summary_sha256 scan_input_identity_sha256; do
   [[ "$key" == 'key' ]] && continue
   case "$key:$repository" in
     api:scrolith/kyc-api|migrator:scrolith/kyc-migrator|frontend:scrolith/kyc-frontend-candidate|clamav:scrolith/clamav|clamav-tls-bridge:scrolith/clamav-tls-bridge|redis:scrolith/kyc-redis) ;;
     *) echo 'Build artifact contained an unapproved image repository; publishing is blocked.' >&2; exit 1 ;;
   esac
-  [[ "$local_config_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$archive_sha256" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$index_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$platform_manifest_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$config_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  [[ "$sbom_sha256" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$scan_summary_sha256" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$scan_input_identity_sha256" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$source_image" == 'none' || "$source_image" =~ ^redis:7\.4\.12-alpine3\.22@sha256:[0-9a-f]{64}$ ]]
   [[ "$local_tag" =~ ^kyc-candidate-local:[a-z0-9-]+$ ]]
-  archive="$archive_dir/$key.tar"
+  [[ "$archive_file" == "$key.tar" ]]
+  archive="$archive_dir/$archive_file"
   test -s "$archive"
-  docker load --input "$archive" > "$private_dir/${key}-docker-load.log" 2>&1 || {
-    echo "Could not load the scanned $key artifact; diagnostics omitted." >&2
+  transferred_archive_sha256="$(sha256sum "$archive" | cut -d ' ' -f1)"
+  if [[ "$transferred_archive_sha256" != "$archive_sha256" ]]; then
+    echo "The transferred $key OCI archive differs from the archive scanned by the build job; publishing is blocked." >&2
     failures=1
     continue
-  }
-  loaded_config_digest="$(docker image inspect --format '{{.Id}}' "$local_tag")"
-  if [[ "$loaded_config_digest" != "$local_config_digest" ]]; then
-    echo "The transferred $key image identity differs from its scanned build; publishing is blocked." >&2
+  fi
+  identity_file="$private_dir/${key}-oci-archive-identity.json"
+  if ! python3 "$tools_dir/scripts/kyc-candidate-oci-archive.py" \
+    "$archive" "$evidence_dir/${key}-buildx-metadata.json" \
+    > "$identity_file" 2> "$private_dir/${key}-archive-validation.log"; then
+    echo "The transferred $key OCI archive failed identity validation; publishing is blocked." >&2
+    failures=1
+    continue
+  fi
+  if ! jq -e --arg archive "$archive_sha256" --arg index "$index_digest" \
+    --arg platform "$platform_manifest_digest" --arg config "$config_digest" \
+    '.archiveSha256 == $archive and .indexDigest == $index and
+     .platformManifestDigest == $platform and .configDigest == $config and
+     .attestationManifestCount > 0' "$identity_file" >/dev/null; then
+    echo "The transferred $key OCI identity differs from the scanned build evidence; publishing is blocked." >&2
+    failures=1
+    continue
+  fi
+  scan_input_identity="$evidence_dir/${key}-scan-input-identity.json"
+  expected_scan_reference="${local_tag#*:}"
+  if [[ "$(sha256sum "$scan_input_identity" | cut -d ' ' -f1)" != "$scan_input_identity_sha256" ]] || \
+    ! jq -e --arg archive "$archive_sha256" --arg platform "$platform_manifest_digest" \
+      --arg reference "$expected_scan_reference" \
+      '.schemaVersion == 1 and .inputType == "oci-layout-directory" and
+       .reference == $reference and
+       .archiveSha256 == $archive and .platformManifestDigest == $platform and
+       .scanInputManifestDigest == $platform and
+       (.ociLayoutIndexSha256 | test("^[a-f0-9]{64}$"))' "$scan_input_identity" >/dev/null; then
+    echo "The $key Trivy input identity does not match its scanned OCI archive; publishing is blocked." >&2
+    failures=1
+    continue
+  fi
+  if ! jq -e --arg archive "$archive_sha256" --arg index "$index_digest" \
+    --arg platform "$platform_manifest_digest" --arg config "$config_digest" \
+    '.source.rootCommit == "eee4fa18f3a84d554aadea5ac0b2073f0dd51efb" and
+     .source.frontendGitlink == "4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e" and
+     .artifact.ociArchiveSha256 == $archive and .artifact.ociIndexDigest == $index and
+     .artifact.platformManifestDigest == $platform and .artifact.configDigest == $config' \
+    "$evidence_dir/${key}-source-image-provenance.json" >/dev/null; then
+    echo "The $key source provenance does not match its scanned archive evidence; publishing is blocked." >&2
     failures=1
     continue
   fi
@@ -92,38 +143,37 @@ while IFS=$'\t' read -r key repository local_tag local_config_digest source_imag
   readonly_tag="kyc-${run_id}-${run_attempt}-${key}-eee4fa18"
   image_tag="$registry/$repository:$readonly_tag"
   image_log="$private_dir/${key}-push.log"
-  inspect_file="$published_dir/${key}-registry-manifest-inspect.txt"
   manifest_file="$private_dir/${key}-manifest.json"
-  docker tag "$local_tag" "$image_tag"
-  if ! docker push "$image_tag" > "$image_log" 2>&1; then
+  platform_manifest_file="$private_dir/${key}-platform-manifest.json"
+  archive_tag="${local_tag##*:}"
+  archive_ref="oci-archive:$archive:$archive_tag"
+  if ! skopeo copy --all --preserve-digests --dest-authfile "$acr_auth_file" \
+    "$archive_ref" "docker://$image_tag" > "$image_log" 2>&1; then
     echo "Candidate push failed for $key; registry diagnostics omitted." >&2
     failures=1
     continue
   fi
-  pushed_digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$image_log" | tail -n 1)"
-  if [[ ! "$pushed_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "Candidate push did not return a valid immutable digest for $key." >&2
-    failures=1
-    continue
-  fi
-  if ! docker buildx imagetools inspect "$image_tag" > "$inspect_file" 2> "$private_dir/${key}-inspect.log"; then
+  if ! skopeo inspect --raw --authfile "$acr_auth_file" "docker://$image_tag" \
+    > "$manifest_file" 2> "$private_dir/${key}-inspect.log"; then
     echo "Candidate registry manifest verification failed for $key; diagnostics omitted." >&2
     failures=1
     continue
   fi
-  registry_digest="$(awk '$1 == "Digest:" { print $2; exit }' "$inspect_file")"
-  if [[ "$registry_digest" != "$pushed_digest" ]]; then
-    echo "Candidate registry digest differs from the push result for $key." >&2
+  registry_digest="sha256:$(sha256sum "$manifest_file" | cut -d ' ' -f1)"
+  if [[ "$registry_digest" != "$index_digest" ]]; then
+    echo "Candidate registry digest differs from the scanned OCI index for $key." >&2
     failures=1
     continue
   fi
   image_ref="$registry/$repository@$registry_digest"
-  if ! docker buildx imagetools inspect --raw "$image_ref" > "$manifest_file" 2> "$private_dir/${key}-raw-manifest.log"; then
-    echo "Could not read the immutable candidate manifest for $key; diagnostics omitted." >&2
+  if ! skopeo inspect --raw --authfile "$acr_auth_file" \
+    "docker://$registry/$repository@$platform_manifest_digest" \
+    > "$platform_manifest_file" 2> "$private_dir/${key}-platform-inspect.log"; then
+    echo "Could not read the immutable candidate platform manifest for $key; diagnostics omitted." >&2
     failures=1
     continue
   fi
-  registry_config_digest="$(python3 - "$manifest_file" <<'PY'
+  registry_config_digest="$(python3 - "$platform_manifest_file" <<'PY'
 import json
 import sys
 with open(sys.argv[1], encoding='utf-8') as source:
@@ -138,16 +188,17 @@ PY
     failures=1
     continue
   }
-  if [[ "$registry_config_digest" != "$local_config_digest" ]]; then
-    echo "Published candidate $key config digest differs from the scanned local image." >&2
+  if [[ "$registry_config_digest" != "$config_digest" ]]; then
+    echo "Published candidate $key config digest differs from the scanned OCI archive." >&2
     failures=1
     continue
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$key" "$repository" "$image_tag" "$registry_digest" "$image_ref" "$local_config_digest" \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$key" "$repository" "$image_tag" "$registry_digest" "$image_ref" "$platform_manifest_digest" \
+    "$config_digest" "$archive_sha256" "$sbom_sha256" "$scan_summary_sha256" "$scan_input_identity_sha256" \
     >> "$published_dir/published-images.tsv"
-  rm -f -- "$image_log" "$private_dir/${key}-docker-load.log" "$private_dir/${key}-inspect.log" \
-    "$private_dir/${key}-raw-manifest.log" "$manifest_file"
+  rm -f -- "$image_log" "$private_dir/${key}-inspect.log" "$private_dir/${key}-platform-inspect.log" \
+    "$manifest_file" "$platform_manifest_file" "$identity_file"
 
   raw_report="$private_dir/${key}-remote-scan.raw.json"
   scan_log="$private_dir/${key}-remote-scan.log"
