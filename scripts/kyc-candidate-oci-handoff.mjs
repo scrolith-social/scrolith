@@ -53,6 +53,64 @@ function assertSha256(value, prefixed = false) {
   if (prefixed ? !/^sha256:[a-f0-9]{64}$/.test(value) : !/^[a-f0-9]{64}$/.test(value)) fail();
 }
 
+const FINDING_CATEGORIES = Object.freeze(['vulnerabilities', 'misconfigurations', 'secrets']);
+const ZERO_FINDING_COUNTS = Object.freeze({ vulnerabilities: 0, misconfigurations: 0, secrets: 0 });
+const MIGRATOR_FINDING_COUNTS = Object.freeze({ vulnerabilities: 0, misconfigurations: 1, secrets: 0 });
+const MIGRATOR_FINDING = Object.freeze({
+  id: 'DS-0026',
+  type: 'Dockerfile Security Check',
+  title: 'No HEALTHCHECK defined',
+  severity: 'LOW',
+  resolution: 'Add HEALTHCHECK instruction in Dockerfile',
+});
+const MIGRATOR_POLICY_RATIONALE = 'The one-shot migration job reports success or failure through its process exit code; a Docker HEALTHCHECK would not provide a useful job outcome.';
+
+function hasExactFindingCounts(actual, expected) {
+  return actual && typeof actual === 'object' && !Array.isArray(actual) &&
+    Object.keys(actual).length === FINDING_CATEGORIES.length &&
+    FINDING_CATEGORIES.every((key) => Number.isSafeInteger(actual[key]) && actual[key] === expected[key]);
+}
+
+async function validateFindingsPolicy(evidenceDir, expectedKey, summary) {
+  const isMigrator = expectedKey === 'migrator';
+  const expectedCounts = isMigrator ? MIGRATOR_FINDING_COUNTS : ZERO_FINDING_COUNTS;
+  if (!hasExactFindingCounts(summary?.findingCounts, expectedCounts) || !Array.isArray(summary?.results)) fail();
+
+  const collect = (field) => summary.results.flatMap((result) =>
+    Array.isArray(result?.[field]) ? result[field] : []);
+  const vulnerabilities = collect('Vulnerabilities');
+  const misconfigurations = collect('Misconfigurations');
+  const secrets = collect('Secrets');
+  if (vulnerabilities.length !== expectedCounts.vulnerabilities ||
+      misconfigurations.length !== expectedCounts.misconfigurations ||
+      secrets.length !== expectedCounts.secrets) fail();
+
+  const policy = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-image-policy-disposition.json`), 'utf8'));
+  if (policy?.schemaVersion !== 1 || policy?.image !== expectedKey || policy?.decision !== 'pass' ||
+      !hasExactFindingCounts(policy?.findingCounts, expectedCounts)) fail();
+
+  if (isMigrator) {
+    const finding = misconfigurations[0];
+    const accepted = policy.acceptedFinding;
+    if (policy.disposition !== 'accepted_one_shot_migrator_DS-0026' ||
+        !accepted || Object.keys(accepted).length !== 4 ||
+        accepted.id !== MIGRATOR_FINDING.id ||
+        accepted.type !== MIGRATOR_FINDING.type ||
+        accepted.title !== MIGRATOR_FINDING.title ||
+        accepted.severity !== MIGRATOR_FINDING.severity ||
+        policy.rationale !== MIGRATOR_POLICY_RATIONALE ||
+        policy.reviewBy !== '2027-03-04' ||
+        finding?.ID !== MIGRATOR_FINDING.id ||
+        finding?.Type !== MIGRATOR_FINDING.type ||
+        finding?.Title !== MIGRATOR_FINDING.title ||
+        finding?.Severity !== MIGRATOR_FINDING.severity ||
+        finding?.Resolution !== MIGRATOR_FINDING.resolution) fail();
+  } else if (policy.disposition !== 'no_findings' || policy.acceptedFinding !== undefined ||
+      policy.rationale !== undefined || policy.reviewBy !== undefined) {
+    fail();
+  }
+}
+
 async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expectedRepository) {
   if (fields.length !== columns.length) fail();
   const row = Object.fromEntries(columns.map((column, index) => [column, fields[index]]));
@@ -79,9 +137,7 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   const summaryPath = resolve(evidenceDir, `${expectedKey}-image-redacted.json`);
   if (await sha256File(summaryPath) !== row.scan_summary_sha256) fail();
   const summary = JSON.parse(await readFile(summaryPath, 'utf8'));
-  const counts = summary?.findingCounts;
-  if (!counts || ['vulnerabilities', 'misconfigurations', 'secrets'].some((key) =>
-    !Number.isSafeInteger(counts[key]) || counts[key] < 0 || counts[key] !== 0)) fail();
+  await validateFindingsPolicy(evidenceDir, expectedKey, summary);
   const scanStatus = parseKeyValues(await readFile(resolve(evidenceDir, `${expectedKey}-image-scan-status.txt`), 'utf8'));
   if (scanStatus.get('scanner_exit_code') !== '0' || scanStatus.has('findings_or_scanner_failure')) fail();
 
