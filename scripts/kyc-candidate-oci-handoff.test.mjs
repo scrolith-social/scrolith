@@ -70,7 +70,7 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     }
     writeFileSync(join(evidenceDir, `${key}-buildx-metadata.json`), JSON.stringify(metadata));
 
-    const localTag = `kyc-candidate-local:${key}-12345-1-eee4fa18`;
+    const localTag = `kyc-candidate-local:${key}-12345-1-18b574e4`;
     const scanInputIdentityPath = join(evidenceDir, `${key}-scan-input-identity.json`);
     writeFileSync(scanInputIdentityPath, JSON.stringify({
       schemaVersion: 1,
