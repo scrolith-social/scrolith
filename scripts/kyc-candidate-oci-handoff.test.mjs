@@ -13,7 +13,7 @@ const columns = [
 ];
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
-function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false, wrongScanInputDigest = false, wrongScanInputReference = false, wrongBridgeSource = false } = {}) {
+function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false, wrongScanInputDigest = false, wrongScanInputReference = false, wrongBridgeSource = false, wrongMigratorDisposition = false, wrongMigratorFinding = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'kyc-oci-handoff-'));
   const evidenceDir = join(root, 'evidence');
   const archiveDir = join(root, 'archives');
@@ -41,15 +41,51 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     writeFileSync(sbomPath, JSON.stringify({ bomFormat: 'CycloneDX', image: key }));
     const sbomSha = digest(readFileSync(sbomPath));
 
+    const findings = key === 'migrator' ? [{
+      ID: wrongMigratorFinding ? 'DS-0027' : 'DS-0026',
+      Type: 'Dockerfile Security Check',
+      Title: 'No HEALTHCHECK defined',
+      Severity: 'LOW',
+      Resolution: 'Add HEALTHCHECK instruction in Dockerfile',
+    }] : [];
+    const findingCounts = findingsFor?.(key) ?? (key === 'migrator'
+      ? { vulnerabilities: 0, misconfigurations: 1, secrets: 0 }
+      : { vulnerabilities: 0, misconfigurations: 0, secrets: 0 });
     const summary = {
       schemaVersion: 2,
       sourceReportSha256: digest(`${key}:report`),
-      findingCounts: findingsFor?.(key) ?? { vulnerabilities: 0, misconfigurations: 0, secrets: 0 },
-      results: [],
+      findingCounts,
+      results: findings.length > 0
+        ? [{ Target: 'backend.Dockerfile', Class: 'config', Type: 'dockerfile', Misconfigurations: findings }]
+        : [],
     };
     const summaryPath = join(evidenceDir, `${key}-image-redacted.json`);
     writeFileSync(summaryPath, JSON.stringify(summary));
     const summarySha = digest(readFileSync(summaryPath));
+    const policyDisposition = key === 'migrator'
+      ? {
+        schemaVersion: 1,
+        image: key,
+        decision: 'pass',
+        disposition: 'accepted_one_shot_migrator_DS-0026',
+        findingCounts,
+        acceptedFinding: {
+          id: wrongMigratorDisposition ? 'DS-0027' : 'DS-0026',
+          type: 'Dockerfile Security Check',
+          severity: 'LOW',
+          title: 'No HEALTHCHECK defined',
+        },
+        rationale: 'The one-shot migration job reports success or failure through its process exit code; a Docker HEALTHCHECK would not provide a useful job outcome.',
+        reviewBy: '2027-03-04',
+      }
+      : {
+        schemaVersion: 1,
+        image: key,
+        decision: 'pass',
+        disposition: 'no_findings',
+        findingCounts,
+      };
+    writeFileSync(join(evidenceDir, `${key}-image-policy-disposition.json`), JSON.stringify(policyDisposition));
     writeFileSync(join(evidenceDir, `${key}-image-scan-status.txt`), 'scanner_exit_code=0\n');
 
     writeFileSync(join(evidenceDir, `${key}-source-image-provenance.json`), JSON.stringify({
@@ -100,7 +136,7 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
   return { root, evidenceDir, archiveDir };
 }
 
-test('publisher handoff accepts exactly six archives bound to zero-finding scans, SBOMs, metadata, and source provenance', async () => {
+test('publisher handoff accepts six exact image artifacts with the review-bounded one-shot migrator exception', async () => {
   const fixture = createHandoff();
   try {
     assert.deepEqual(await validateHandoff(fixture.evidenceDir, fixture.archiveDir), { validatedImages: 6 });
@@ -192,8 +228,28 @@ test('publisher handoff rejects a scan report with findings even when its hash m
   const fixture = createHandoff({
     findingsFor: (key) => key === 'redis'
       ? { vulnerabilities: 1, misconfigurations: 0, secrets: 0 }
-      : { vulnerabilities: 0, misconfigurations: 0, secrets: 0 },
+      : key === 'migrator'
+        ? { vulnerabilities: 0, misconfigurations: 1, secrets: 0 }
+        : { vulnerabilities: 0, misconfigurations: 0, secrets: 0 },
   });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects a migrator policy disposition that accepts a different finding', async () => {
+  const fixture = createHandoff({ wrongMigratorDisposition: true });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects a different misconfiguration in the one-shot migrator image', async () => {
+  const fixture = createHandoff({ wrongMigratorFinding: true });
   try {
     await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
   } finally {
