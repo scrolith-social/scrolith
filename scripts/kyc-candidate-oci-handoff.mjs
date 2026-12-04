@@ -7,6 +7,17 @@ import { pathToFileURL } from 'node:url';
 export const ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
 export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
+export const EXPECTED_BUILD_SOURCES = Object.freeze({
+  api: Object.freeze({ row: 'none', provenance: null }),
+  migrator: Object.freeze({ row: 'none', provenance: null }),
+  frontend: Object.freeze({ row: 'none', provenance: null }),
+  clamav: Object.freeze({ row: 'none', provenance: null }),
+  'clamav-tls-bridge': Object.freeze({
+    row: 'golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586',
+    provenance: 'golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586',
+  }),
+  redis: Object.freeze({ row: REDIS_SOURCE, provenance: REDIS_SOURCE }),
+});
 const columns = ['key', 'repository', 'local_tag', 'archive_sha256', 'index_digest', 'platform_manifest_digest', 'config_digest', 'source_image', 'archive_file', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256'];
 
 export const expectedImages = Object.freeze([
@@ -46,7 +57,8 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (fields.length !== columns.length) fail();
   const row = Object.fromEntries(columns.map((column, index) => [column, fields[index]]));
   if (row.key !== expectedKey || row.repository !== expectedRepository) fail();
-  if (expectedKey === 'redis' ? row.source_image !== REDIS_SOURCE : row.source_image !== 'none') fail();
+  const expectedBuildSource = EXPECTED_BUILD_SOURCES[expectedKey];
+  if (!expectedBuildSource || row.source_image !== expectedBuildSource.row) fail();
   if (!new RegExp(`^kyc-candidate-local:${expectedKey}-[0-9]+-[0-9]+-18b574e4$`).test(row.local_tag)) fail();
   if (row.archive_file !== `${expectedKey}.tar`) fail();
   for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256']) assertSha256(row[field]);
@@ -75,7 +87,7 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
 
   const provenance = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-source-image-provenance.json`), 'utf8'));
   if (provenance?.source?.rootCommit !== ROOT_SHA || provenance?.source?.frontendGitlink !== FRONTEND_SHA ||
-      provenance?.build?.sourceImage !== (expectedKey === 'redis' ? REDIS_SOURCE : null) ||
+      provenance?.build?.sourceImage !== expectedBuildSource.provenance ||
       provenance?.artifact?.ociArchiveSha256 !== row.archive_sha256 ||
       provenance?.artifact?.ociIndexDigest !== row.index_digest ||
       provenance?.artifact?.platformManifestDigest !== row.platform_manifest_digest ||
