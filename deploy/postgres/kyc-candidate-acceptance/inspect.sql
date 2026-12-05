@@ -91,9 +91,24 @@ WHERE n.nspname = 'public'
   ])
 ORDER BY c.relname;
 
--- This reports counts/status only, never migration names, logs, or application data.
-SELECT count(*) AS migration_rows,
-       count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) AS successful_rows,
-       count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL) AS unfinished_rows,
-       count(*) FILTER (WHERE rolled_back_at IS NOT NULL) AS rolled_back_rows
+-- psql branches before parsing the ledger query. A clean pre-migration database
+-- therefore reports absence, while any error in the present-ledger query still
+-- fails because ON_ERROR_STOP is enabled; do not catch or mask SQL errors.
+SELECT pg_catalog.to_regclass('public."_prisma_migrations"') IS NOT NULL
+       AS kyc_migration_ledger_present \gset
+\if :kyc_migration_ledger_present
+SELECT 'migration_ledger' AS report,
+       'present' AS state,
+       count(*)::bigint AS migration_rows,
+       count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL)::bigint AS successful_rows,
+       count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL)::bigint AS unfinished_rows,
+       count(*) FILTER (WHERE rolled_back_at IS NOT NULL)::bigint AS rolled_back_rows
 FROM public."_prisma_migrations";
+\else
+SELECT 'migration_ledger' AS report,
+       'absent' AS state,
+       NULL::bigint AS migration_rows,
+       NULL::bigint AS successful_rows,
+       NULL::bigint AS unfinished_rows,
+       NULL::bigint AS rolled_back_rows;
+\endif

@@ -12,6 +12,7 @@ const completeWorkloadParameters = () => {
   const parameters = {
     deployWorkloads: { value: true },
     workloadApproval: { value: 'DEPLOY_KYC_CANDIDATE_WORKLOADS' },
+    externalAcrScopeApproval: { value: 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP' },
     apiVaultName: { value: 'kv-kyc-api-acceptance' },
     scannerVaultName: { value: 'kv-kyc-scan-acceptance' },
     migratorVaultName: { value: 'kv-kyc-mig-accept' },
@@ -47,15 +48,24 @@ test('deployment defaults to infrastructure-only and requires the PR #201 fronte
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   assert.match(wrapper, /targetScope = 'subscription'/);
   assert.match(wrapper, /param deployWorkloads bool = false/);
+  assert.match(wrapper, /param externalAcrScopeApproval string = ''/);
   assert.match(wrapper, /rg-scrolith-kyc-pr179-candidate-20261127/);
   assert.match(wrapper, /scope: resourceGroup\(candidateResourceGroupName\)/);
   assert.match(resources, /var frontendImage = '\$\{acrLoginServer\}\/scrolith\/kyc-frontend-candidate@sha256:\$\{frontendImageDigestHex\}'/);
   assert.match(resources, new RegExp(`expectedFrontendSourceCommit = '${FE_SOURCE_COMMIT}'`));
   assert.match(wrapper, /frontendImageDigestHex: frontendImageDigestHex/);
   assert.match(wrapper, /frontendSourceCommit: frontendSourceCommit/);
+  assert.match(wrapper, /externalAcrScopeApproval: externalAcrScopeApproval/);
   assert.match(resources, /frontendSourceCommit == expectedFrontendSourceCommit/);
   assert.doesNotMatch(resources, new RegExp(FE_DIGEST));
   assert.match(resources, /workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS'/);
+  assert.match(resources, /externalAcrScopeApprovalRequired = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP'/);
+  assert.match(resources, /externalAcrScopeApproved = externalAcrScopeApproval == externalAcrScopeApprovalRequired/);
+  assert.match(resources, /workloadDeploymentEnabled = deployWorkloads[\s\S]*externalAcrScopeApproved/);
+  assert.match(resources, /module candidateAcrPull 'kyc-candidate-acr-pull\.bicep' = if \(workloadDeploymentEnabled && externalAcrScopeApproved\)/);
+  assert.equal((resources.match(/scope: resourceGroup\(candidateAcrResourceGroupName\)/g) || []).length, 1);
+  assert.equal((resources.match(/resourceGroup\(candidateAcrResourceGroupName\)/g) || []).length, 1,
+    'the external resource group may be referenced only by the gated role-assignment module');
   assert.match(resources, /output workloadDeploymentEnabled bool = workloadDeploymentEnabled/);
 });
 
@@ -124,12 +134,25 @@ test('migrator job is manual and all workload images use immutable digest refere
 });
 
 test('parameter validation accepts the disabled infrastructure phase without workload secrets', () => {
-  assert.deepEqual(validateCandidateParameters({ parameters: {
+  const parameters = {
     deployWorkloads: { value: false },
     apiVaultName: { value: 'kv-kyc-api-acceptance' },
     scannerVaultName: { value: 'kv-kyc-scan-acceptance' },
     migratorVaultName: { value: 'kv-kyc-mig-accept' }
-  } }), { workloadDeploymentReady: false });
+  };
+  assert.equal(Object.hasOwn(parameters, 'externalAcrScopeApproval'), false,
+    'infrastructure-only parameters do not carry external-scope approval');
+  assert.deepEqual(validateCandidateParameters({ parameters }), { workloadDeploymentReady: false });
+});
+
+test('workload parameters fail closed unless the external candidate ACR scope is explicitly acknowledged', () => {
+  const parameters = completeWorkloadParameters();
+  delete parameters.externalAcrScopeApproval;
+  assert.throws(() => validateCandidateParameters({ parameters }), /explicit cross-resource-group candidate ACR scope approval/i);
+  parameters.externalAcrScopeApproval = { value: 'ALLOW' };
+  assert.throws(() => validateCandidateParameters({ parameters }), /explicit cross-resource-group candidate ACR scope approval/i);
+  parameters.externalAcrScopeApproval.value = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP';
+  assert.deepEqual(validateCandidateParameters({ parameters }), { workloadDeploymentReady: true });
 });
 
 test('parameter validation requires six immutable digests, the exact frontend source, and versioned candidate Key Vault references', () => {
@@ -166,7 +189,15 @@ test('parameter validation rejects secret-like unknown inputs without echoing th
 test('runbook states actual source retention behavior and does not claim acceptance passed', async () => {
   const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
   assert.match(runbook, /ca-kyc-pr179-api-cand/);
-  assert.match(runbook, /does not currently exist/);
+  assert.match(runbook, /18b574e454f6d48e4eb7c79656a87d822bef3c5b/);
+  assert.match(runbook, /vm-kyc-pr179-browser-20261205/);
+  assert.match(runbook, /infrastructure-only what-if[\s\S]*no resource changes in the ACR's\s+resource group/i);
+  assert.match(runbook, /read-only subscription what-if[\s\S]*46 entries: 25 `Ignore`,\s*15 `Deploy`, and 6 `Create`/i);
+  assert.match(runbook, /synthetic validation-only Key Vault names[\s\S]*not a deployable what-if/i);
+  assert.match(runbook, /no resource change targeted[\s\S]*rg-scrolith-kyc-private-candidate-20261126/i);
+  assert.match(runbook, /OCI archives[\s\S]*were not pushed to[\s\S]*no ACR manifest\s+digest/i);
+  assert.match(runbook, /DNS resolution and TCP 5432 connectivity remain \*\*unverified\*\*/);
+  assert.doesNotMatch(runbook, /No VM\/runner was found|The browser runner\s+does not currently exist/i);
   assert.match(runbook, /scan validated bytes[\s\S]*before creating a KYC document row or writing any Blob/i);
   assert.match(runbook, /kyc\/rejected/);
   assert.match(runbook, /candidate HTTP\/Blob\/database acceptance not run/);

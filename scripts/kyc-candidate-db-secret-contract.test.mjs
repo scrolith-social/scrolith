@@ -36,6 +36,7 @@ function validWorkloadParameters() {
   const parameters = {
     deployWorkloads: { value: true },
     workloadApproval: { value: 'DEPLOY_KYC_CANDIDATE_WORKLOADS' },
+    externalAcrScopeApproval: { value: 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP' },
     frontendSourceCommit: { value: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e' },
     apiVaultName: { value: vaultParameters.api },
     scannerVaultName: { value: vaultParameters.scanner },
@@ -65,6 +66,26 @@ test('inspect and first-launch preflight are read-only and exact-target guarded'
   const inspectBody = stripSqlComments(sql('inspect.sql'));
   assert.doesNotMatch(inspectBody, /pg_authid|rolpassword|DATABASE_URL|JWT_SECRET/i);
   assert.doesNotMatch(sql('inspect.sql'), /SELECT\s+\*\s+FROM\s+public\./i);
+  assert.match(sql('inspect.sql'), /^\\set ON_ERROR_STOP on/m);
+  assert.match(sql('inspect.sql'), /to_regclass\('public\."_prisma_migrations"'\)[\s\S]*AS kyc_migration_ledger_present \\gset/i);
+  assert.match(sql('inspect.sql'), /\\if :kyc_migration_ledger_present[\s\S]*FROM public\."_prisma_migrations"[\s\S]*\\else[\s\S]*'absent'[\s\S]*\\endif/);
+  assert.doesNotMatch(inspectBody, /WHEN\s+OTHERS|EXCEPTION\s+WHEN/i, 'inspection must not swallow unrelated SQL errors');
+});
+
+test('PG17 CI executes inspect on fresh and migrated databases and proves malformed-ledger SQL errors fail', () => {
+  const harness = read('geezle-backend/scripts/production-role-postgres17.test.mjs');
+  assert.match(harness, /kycCandidateSql[\s\S]*bootstrap-roles\.sql[\s\S]*inspect\.sql/);
+  assert.match(harness, /run actual KYC inspection against a fresh pre-migration database with ON_ERROR_STOP/);
+  assert.match(harness, /migration_ledger\\\|absent\\\|/);
+  assert.match(harness, /run actual KYC inspection against the migrated PostgreSQL 17 database with ON_ERROR_STOP/);
+  assert.match(harness, /migration_ledger\\\|present\\\|143\\\|143\\\|0\\\|0/);
+  assert.match(harness, /confirm KYC inspection stops on a malformed present ledger under ON_ERROR_STOP/);
+  assert.match(harness, /expectFailure:\s*true/);
+  assert.ok(harness.includes('column .*finished_at.* does not exist'),
+    'malformed-ledger regression must assert the underlying SQL error is reported');
+  const workflow = read('.github/workflows/backend-pr-verification.yml');
+  assert.match(workflow, /SCROLITH_RUN_PRODUCTION_ROLE_PG17:\s*'1'/);
+  assert.match(workflow, /scripts\/production-role-postgres17\.test\.mjs/);
 });
 
 test('migration source inventory remains exactly 143 and needs no sequence privilege', () => {

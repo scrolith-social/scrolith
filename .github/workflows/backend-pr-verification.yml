@@ -86,7 +86,9 @@ jobs:
         working-directory: .
         run: |
           node --check scripts/validate-kyc-candidate-params.mjs
-          node --test --test-reporter=spec scripts/kyc-candidate-acceptance-contract.test.mjs
+          node --test --test-reporter=spec \
+            scripts/kyc-candidate-acceptance-contract.test.mjs \
+            scripts/kyc-candidate-db-secret-contract.test.mjs
 
       - name: Build the candidate frontend image without publishing
         working-directory: .

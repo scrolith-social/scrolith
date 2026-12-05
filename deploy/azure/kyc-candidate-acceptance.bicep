@@ -4,6 +4,9 @@ targetScope = 'subscription'
 // resource group. Operators cannot accidentally deploy the module into prod.
 param deployWorkloads bool = false
 
+@description('Separate explicit acknowledgment for the candidate ACR role assignment in its external resource group. Leave empty for infrastructure-only review.')
+param externalAcrScopeApproval string = ''
+
 @description('Required acknowledgment string for workload deployment. This is a safety confirmation, not a credential.')
 param workloadApproval string = ''
 
@@ -82,6 +85,7 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
   scope: resourceGroup(candidateResourceGroupName)
   params: {
     deployWorkloads: deployWorkloads
+    externalAcrScopeApproval: externalAcrScopeApproval
     workloadApproval: workloadApproval
     apiVaultName: apiVaultName
     scannerVaultName: scannerVaultName
