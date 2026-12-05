@@ -1158,16 +1158,21 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       const removeHostsEntry = spawnSync('sudo', ['python3', '-c', [
         'import pathlib, sys',
         'path = pathlib.Path("/etc/hosts")',
-        'entry = sys.argv[1]',
-        'lines = path.read_text().splitlines()',
-        'filtered = [line for line in lines if line != entry]',
-        'if filtered != lines: path.write_text("\\n".join(filtered) + "\\n")'
-      ].join('; '), mismatchHostsEntry], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-      const remainingHostsEntry = spawnSync('sudo', ['grep', '-F', '-x', mismatchHostsEntry, '/etc/hosts'], {
-        encoding: 'utf8', windowsHide: true, timeout: 5000
-      });
-      if (removeHostsEntry.status !== 0 || remainingHostsEntry.status !== 1) {
-        resultSummary.cleanupFailure ??= 'temporary TLS mismatch hostname could not be confirmed removed from the ephemeral runner';
+        'address, alias = sys.argv[1].split()',
+        'lines = path.read_text().splitlines(keepends=True)',
+        'def is_added_alias(line):',
+        '    fields = line.partition("#")[0].split()',
+        '    return len(fields) >= 2 and fields[0] == address and alias in fields[1:]',
+        'filtered = [line for line in lines if not is_added_alias(line)]',
+        'if filtered != lines: path.write_text("".join(filtered))',
+        'remaining = any(is_added_alias(line) for line in path.read_text().splitlines())',
+        'sys.exit(1 if remaining else 0)'
+      ].join('\n'), mismatchHostsEntry], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      if (removeHostsEntry.status !== 0) {
+        const outcome = removeHostsEntry.status === null
+          ? `signal=${removeHostsEntry.signal ?? 'unknown'}`
+          : `exit=${removeHostsEntry.status}`;
+        resultSummary.cleanupFailure ??= `temporary TLS mismatch hostname cleanup verification failed (${outcome})`;
       }
     }
     await rm(tempRoot, { recursive: true, force: true });

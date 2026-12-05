@@ -268,8 +268,10 @@ test('the PostgreSQL 17 TLS matrix pins and exercises the requested Prisma and n
     'libpq must connect over loopback while retaining the wrong DNS hostname for verify-full');
   assert.match(integration, /runPrismaTlsFailure\([^\n]*hostname mismatch with a trusted CA[^\n]*\n\s*mismatchHostname/);
   assert.match(integration, /\['runtime Pool to PrismaPg rejects a DNS hostname mismatch before authentication', mismatchHostname/);
-  assert.match(integration, /if \(mismatchHostsEntryAdded && mismatchHostsEntry\)[\s\S]*?remainingHostsEntry\.status !== 1/,
-    'the unique runner hostname alias must be removed and verified absent during cleanup');
+  assert.match(integration, /address, alias = sys\.argv\[1\]\.split\(\)[\s\S]*?filtered = \[line for line in lines if not is_added_alias\(line\)\][\s\S]*?remaining = any\(is_added_alias\(line\) for line in path\.read_text\(\)\.splitlines\(\)\)[\s\S]*?sys\.exit\(1 if remaining else 0\)/,
+    'cleanup must remove only the unique loopback alias and verify it is absent');
+  assert.doesNotMatch(integration, /remainingHostsEntry/,
+    'cleanup must not depend on grep status or fragile whole-line matching');
   assert.match(integration, /resultSummary\.cleanupFailure, undefined/,
     'the PostgreSQL harness must fail if disposable resources or its host alias are not cleaned up');
   assert.match(integration, /assertTlsFailureBeforeAuthentication/);
