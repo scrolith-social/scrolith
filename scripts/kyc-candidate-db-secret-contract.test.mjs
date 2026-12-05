@@ -220,16 +220,43 @@ test('DATABASE_URL references use distinct login principals and preserve migrato
 
 test('the readiness guide separates LOGIN principals and documents the local TLS evidence limits', () => {
   const docs = read('docs/KYC_CANDIDATE_DATABASE_SECRET_READINESS.md');
+  const acceptance = read('docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
   assert.match(docs, /runtime uses\s+`scrolith_kyc_acceptance_runtime_login`/);
   assert.match(docs, /job uses\s+`scrolith_kyc_acceptance_migrator_login`/);
   assert.match(docs, /corresponding group roles remain\s+`NOLOGIN`/);
   assert.match(docs, /Prisma CLI 7\.10\.0 ran all 143/);
-  assert.match(docs, /`sslmode=verify-full` but pointed\s+`sslrootcert` at an unrelated or nonexistent CA file/);
+  assert.match(docs, /`sslmode=verify-full`, `sslaccept=strict`, and an absolute, mounted\s+`sslrootcert` path/);
+  assert.match(docs, /node-postgres `sslmode=verify-full` and `sslrootcert`/);
+  assert.match(docs, /missing `sslrootcert` rejection for Prisma CLI with\s+`sslaccept=strict`/);
   assert.match(docs, /local role\s+tests used host `trust`, not password auth/);
-  assert.match(docs, /does\s+not establish that/);
-  assert.match(docs, /Prisma CLI 7\.10\.0 validates the migration server's CA chain/);
-  assert.match(docs, /or hostname/);
-  assert.doesNotMatch(docs, /Both connection forms must use the\s+canonical PostgreSQL hostname with `sslmode=verify-full`/);
+  assert.match(docs, /do not establish candidate Azure certificate\s+deployment or password authentication/);
+  assert.match(acceptance, /owner additionally reports successful\s+libpq `verify-full` validation/);
+  assert.match(acceptance, /candidate DNS\s+resolution and TCP 5432 connectivity remain \*\*unverified\*\*/);
+});
+
+test('the PostgreSQL 17 TLS matrix pins and exercises the requested Prisma and node-postgres clients', () => {
+  const manifest = JSON.parse(read('geezle-backend/package.json'));
+  const lock = JSON.parse(read('geezle-backend/package-lock.json'));
+  const integration = read('geezle-backend/scripts/production-role-postgres17.test.mjs');
+  const runtimeProbe = read('geezle-backend/scripts/production-postgres-runtime-tls-probe.mjs');
+
+  assert.equal(manifest.dependencies.pg, '8.16.3');
+  assert.equal(lock.packages['node_modules/pg'].version, '8.16.3');
+  assert.equal(lock.packages['node_modules/prisma'].version, '7.10.0');
+  assert.equal(lock.packages['node_modules/@prisma/adapter-pg'].version, '7.10.0');
+  assert.match(integration, /sslmode: 'verify-full'/);
+  assert.match(integration, /sslaccept: 'strict'/);
+  assert.match(integration, /sslrootcert: trustedCaPath/);
+  assert.match(integration, /runPrismaTlsFailure\([^\n]*\n[^\n]*unrelatedCaPath/);
+  assert.match(integration, /runPrismaTlsFailure\([^\n]*missing sslrootcert/);
+  assert.match(integration, /hostname mismatch with a trusted CA/);
+  assert.match(integration, /assertTlsFailureBeforeAuthentication/);
+  assert.match(integration, /assertMigrationLedgerAbsent/);
+  assert.match(runtimeProbe, /new pg\.Pool\(\{ connectionString/);
+  assert.match(runtimeProbe, /new PrismaPg\(pool\)/);
+  assert.match(runtimeProbe, /new PrismaClient\(\{ adapter/);
+  assert.match(runtimeProbe, /SELECT current_database\(\) AS database_name/);
+  assert.doesNotMatch(runtimeProbe, /console\.(?:log|error)\(.*(?:error|DATABASE_URL)/i);
 });
 
 test('scanner bridge and API require mutual TLS with the configured internal DNS name', () => {

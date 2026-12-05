@@ -57,9 +57,16 @@ runner session is configured or that any application endpoint is reachable.
 ### Private connectivity evidence
 
 The recorded candidate-network check confirms the VM and its NIC's
-`owner-browser-vm` subnet attachment only. A read-only guest DNS/TCP probe to
-the candidate PostgreSQL private endpoint did not return a retained result, so
-candidate DNS resolution and TCP 5432 connectivity remain **unverified** here.
+`owner-browser-vm` subnet attachment. The owner additionally reports successful
+libpq `verify-full` validation from that VM with the matching test hostname and
+trusted CA, and rejection when the hostname did not match the server
+certificate. This is owner-reported client-side TLS evidence; raw command
+output and certificate material are not included here. It does not verify
+password authentication, candidate Azure secret configuration, or the API's
+Prisma clients. A read-only guest DNS/TCP probe specifically to the candidate
+PostgreSQL private endpoint did not return a retained result, so candidate DNS
+resolution and TCP 5432 connectivity remain **unverified** here unless the
+owner's libpq test is separately tied to that exact endpoint.
 The previously reported `job-pg-private-preflight` DNS/TCP success was for a
 different production Container Apps environment and is not evidence for this
 candidate VNet. Before any candidate database operation, the owner must run and
@@ -67,7 +74,10 @@ retain a redacted private-path check from the existing VM: resolve the exact
 candidate PostgreSQL FQDN, test TCP 5432, and then prove PostgreSQL TLS
 `verify-full` using the approved CA and canonical hostname. Do not run SQL or
 put credentials in the probe. A DNS/TCP pass alone is not certificate or
-database-authentication validation.
+database-authentication validation. The exact Prisma CLI and Node runtime TLS
+matrix is tracked separately in
+[`KYC_CANDIDATE_DATABASE_SECRET_READINESS.md`](KYC_CANDIDATE_DATABASE_SECRET_READINESS.md);
+it uses only disposable local PostgreSQL, not this Azure candidate server.
 
 The current task's deployment boundary permits resource changes only in
 `rg-scrolith-kyc-pr179-candidate-20261127`. Building/pushing images to the

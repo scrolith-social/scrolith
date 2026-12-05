@@ -142,15 +142,29 @@ public relations owned by the NOLOGIN migrator group. This proves the local
 login/group arrangement and migration ownership flow, not Azure Flexible Server
 administrator capabilities or candidate Key Vault resolution.
 
-**TLS limitation discovered in that local Prisma CLI test:** with a local
-`hostnossl ... reject` rule, `sslmode=require` succeeded and `sslmode=disable`
-failed, confirming encrypted transport when required. However, `migrate status`
-also succeeded when its URL requested `sslmode=verify-full` but pointed
-`sslrootcert` at an unrelated or nonexistent CA file. Therefore this test does
-not establish that Prisma CLI 7.10.0 validates the migration server's CA chain
-or hostname. Do not describe the migrator URL as client-verified TLS until an
-approved, supported verification path is demonstrated. The runtime Node
-`pg`/Prisma adapter's certificate behavior is also not validated here.
+**TLS client configuration for the candidate:** Prisma's PostgreSQL URL
+`sslaccept` parameter defaults to `accept_invalid_certs`; setting
+`sslmode=verify-full` alone is therefore insufficient to establish strict
+certificate verification in Prisma CLI. The CLI URL must include
+`sslmode=verify-full`, `sslaccept=strict`, and an absolute, mounted
+`sslrootcert` path, in addition to the canonical server hostname. The Node
+runtime URL uses the node-postgres `sslmode=verify-full` and `sslrootcert`
+parameters; `sslaccept` is Prisma-specific and is not required by `pg`.
+Prisma's documentation describes the permissive default and strict option in
+its [PostgreSQL SSL configuration](https://www.prisma.io/docs/orm/v6/overview/databases/postgresql).
+
+The new exact-client PostgreSQL 17 test exercises Prisma CLI `7.10.0`,
+`pg` `8.16.3`, and `@prisma/adapter-pg` `7.10.0` against a disposable server
+with a test CA and a certificate whose only DNS SAN is `localhost`. It checks
+matching-host/trusted-CA success; unrelated-CA and IP-hostname mismatch
+rejection for both Prisma Migrate and the runtime `Pool` → `PrismaPg` query
+path; and missing `sslrootcert` rejection for Prisma CLI with
+`sslaccept=strict`. It also checks that each rejected attempt adds no
+PostgreSQL authentication event and creates no migration ledger. The exact
+head CI result is recorded in the validation section below. This test uses
+local PostgreSQL `trust` authentication only; it does not set or test a
+password and does not verify Azure Flexible Server or candidate Key Vault
+configuration.
 
 For operator-run `apply.sql` and `rollback.sql`, connect with `psql` as the
 migrator login using the canonical host and `sslmode=verify-full` with the
@@ -165,14 +179,17 @@ candidate-only passwords outside SQL/Git through the approved secret-management
 process. Enter/set them using a credential-safe operator mechanism (not SQL
 text, shell history, command arguments, environment dumps, or logs), then create
 each versioned Key Vault URL secret without emitting its value. The API URL uses
-the runtime login directly. The one-shot migration-job URL uses the migrator
-login and URL-encoded startup `options` parameter described above. An operator's
-`psql` invocation of apply/rollback uses that login but omits `options`, allowing
-the script to verify TLS before `SET ROLE`. Both URLs should use the canonical
-PostgreSQL hostname. Keep `sslmode=verify-full` in the intended URLs, but note
-that the local Prisma migration CLI test did not reject an invalid
-`sslrootcert`; it is not evidence of hostname verification. Resolve that
-migrator-client TLS validation gap before candidate execution. The local role
+the runtime login directly and the canonical PostgreSQL hostname, with
+`sslmode=verify-full` and the mounted CA path in `sslrootcert`. The one-shot
+migration-job URL uses the migrator login, URL-encoded startup `options`,
+`sslmode=verify-full`, `sslaccept=strict`, and the mounted CA path in
+`sslrootcert`. An operator's `psql` invocation of apply/rollback uses that login
+but omits `options`, allowing the script to verify TLS before `SET ROLE`.
+Confirm the CA bundle is present at the exact absolute path in each workload
+image/mount and matches the server certificate chain; never place CA private
+keys in the workload. The local exact-client tests establish rejection behavior
+for invalid CA/hostname inputs, but do not establish candidate Azure certificate
+deployment or password authentication. The local role
 tests used host `trust`, not password auth, so they do not verify either
 password. Do not publish the migrator URL to the API app. No password values or
 Key Vault secret values were created, requested, or inspected for this package.
@@ -276,14 +293,14 @@ check before production use.
    candidate admin can grant `CREATE` on the candidate `public` schema and
    create the two roles without system-role changes. Do not grant migrator
    `CREATEROLE`, database ownership, or superuser privileges.
-7. **Client-side TLS verification remains unresolved.** The local Prisma CLI
-   7.10.0 migration test accepted `sslmode=verify-full` with an unrelated or
-   nonexistent `sslrootcert`, while `psql` rejected the unrelated CA. The API's
-   `pg` adapter has not been exercised against a candidate certificate either.
-   Before a candidate connection, verify a supported CA/hostname-checking path
-   for both exact clients, or obtain security approval for a separately
-   validated alternative. PostgreSQL-side `pg_stat_ssl` proves encryption only,
-   not peer identity.
+7. **Candidate TLS deployment remains unverified.** The exact-client local
+   PostgreSQL 17 matrix verifies the supported Prisma CLI strict configuration
+   and the runtime `pg`/Prisma adapter CA/hostname checks. It does not prove
+   that candidate Azure workloads mount the approved CA at the configured
+   absolute path, resolve the canonical private FQDN, or authenticate with
+   their separately provisioned passwords. Verify those from the approved
+   private candidate runner before any candidate apply or migration. PostgreSQL
+   `pg_stat_ssl` proves encryption only, not peer identity.
 8. **Redis in this Bicep is a loopback sidecar.** `REDIS_URL` points to
    `127.0.0.1:6379`; the template's sidecar is not a durable managed Redis
    service. Confirm this ephemeral Redis design is acceptable for the bounded
@@ -375,7 +392,8 @@ server, Key Vault, production database, or user data was accessed.
 | Repeat `bootstrap-roles.sql` | Expected exit 3; it stopped on the existing-role guard. Before/after role attributes and membership output were identical. |
 | Runtime synthetic SQL | INSERT and allowlisted `User.avatar` update/reload succeeded. `User.email` update, `User` delete, public-schema CREATE, and `SET ROLE runtime-group` each failed with permission denied. Effective table-wide User UPDATE, DELETE, TRUNCATE and schema CREATE were false; avatar UPDATE was true. The synthetic row was removed by the local admin. |
 | `rollback.sql`, privilege assertions, then `apply.sql` | Rollback exit 0; runtime object grants were absent while bootstrap schema USAGE remained. Re-apply exit 0 and restored the reviewed grants. |
-| TLS behavior | `psql` with the matching local certificate and `verify-full` connected; with an unrelated CA it failed. Prisma CLI 7.10.0 succeeded with `sslmode=require` when local HBA rejected non-TLS, and failed with `sslmode=disable`; however it also succeeded with an unrelated or nonexistent `sslrootcert` under `verify-full`. See the explicit client-verification blocker above. |
+| VM libpq report | The owner reports that libpq succeeded from the private VM with the matching test hostname/trusted CA and rejected a hostname mismatch. The VM check is recorded as owner-reported; its raw output and certificate material are not included. It is not candidate Azure password-authentication evidence. |
+| Local exact-client TLS matrix | The PostgreSQL 17 CI harness creates a test CA and `DNS:localhost` server certificate. It verifies libpq positive and hostname-mismatch rejection; Prisma CLI 7.10.0 strict-mode positive migration, unrelated-CA rejection, hostname-mismatch rejection, and missing-CA rejection; and `pg` 8.16.3 → PrismaPg 7.10.0 positive query plus unrelated-CA and hostname-mismatch rejection. For failed client checks, PostgreSQL's authenticated-connection event count is unchanged and the candidate migration ledger remains absent. Exact-head CI outcome: **pending for this revision**. |
 
 The local role connections used PostgreSQL `trust` authentication; no password
 was set or tested. The disposable cluster and its evidence are not the Azure
@@ -398,11 +416,14 @@ this Node contract test.
 - [ ] DBA/security reviewer approves the target guards, ownership assumption,
   allowlist, `AppSetting` exposure, and the three narrow DELETE needs.
 - [ ] Candidate owner verifies DB is fresh, empty, private, PostgreSQL 17, and
-  has no real-user data; private hostname TLS verification is tested.
+  has no real-user data; private hostname TLS verification is tested from the
+  approved candidate runner (the VM libpq result above is owner-reported only).
 - [ ] Each of the nine references points to the intended versioned secret in
   exactly the configured API/scanner/migrator vault; each workload identity has
   only its own vault read access.
 - [ ] Runtime and migrator URLs use distinct principals and `sslmode=verify-full`;
+  the migrator URL additionally has `sslaccept=strict` and both point to the
+  mounted CA bundle by absolute `sslrootcert` path;
   no values appear in shell history, process arguments, logs, output, or CI
   artifacts.
 - [ ] Certificate and key pairs match; exact scanner server SAN and EKUs are

@@ -10,6 +10,7 @@ import test from 'node:test';
 const enabled = process.env.SCROLITH_RUN_PRODUCTION_ROLE_PG17 === '1';
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(backendRoot, '..');
+const runtimeTlsProbe = resolve(backendRoot, 'scripts', 'production-postgres-runtime-tls-probe.mjs');
 const postgresScripts = resolve(repositoryRoot, 'deploy', 'postgres');
 const kycCandidateSql = resolve(postgresScripts, 'kyc-candidate-acceptance');
 const defaultSourceSha = '15ca15c9b1ce462a8a140090cf45c0354d762ce6';
@@ -109,6 +110,20 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
   };
   let containerStarted = false;
 
+  const actualClientVersions = {
+    prismaCli: JSON.parse(await readFile(join(backendRoot, 'node_modules', 'prisma', 'package.json'), 'utf8')).version,
+    prismaClient: JSON.parse(await readFile(join(backendRoot, 'node_modules', '@prisma', 'client', 'package.json'), 'utf8')).version,
+    adapterPg: JSON.parse(await readFile(join(backendRoot, 'node_modules', '@prisma', 'adapter-pg', 'package.json'), 'utf8')).version,
+    pg: JSON.parse(await readFile(join(backendRoot, 'node_modules', 'pg', 'package.json'), 'utf8')).version
+  };
+  assert.deepEqual(actualClientVersions, {
+    prismaCli: '7.10.0',
+    prismaClient: '7.10.0',
+    adapterPg: '7.10.0',
+    pg: '8.16.3'
+  }, 'TLS behavior must be tested with the explicitly requested exact installed clients');
+  resultSummary.clientVersions = actualClientVersions;
+
   function run(label, executable, args, options = {}) {
     const started = Date.now();
     const result = spawnSync(executable, args, {
@@ -153,6 +168,38 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     '-f', file
   ]));
   const query = (label, role, sql, database = 'scrolith', startupRole = null) => docker(label, psqlArgs(role, database, ['-A', '-t'], startupRole), { input: sql }).output.trim();
+  function authenticatedConnectionCount() {
+    const result = spawnSync('docker', ['logs', containerName], {
+      encoding: 'utf8', windowsHide: true, timeout: 10000
+    });
+    assert.equal(result.status, 0, 'could not read the task-owned PostgreSQL authentication event count');
+    return (redact(`${result.stdout ?? ''}${result.stderr ?? ''}`).match(/connection authenticated:/g) ?? []).length;
+  }
+
+  function assertTlsFailureBeforeAuthentication(label, result, beforeCount) {
+    assert.match(result.output, /(?:ssl|tls|certificate|hostname|verify|root ca|P1001|reach database)/i,
+      `${label} should report a connection/TLS failure, not a migration or authentication result`);
+    assert.equal(authenticatedConnectionCount(), beforeCount,
+      `${label} must fail TLS before PostgreSQL authenticates a connection`);
+  }
+
+  const makeDatabaseUrl = (principal, database, hostname, parameters) => {
+    const queryString = Object.entries(parameters)
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      .join('&');
+    return `postgresql://${principal}@${hostname}:${hostPort}/${database}?${queryString}`;
+  };
+
+  function assertMigrationLedgerAbsent(label) {
+    const ledger = query(
+      `${label}: verify TLS failure created no migration ledger`,
+      'postgres',
+      `SELECT CASE WHEN to_regclass('public."_prisma_migrations"') IS NULL THEN 'absent' ELSE 'present' END;`,
+      'scrolith_kyc_acceptance_test'
+    );
+    assert.equal(ledger, 'absent', `${label} must stop before Prisma migration work`);
+  }
+
   const expectDenied = (label, sql, expectedText) => {
     const result = docker(label, psqlArgs('scrolith_runtime', 'scrolith'), {
       input: `${sql.replace(/;?\s*$/, ';')}\n`,
@@ -181,14 +228,27 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     resultSummary.postgresImageId = image.output.trim().split(/\s+/)[0];
     assert.match(resultSummary.postgresImageId, /^sha256:[0-9a-f]{64}$/);
 
-    docker('create fresh task-owned PostgreSQL 17 container with loopback-only ephemeral port and tmpfs data', [
+    const tlsSetup = `set -euo pipefail
+mkdir -p /tmp/pg-tls
+openssl genrsa -out /tmp/pg-tls/root.key 2048 >/dev/null 2>&1
+openssl req -x509 -new -key /tmp/pg-tls/root.key -sha256 -days 2 -subj /CN=Scrolith-Disposable-Test-Root -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -out /tmp/pg-tls/root.crt >/dev/null 2>&1
+openssl genrsa -out /tmp/pg-tls/server.key 2048 >/dev/null 2>&1
+openssl req -new -key /tmp/pg-tls/server.key -subj /CN=localhost -out /tmp/pg-tls/server.csr >/dev/null 2>&1
+printf '%s\\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost' > /tmp/pg-tls/server.ext
+openssl x509 -req -in /tmp/pg-tls/server.csr -CA /tmp/pg-tls/root.crt -CAkey /tmp/pg-tls/root.key -CAcreateserial -out /tmp/pg-tls/server.crt -days 2 -sha256 -extfile /tmp/pg-tls/server.ext >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/pg-tls/untrusted.key -out /tmp/pg-tls/untrusted-root.crt -days 2 -sha256 -subj /CN=Scrolith-Disposable-Untrusted-Root >/dev/null 2>&1
+chown postgres:postgres /tmp/pg-tls/server.key /tmp/pg-tls/server.crt
+chmod 600 /tmp/pg-tls/server.key
+chmod 644 /tmp/pg-tls/server.crt /tmp/pg-tls/root.crt /tmp/pg-tls/untrusted-root.crt
+exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg-tls/server.crt -c ssl_key_file=/tmp/pg-tls/server.key -c log_connections=on`;
+
+    docker('create fresh task-owned PostgreSQL 17 container with loopback-only ephemeral port, tmpfs data, and a test-CA server certificate for DNS:localhost', [
       'run', '-d', '--pull=never', '--name', containerName,
       '--label', 'com.scrolith.validation.owner=production-db-role-pg17-20261121',
       '--publish', '127.0.0.1::5432',
       '--tmpfs', '/var/lib/postgresql/data:rw,noexec,nosuid,size=1g',
       '-e', 'POSTGRES_HOST_AUTH_METHOD=trust',
-      '--entrypoint', 'bash', dockerImage, '-c',
-      'openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/pg-server.key -out /tmp/pg-server.crt -days 1 -subj /CN=localhost >/dev/null 2>&1 && chown postgres:postgres /tmp/pg-server.key /tmp/pg-server.crt && chmod 600 /tmp/pg-server.key && exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg-server.crt -c ssl_key_file=/tmp/pg-server.key'
+      '--entrypoint', 'bash', dockerImage, '-c', tlsSetup
     ]);
     containerStarted = true;
 
@@ -197,6 +257,15 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     assert.ok(portMatch, `expected loopback-only mapped PostgreSQL port, received ${mapped.output}`);
     const hostPort = Number(portMatch[1]);
     resultSummary.hostPort = hostPort;
+
+    const trustedCaPath = join(tempRoot, 'pg-test-root.crt');
+    const unrelatedCaPath = join(tempRoot, 'pg-untrusted-root.crt');
+    docker('copy only the disposable public CA certificates out of the task-owned PostgreSQL container', [
+      'cp', `${containerName}:/tmp/pg-tls/root.crt`, trustedCaPath
+    ]);
+    docker('copy the unrelated disposable public CA certificate out of the task-owned PostgreSQL container', [
+      'cp', `${containerName}:/tmp/pg-tls/untrusted-root.crt`, unrelatedCaPath
+    ]);
 
     const waitStart = Date.now();
     let ready = false;
@@ -251,7 +320,11 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
 
     psqlFile('initialize default ACL policy as migrator before Prisma creates schema objects', 'scrolith_migrator', `${normalDir}/scrolith-production-migration-init.sql`, [['bootstrap_admin_role', 'synthetic_bootstrap_admin']]);
 
-    const dbUrl = `postgresql://scrolith_migrator@127.0.0.1:${hostPort}/scrolith?sslmode=require`;
+    const dbUrl = makeDatabaseUrl('scrolith_migrator', 'scrolith', 'localhost', {
+      sslmode: 'verify-full',
+      sslaccept: 'strict',
+      sslrootcert: trustedCaPath
+    });
     const isolatedEnv = {
       PATH: process.env.PATH,
       SYSTEMROOT: process.env.SYSTEMROOT,
@@ -259,6 +332,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
       USERPROFILE: process.env.USERPROFILE,
+      NODE_OPTIONS: '--dns-result-order=ipv4first',
       DATABASE_URL: dbUrl,
       DOTENV_CONFIG_PATH: join(tempRoot, 'empty.env'),
       DOTENV_CONFIG_QUIET: 'true',
@@ -267,6 +341,103 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     await writeFile(isolatedEnv.DOTENV_CONFIG_PATH, '', 'utf8');
     const prismaCli = resolve(backendRoot, 'node_modules', 'prisma', 'build', 'index.js');
     const migrationArgs = [prismaCli, 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'];
+
+    function runPrismaTlsFailure(label, hostname, caPath) {
+      const parameters = {
+        sslmode: 'verify-full',
+        sslaccept: 'strict',
+        options: '-c role=scrolith_kyc_acceptance_migrator'
+      };
+      if (caPath) parameters.sslrootcert = caPath;
+      const env = {
+        ...isolatedEnv,
+        DATABASE_URL: makeDatabaseUrl(
+          'scrolith_kyc_acceptance_migrator_login',
+          'scrolith_kyc_acceptance_test',
+          hostname,
+          parameters
+        )
+      };
+      const authBefore = authenticatedConnectionCount();
+      const failed = run(label, process.execPath, migrationArgs, {
+        cwd: backendRoot, env, timeout: 60000, expectFailure: true
+      });
+      assertTlsFailureBeforeAuthentication(label, failed, authBefore);
+      assertMigrationLedgerAbsent(label);
+    }
+
+    const psqlAuthBefore = authenticatedConnectionCount();
+    const psqlVerified = docker('libpq accepts the matching localhost SAN and trusted test CA', [
+      'exec', '-i', '-e', 'PGSSLMODE=verify-full', '-e', 'PGSSLROOTCERT=/tmp/pg-tls/root.crt',
+      containerName, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-A', '-t',
+      '-h', 'localhost', '-p', '5432', '-U', 'postgres', '-d', 'scrolith_kyc_acceptance_test',
+      '-c', 'SELECT current_database();'
+    ]);
+    assert.equal(psqlVerified.output.trim(), 'scrolith_kyc_acceptance_test');
+    assert.ok(authenticatedConnectionCount() > psqlAuthBefore,
+      'the PostgreSQL log counter must observe the positive libpq authentication before it is used to prove TLS failures stop earlier');
+
+    const psqlBadHostAuthCount = authenticatedConnectionCount();
+    const psqlBadHost = docker('libpq rejects a trusted CA when the connection hostname does not match the server SAN', [
+      'exec', '-i', '-e', 'PGSSLMODE=verify-full', '-e', 'PGSSLROOTCERT=/tmp/pg-tls/root.crt',
+      containerName, 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+      '-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-d', 'scrolith_kyc_acceptance_test',
+      '-c', 'SELECT 1;'
+    ], { expectFailure: true });
+    assert.match(psqlBadHost.output, /certificate|hostname|subject alternative|does not match/i);
+    assert.equal(authenticatedConnectionCount(), psqlBadHostAuthCount,
+      'libpq hostname rejection must occur before PostgreSQL authentication');
+
+    const psqlBadCaAuthCount = authenticatedConnectionCount();
+    const psqlBadCa = docker('libpq rejects the matching hostname when the CA is untrusted', [
+      'exec', '-i', '-e', 'PGSSLMODE=verify-full', '-e', 'PGSSLROOTCERT=/tmp/pg-tls/untrusted-root.crt',
+      containerName, 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+      '-h', 'localhost', '-p', '5432', '-U', 'postgres', '-d', 'scrolith_kyc_acceptance_test',
+      '-c', 'SELECT 1;'
+    ], { expectFailure: true });
+    assert.match(psqlBadCa.output, /certificate|authority|issuer|verify/i);
+    assert.equal(authenticatedConnectionCount(), psqlBadCaAuthCount,
+      'libpq CA rejection must occur before PostgreSQL authentication');
+
+    const runtimeTlsEnv = {
+      ...isolatedEnv,
+      SCROLITH_TLS_EXPECTED_DATABASE: 'scrolith_kyc_acceptance_test'
+    };
+    const runtimeUrl = (hostname, caPath) => makeDatabaseUrl(
+      'scrolith_kyc_acceptance_runtime_login',
+      'scrolith_kyc_acceptance_test',
+      hostname,
+      { sslmode: 'verify-full', sslrootcert: caPath }
+    );
+    const runtimeAccepted = run('exact pg 8.16.3 Pool to PrismaPg 7.10.0 runtime path accepts matching hostname and trusted CA',
+      process.execPath, [runtimeTlsProbe], {
+        cwd: backendRoot,
+        env: { ...runtimeTlsEnv, DATABASE_URL: runtimeUrl('localhost', trustedCaPath) }
+      });
+    assert.equal(runtimeAccepted.output.trim(), 'runtime_tls_probe=accepted');
+
+    for (const [label, hostname, caPath] of [
+      ['runtime Pool to PrismaPg rejects an unrelated CA before authentication', 'localhost', unrelatedCaPath],
+      ['runtime Pool to PrismaPg rejects a hostname mismatch before authentication', '127.0.0.1', trustedCaPath]
+    ]) {
+      const authBefore = authenticatedConnectionCount();
+      const rejected = run(label, process.execPath, [runtimeTlsProbe], {
+        cwd: backendRoot,
+        env: { ...runtimeTlsEnv, DATABASE_URL: runtimeUrl(hostname, caPath) },
+        expectFailure: true
+      });
+      assert.match(rejected.output, /runtime_tls_probe=failed class=tls_rejected/);
+      assertTlsFailureBeforeAuthentication(label, rejected, authBefore);
+      assertMigrationLedgerAbsent(label);
+    }
+
+    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects an unrelated CA with sslaccept=strict before authentication or migration',
+      'localhost', unrelatedCaPath);
+    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects a hostname mismatch with a trusted CA before authentication or migration',
+      '127.0.0.1', trustedCaPath);
+    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects missing sslrootcert with sslaccept=strict before authentication or migration',
+      'localhost', null);
+
     run('apply all Prisma migrations on fresh disposable PostgreSQL 17', process.execPath, migrationArgs, {
       cwd: backendRoot, env: isolatedEnv, timeout: 600000
     });
@@ -278,7 +449,13 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     migrationCount = query('count completed migrations after replay', 'scrolith_migrator', `SELECT count(*)::text FROM public."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;`);
     assert.equal(migrationCount, '143');
 
-    const kycMigrationUrl = `postgresql://scrolith_kyc_acceptance_migrator_login@127.0.0.1:${hostPort}/scrolith_kyc_acceptance_test?sslmode=require&options=-c%20role%3Dscrolith_kyc_acceptance_migrator`;
+    const kycMigrationUrl = makeDatabaseUrl('scrolith_kyc_acceptance_migrator_login',
+      'scrolith_kyc_acceptance_test', 'localhost', {
+        sslmode: 'verify-full',
+        sslaccept: 'strict',
+        sslrootcert: trustedCaPath,
+        options: '-c role=scrolith_kyc_acceptance_migrator'
+      });
     const kycMigrationEnv = { ...isolatedEnv, DATABASE_URL: kycMigrationUrl };
     run('apply all Prisma migrations to the candidate inspection database as its dedicated migrator login/group', process.execPath, migrationArgs, {
       cwd: backendRoot, env: kycMigrationEnv, timeout: 600000
