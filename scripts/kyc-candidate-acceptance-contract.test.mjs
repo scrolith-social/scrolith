@@ -196,7 +196,7 @@ test('runbook states actual source retention behavior and does not claim accepta
   assert.match(runbook, /synthetic validation-only Key Vault names[\s\S]*not a deployable what-if/i);
   assert.match(runbook, /no resource change targeted[\s\S]*rg-scrolith-kyc-private-candidate-20261126/i);
   assert.match(runbook, /OCI archives[\s\S]*were not pushed to[\s\S]*no ACR manifest\s+digest/i);
-  assert.match(runbook, /DNS resolution and TCP 5432 connectivity remain \*\*unverified\*\*/);
+  assert.match(runbook, /candidate DNS\s+resolution and TCP 5432 connectivity remain \*\*unverified\*\*/);
   assert.doesNotMatch(runbook, /No VM\/runner was found|The browser runner\s+does not currently exist/i);
   assert.match(runbook, /scan validated bytes[\s\S]*before creating a KYC document row or writing any Blob/i);
   assert.match(runbook, /kyc\/rejected/);
