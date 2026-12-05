@@ -42,6 +42,18 @@ const redact = (value) => String(value)
   .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[REDACTED_DATABASE_URL]')
   .replace(/((?:password|token|secret)\s*[=:]\s*)[^\s,;]+/gi, '$1[REDACTED]');
 
+function assertKycInspectionIdentityAndTls(output, label) {
+  const row = output.split(/\r?\n/)
+    .find((line) => line.startsWith('scrolith_kyc_acceptance_test|'));
+  assert.ok(row, `${label} must emit the bounded inspection summary`);
+  const [database, login, role, version, tls] = row.split('|');
+  assert.equal(database, 'scrolith_kyc_acceptance_test', `${label} must inspect the candidate database`);
+  assert.equal(login, 'scrolith_kyc_acceptance_migrator_login', `${label} must use the dedicated login`);
+  assert.equal(role, 'scrolith_kyc_acceptance_migrator', `${label} must restore the migrator group before catalog inspection`);
+  assert.match(version, /^17\./, `${label} must report PostgreSQL 17`);
+  assert.equal(tls, 't', `${label} must report that the session used TLS`);
+}
+
 test('production PostgreSQL role bootstrap, migrations, finalization and runtime grants on a fresh PG17 database', {
   skip: enabled ? false : 'set SCROLITH_RUN_PRODUCTION_ROLE_PG17=1 to create a task-owned disposable PostgreSQL 17 container'
 }, async () => {
@@ -223,8 +235,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       { input: kycInspectSql }
     );
     assert.match(freshKycInspection.output, /migration_ledger\|absent\|/);
-    assert.match(freshKycInspection.output, /scrolith_kyc_acceptance_migrator_login\|scrolith_kyc_acceptance_migrator\|PostgreSQL 17\.[^|]*\|t/,
-      'fresh-database inspection verifies TLS as the login, then restores current_user to the migrator group');
+    assertKycInspectionIdentityAndTls(freshKycInspection.output, 'fresh-database inspection');
     assert.doesNotMatch(freshKycInspection.output, /ERROR:/i);
 
     const normalDir = await makeSqlCopy('role-sql-normal');
@@ -294,8 +305,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       { input: kycInspectSql }
     );
     assert.match(migratedKycInspection.output, /migration_ledger\|present\|143\|143\|0\|0/);
-    assert.match(migratedKycInspection.output, /scrolith_kyc_acceptance_migrator_login\|scrolith_kyc_acceptance_migrator\|PostgreSQL 17\.[^|]*\|t/,
-      'migrated-database inspection verifies TLS as the login, then restores current_user to the migrator group');
+    assertKycInspectionIdentityAndTls(migratedKycInspection.output, 'migrated-database inspection');
     assert.doesNotMatch(migratedKycInspection.output, /ERROR:/i);
 
     docker('create a malformed ledger only in the task-owned KYC database to prove unrelated SQL errors are not hidden', psqlArgs('postgres', 'scrolith_kyc_acceptance_test'), {

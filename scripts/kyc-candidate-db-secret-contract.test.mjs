@@ -71,8 +71,12 @@ test('inspect and first-launch preflight are read-only and exact-target guarded'
   assert.match(sql('inspect.sql'), /\\if :kyc_migration_ledger_present[\s\S]*FROM public\."_prisma_migrations"[\s\S]*\\else[\s\S]*'absent'[\s\S]*\\endif/);
   assert.doesNotMatch(inspectBody, /WHEN\s+OTHERS|EXCEPTION\s+WHEN/i, 'inspection must not swallow unrelated SQL errors');
   assert.match(sql('inspect.sql'), /session_user\s*<>\s*'scrolith_kyc_acceptance_migrator_login'[\s\S]*current_user\s*<>\s*'scrolith_kyc_acceptance_migrator'/i);
-  assert.match(sql('inspect.sql'), /SET ROLE NONE;[\s\S]*pg_stat_ssl[\s\S]*SET ROLE scrolith_kyc_acceptance_migrator;/i,
-    'the TLS check must run as the authenticated login, then restore the NOLOGIN migrator role');
+  assert.match(sql('inspect.sql'), /SET ROLE NONE;[\s\S]*pg_stat_ssl[\s\S]*AS kyc_tls_active \\gset[\s\S]*\\if :kyc_tls_active[\s\S]*\\quit 3[\s\S]*SET ROLE scrolith_kyc_acceptance_migrator;/i,
+    'TLS must be captured as the authenticated login, fail closed, then restore the NOLOGIN migrator role');
+  assert.match(sql('inspect.sql'), /:'kyc_tls_active'::boolean AS tls_active/i);
+  const roleCatalogInspection = sql('inspect.sql').split('SET ROLE scrolith_kyc_acceptance_migrator;')[1];
+  assert.doesNotMatch(roleCatalogInspection, /pg_stat_ssl/i,
+    'do not query the login-only TLS statistics row after SET ROLE hides it');
   assert.doesNotMatch(sql('bootstrap-roles.sql'), /GRANT\s+(?:pg_read_all_stats|pg_monitor)\b/i,
     'TLS verification must not broaden catalog visibility with PostgreSQL monitoring roles');
 });

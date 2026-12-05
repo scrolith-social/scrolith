@@ -19,25 +19,26 @@ $guard$;
 
 -- pg_stat_ssl only exposes full details for sessions visible to the current
 -- role. The NOLOGIN migrator group is not the authenticated login, so inspect
--- TLS briefly as session_user, then restore the required least-privilege role.
+-- TLS briefly as session_user, retain only the boolean result in psql, then
+-- restore the required least-privilege role. Do not query pg_stat_ssl again as
+-- the group because that view may hide the authenticated login's session.
 SET ROLE NONE;
-DO $tls_guard$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_stat_ssl
-    WHERE pid = pg_catalog.pg_backend_pid() AND ssl
-  ) THEN
-    RAISE EXCEPTION 'candidate inspection requires a TLS connection';
-  END IF;
-END
-$tls_guard$;
+SELECT COALESCE((
+  SELECT ssl FROM pg_catalog.pg_stat_ssl
+  WHERE pid = pg_catalog.pg_backend_pid()
+), false) AS kyc_tls_active \gset
+\if :kyc_tls_active
+\else
+  \echo ERROR: candidate inspection requires a TLS connection
+  \quit 3
+\endif
 SET ROLE scrolith_kyc_acceptance_migrator;
 
 SELECT current_database() AS database_name,
        session_user AS authenticated_login,
        current_user AS inspection_role,
        current_setting('server_version') AS postgres_version,
-       (SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()) AS tls_active;
+       :'kyc_tls_active'::boolean AS tls_active;
 
 -- Role attributes only; do not query pg_authid or password verifiers.
 SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
