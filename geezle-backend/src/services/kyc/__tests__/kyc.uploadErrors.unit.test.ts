@@ -1,6 +1,19 @@
 import multer from 'multer';
 import { mapKycUploadError } from '../kyc.uploadErrors';
 import { KycValidationError } from '../kyc.validation.service';
+import { KycDecisionError } from '../kyc.decision.service';
+
+jest.mock('../kyc.decision.service', () => ({
+  KycDecisionError: class KycDecisionError extends Error {
+    code: string;
+    status: number;
+    constructor(message: string, code: string, status = 400) {
+      super(message);
+      this.code = code;
+      this.status = status;
+    }
+  }
+}));
 
 describe('kyc.uploadErrors', () => {
   test('maps LIMIT_FILE_SIZE to FILE_TOO_LARGE 400', () => {
@@ -26,6 +39,15 @@ describe('kyc.uploadErrors', () => {
     const mapped = mapKycUploadError(err);
     expect(mapped?.code).toBe('EMPTY_FILE');
     expect(mapped?.status).toBe(400);
+  });
+
+  test('maps decision errors without importing database runtime', () => {
+    const err = new KycDecisionError('Synthetic decision rejection', 'CONSENT_REQUIRED', 403);
+    expect(mapKycUploadError(err)).toEqual({
+      status: 403,
+      code: 'CONSENT_REQUIRED',
+      message: 'Synthetic decision rejection'
+    });
   });
 
   test('maps unavailable private storage to a retryable 503', () => {

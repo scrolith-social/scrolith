@@ -4,9 +4,12 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const WORKLOAD_ACK = 'DEPLOY_KYC_CANDIDATE_WORKLOADS';
+const EXTERNAL_ACR_SCOPE_ACK = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP';
+const EXPECTED_FRONTEND_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const DIGEST_KEYS = [
   'apiImageDigestHex',
   'migratorImageDigestHex',
+  'frontendImageDigestHex',
   'clamAvImageDigestHex',
   'scannerBridgeImageDigestHex',
   'redisImageDigestHex'
@@ -40,8 +43,9 @@ const VAULT_URI_GROUPS = [
   { vaultKey: 'migratorVaultName', uriKeys: ['migratorDatabaseUrlSecretUri'] }
 ];
 const ALLOWED_KEYS = new Set([
-  'deployWorkloads', 'workloadApproval',
+  'deployWorkloads', 'workloadApproval', 'externalAcrScopeApproval',
   'apiVaultName', 'scannerVaultName', 'migratorVaultName',
+  'frontendSourceCommit',
   ...DIGEST_KEYS,
   ...SECRET_URI_KEYS
 ]);
@@ -96,6 +100,14 @@ export function validateCandidateParameters(document) {
 
   if (paramValue(parameters, 'workloadApproval') !== WORKLOAD_ACK) {
     throw new Error('Workload deployment acknowledgment is missing.');
+  }
+
+  if (paramValue(parameters, 'externalAcrScopeApproval') !== EXTERNAL_ACR_SCOPE_ACK) {
+    throw new Error('Explicit cross-resource-group candidate ACR scope approval is required.');
+  }
+
+  if (paramValue(parameters, 'frontendSourceCommit') !== EXPECTED_FRONTEND_SOURCE_COMMIT) {
+    throw new Error('The frontend source commit must match the reviewed PR #201 frontend pin.');
   }
 
   for (const key of DIGEST_KEYS) {
