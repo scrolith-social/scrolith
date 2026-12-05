@@ -223,6 +223,8 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       { input: kycInspectSql }
     );
     assert.match(freshKycInspection.output, /migration_ledger\|absent\|/);
+    assert.match(freshKycInspection.output, /scrolith_kyc_acceptance_migrator_login\|scrolith_kyc_acceptance_migrator\|PostgreSQL 17\.[^|]*\|t/,
+      'fresh-database inspection verifies TLS as the login, then restores current_user to the migrator group');
     assert.doesNotMatch(freshKycInspection.output, /ERROR:/i);
 
     const normalDir = await makeSqlCopy('role-sql-normal');
@@ -292,6 +294,8 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       { input: kycInspectSql }
     );
     assert.match(migratedKycInspection.output, /migration_ledger\|present\|143\|143\|0\|0/);
+    assert.match(migratedKycInspection.output, /scrolith_kyc_acceptance_migrator_login\|scrolith_kyc_acceptance_migrator\|PostgreSQL 17\.[^|]*\|t/,
+      'migrated-database inspection verifies TLS as the login, then restores current_user to the migrator group');
     assert.doesNotMatch(migratedKycInspection.output, /ERROR:/i);
 
     docker('create a malformed ledger only in the task-owned KYC database to prove unrelated SQL errors are not hidden', psqlArgs('postgres', 'scrolith_kyc_acceptance_test'), {

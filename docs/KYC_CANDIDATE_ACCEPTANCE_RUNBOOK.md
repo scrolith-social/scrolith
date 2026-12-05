@@ -364,7 +364,12 @@ were **not run** for this PR.
    group owns and can read `_prisma_migrations`. The runtime login is
    intentionally denied access to that ledger; do not add a runtime grant to
    make inspection succeed. Keep the connection TLS-verified with the
-   canonical PostgreSQL hostname.
+   canonical PostgreSQL hostname. `inspect.sql` briefly switches to the
+   authenticated login to inspect its own `pg_stat_ssl` row, then restores the
+   NOLOGIN migrator group before reading the catalog. Its TLS assertion proves
+   encryption for that session; it does not prove the client validated the
+   server certificate or hostname. The candidate connection must still pass
+   `verify-full` with the approved CA before SQL is run.
 7. Confirm API `/api/health` and `/api/readyz`, frontend route readiness, and
    bridge `/startupz`, `/readyz`, and `/healthz`. Verify the scanner server
    certificate chain, hostname, client certificate rejection/acceptance, that

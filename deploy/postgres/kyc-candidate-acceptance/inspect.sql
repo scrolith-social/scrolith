@@ -10,6 +10,19 @@ BEGIN
      OR current_setting('server_version_num')::integer >= 180000 THEN
     RAISE EXCEPTION 'candidate database must be PostgreSQL 17';
   END IF;
+  IF session_user <> 'scrolith_kyc_acceptance_migrator_login'
+     OR current_user <> 'scrolith_kyc_acceptance_migrator' THEN
+    RAISE EXCEPTION 'candidate inspection requires the migrator login and role';
+  END IF;
+END
+$guard$;
+
+-- pg_stat_ssl only exposes full details for sessions visible to the current
+-- role. The NOLOGIN migrator group is not the authenticated login, so inspect
+-- TLS briefly as session_user, then restore the required least-privilege role.
+SET ROLE NONE;
+DO $tls_guard$
+BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_stat_ssl
     WHERE pid = pg_catalog.pg_backend_pid() AND ssl
@@ -17,7 +30,8 @@ BEGIN
     RAISE EXCEPTION 'candidate inspection requires a TLS connection';
   END IF;
 END
-$guard$;
+$tls_guard$;
+SET ROLE scrolith_kyc_acceptance_migrator;
 
 SELECT current_database() AS database_name,
        session_user AS authenticated_login,

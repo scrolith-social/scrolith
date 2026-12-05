@@ -70,6 +70,11 @@ test('inspect and first-launch preflight are read-only and exact-target guarded'
   assert.match(sql('inspect.sql'), /to_regclass\('public\."_prisma_migrations"'\)[\s\S]*AS kyc_migration_ledger_present \\gset/i);
   assert.match(sql('inspect.sql'), /\\if :kyc_migration_ledger_present[\s\S]*FROM public\."_prisma_migrations"[\s\S]*\\else[\s\S]*'absent'[\s\S]*\\endif/);
   assert.doesNotMatch(inspectBody, /WHEN\s+OTHERS|EXCEPTION\s+WHEN/i, 'inspection must not swallow unrelated SQL errors');
+  assert.match(sql('inspect.sql'), /session_user\s*<>\s*'scrolith_kyc_acceptance_migrator_login'[\s\S]*current_user\s*<>\s*'scrolith_kyc_acceptance_migrator'/i);
+  assert.match(sql('inspect.sql'), /SET ROLE NONE;[\s\S]*pg_stat_ssl[\s\S]*SET ROLE scrolith_kyc_acceptance_migrator;/i,
+    'the TLS check must run as the authenticated login, then restore the NOLOGIN migrator role');
+  assert.doesNotMatch(sql('bootstrap-roles.sql'), /GRANT\s+(?:pg_read_all_stats|pg_monitor)\b/i,
+    'TLS verification must not broaden catalog visibility with PostgreSQL monitoring roles');
 });
 
 test('PG17 CI executes inspect on fresh and migrated databases and proves malformed-ledger SQL errors fail', () => {
