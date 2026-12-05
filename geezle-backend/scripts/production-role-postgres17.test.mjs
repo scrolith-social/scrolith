@@ -110,6 +110,8 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
   };
   let containerStarted = false;
   let hostPort;
+  let mismatchHostsEntry;
+  let mismatchHostsEntryAdded = false;
 
   const actualClientVersions = {
     prismaCli: JSON.parse(await readFile(join(backendRoot, 'node_modules', 'prisma', 'package.json'), 'utf8')).version,
@@ -282,6 +284,26 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     assert.equal(certificatesReady, true,
       'disposable PostgreSQL TLS certificate setup did not finish before the readiness deadline');
 
+    // Use a nonmatching DNS name that resolves to the same loopback listener. A
+    // numeric-IP target does not exercise the DNS SAN check performed for the
+    // canonical Azure-style DNS endpoint, so create a unique temporary alias on
+    // this disposable Linux runner and remove it in finally below.
+    const mismatchHostname = `scrolith-pg17-mismatch-${process.pid}-${Date.now()}.invalid`;
+    mismatchHostsEntry = `127.0.0.1 ${mismatchHostname}`;
+    mismatchHostsEntryAdded = true;
+    const hostsWrite = spawnSync('sudo', ['tee', '-a', '/etc/hosts'], {
+      encoding: 'utf8', input: `${mismatchHostsEntry}\n`, windowsHide: true, timeout: 10000
+    });
+    assert.equal(hostsWrite.status, 0, 'could not add an ephemeral loopback-only TLS mismatch hostname');
+    const hostResolution = spawnSync('getent', ['ahostsv4', mismatchHostname], {
+      encoding: 'utf8', windowsHide: true, timeout: 5000
+    });
+    assert.equal(hostResolution.status, 0, 'the temporary TLS mismatch hostname did not resolve');
+    const resolvedAddresses = [...new Set(hostResolution.stdout.trim().split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/)[0]))];
+    assert.deepEqual(resolvedAddresses, ['127.0.0.1'],
+      'the TLS mismatch hostname must resolve only to the disposable loopback listener');
+
     const trustedCaPath = join(tempRoot, 'pg-test-root.crt');
     const unrelatedCaPath = join(tempRoot, 'pg-untrusted-root.crt');
     docker('copy only the disposable public CA certificates out of the task-owned PostgreSQL container', [
@@ -404,8 +426,9 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     const psqlBadHostAuthCount = authenticatedConnectionCount();
     const psqlBadHost = docker('libpq rejects a trusted CA when the connection hostname does not match the server SAN', [
       'exec', '-i', '-e', 'PGSSLMODE=verify-full', '-e', 'PGSSLROOTCERT=/tmp/pg-tls/root.crt',
+      '-e', 'PGHOSTADDR=127.0.0.1',
       containerName, 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
-      '-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-d', 'scrolith_kyc_acceptance_test',
+      '-h', mismatchHostname, '-p', '5432', '-U', 'postgres', '-d', 'scrolith_kyc_acceptance_test',
       '-c', 'SELECT 1;'
     ], { expectFailure: true });
     assert.match(psqlBadHost.output, /certificate|hostname|subject alternative|does not match/i);
@@ -442,7 +465,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
 
     for (const [label, hostname, caPath] of [
       ['runtime Pool to PrismaPg rejects an unrelated CA before authentication', 'localhost', unrelatedCaPath],
-      ['runtime Pool to PrismaPg rejects a hostname mismatch before authentication', '127.0.0.1', trustedCaPath]
+      ['runtime Pool to PrismaPg rejects a DNS hostname mismatch before authentication', mismatchHostname, trustedCaPath]
     ]) {
       const authBefore = authenticatedConnectionCount();
       const rejected = run(label, process.execPath, [runtimeTlsProbe], {
@@ -458,7 +481,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     runPrismaTlsFailure('Prisma CLI 7.10.0 rejects an unrelated CA with sslaccept=strict before authentication or migration',
       'localhost', unrelatedCaPath);
     runPrismaTlsFailure('Prisma CLI 7.10.0 rejects a hostname mismatch with a trusted CA before authentication or migration',
-      '127.0.0.1', trustedCaPath);
+      mismatchHostname, trustedCaPath);
     runPrismaTlsFailure('Prisma CLI 7.10.0 rejects missing sslrootcert with sslaccept=strict before authentication or migration',
       'localhost', null);
 
@@ -1124,6 +1147,22 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
         resultSummary.cleanupFailure = 'container existed but task ownership label did not match; left untouched';
       }
     }
+    if (mismatchHostsEntryAdded && mismatchHostsEntry) {
+      const removeHostsEntry = spawnSync('sudo', ['python3', '-c', [
+        'import pathlib, sys',
+        'path = pathlib.Path("/etc/hosts")',
+        'entry = sys.argv[1]',
+        'lines = path.read_text().splitlines()',
+        'filtered = [line for line in lines if line != entry]',
+        'if filtered != lines: path.write_text("\\n".join(filtered) + "\\n")'
+      ].join('; '), mismatchHostsEntry], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      const remainingHostsEntry = spawnSync('sudo', ['grep', '-F', '-x', mismatchHostsEntry, '/etc/hosts'], {
+        encoding: 'utf8', windowsHide: true, timeout: 5000
+      });
+      if (removeHostsEntry.status !== 0 || remainingHostsEntry.status !== 1) {
+        resultSummary.cleanupFailure ??= 'temporary TLS mismatch hostname could not be confirmed removed from the ephemeral runner';
+      }
+    }
     await rm(tempRoot, { recursive: true, force: true });
     const logPath = join(evidenceRoot, `pg17-role-validation-${runId}.log`);
     const summaryPath = join(evidenceRoot, `pg17-role-validation-${runId}.json`);
@@ -1133,4 +1172,5 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
   }
 
   assert.equal(containerStarted, true, 'task-owned local PostgreSQL container was created for the run');
+  assert.equal(resultSummary.cleanupFailure, undefined, 'task-owned disposable resources must be cleaned up');
 });

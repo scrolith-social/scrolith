@@ -156,15 +156,19 @@ its [PostgreSQL SSL configuration](https://www.prisma.io/docs/orm/v6/overview/da
 The new exact-client PostgreSQL 17 test exercises Prisma CLI `7.10.0`,
 `pg` `8.16.3`, and `@prisma/adapter-pg` `7.10.0` against a disposable server
 with a test CA and a certificate whose only DNS SAN is `localhost`. It checks
-matching-host/trusted-CA success; unrelated-CA and IP-hostname mismatch
+matching-host/trusted-CA success; unrelated-CA and DNS-hostname mismatch
 rejection for both Prisma Migrate and the runtime `Pool` → `PrismaPg` query
 path; and missing `sslrootcert` rejection for Prisma CLI with
 `sslaccept=strict`. It also checks that each rejected attempt adds no
 PostgreSQL authentication event and creates no migration ledger. The exact
-head CI result is recorded in the validation section below. This test uses
-local PostgreSQL `trust` authentication only; it does not set or test a
-password and does not verify Azure Flexible Server or candidate Key Vault
-configuration.
+head CI result is recorded in the validation section below. The negative DNS
+name is mapped only to the disposable loopback listener for the test and is
+removed from the ephemeral runner during cleanup. libpq uses `hostaddr` for
+loopback transport while retaining the incorrect DNS `host` for `verify-full`.
+This avoids treating a numeric-IP hostname case as evidence for the DNS SAN
+check. This test uses local PostgreSQL `trust` authentication only; it does not
+set or test a password and does not verify Azure Flexible Server or candidate
+Key Vault configuration.
 
 For operator-run `apply.sql` and `rollback.sql`, connect with `psql` as the
 migrator login using the canonical host and `sslmode=verify-full` with the

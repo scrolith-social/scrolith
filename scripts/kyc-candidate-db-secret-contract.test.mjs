@@ -250,6 +250,20 @@ test('the PostgreSQL 17 TLS matrix pins and exercises the requested Prisma and n
   assert.match(integration, /runPrismaTlsFailure\([^\n]*\n[^\n]*unrelatedCaPath/);
   assert.match(integration, /runPrismaTlsFailure\([^\n]*missing sslrootcert/);
   assert.match(integration, /hostname mismatch with a trusted CA/);
+  assert.match(integration, /const mismatchHostname = `scrolith-pg17-mismatch-/);
+  assert.match(integration, /mismatchHostsEntry = `127\.0\.0\.1 \$\{mismatchHostname\}`/);
+  assert.match(integration, /spawnSync\('sudo', \['tee', '-a', '\/etc\/hosts'\]/,
+    'the negative hostname must be a unique ephemeral loopback alias on the test runner');
+  assert.match(integration, /getent', \['ahostsv4', mismatchHostname\]/);
+  assert.match(integration, /assert\.deepEqual\(resolvedAddresses, \['127\.0\.0\.1'\]/);
+  assert.match(integration, /'PGHOSTADDR=127\.0\.0\.1'/,
+    'libpq must connect over loopback while retaining the wrong DNS hostname for verify-full');
+  assert.match(integration, /runPrismaTlsFailure\([^\n]*hostname mismatch with a trusted CA[^\n]*\n\s*mismatchHostname/);
+  assert.match(integration, /\['runtime Pool to PrismaPg rejects a DNS hostname mismatch before authentication', mismatchHostname/);
+  assert.match(integration, /if \(mismatchHostsEntryAdded && mismatchHostsEntry\)[\s\S]*?remainingHostsEntry\.status !== 1/,
+    'the unique runner hostname alias must be removed and verified absent during cleanup');
+  assert.match(integration, /resultSummary\.cleanupFailure, undefined/,
+    'the PostgreSQL harness must fail if disposable resources or its host alias are not cleaned up');
   assert.match(integration, /assertTlsFailureBeforeAuthentication/);
   assert.match(integration, /assertMigrationLedgerAbsent/);
   assert.match(integration, /let hostPort;/);
