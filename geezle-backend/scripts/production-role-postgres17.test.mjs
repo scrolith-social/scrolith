@@ -124,8 +124,10 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
 
   const docker = (label, args, options = {}) => run(label, 'docker', args, options);
   const execDocker = (label, args, options = {}) => docker(label, ['exec', ...args], options);
-  const psqlArgs = (role, database, more = []) => [
-    'exec', '-i', '-e', 'PGSSLMODE=require', containerName,
+  const psqlArgs = (role, database, more = [], startupRole = null) => [
+    'exec', '-i', '-e', 'PGSSLMODE=require',
+    ...(startupRole ? ['-e', `PGOPTIONS=-c role=${startupRole}`] : []),
+    containerName,
     'psql', '-X', '-v', 'ON_ERROR_STOP=1',
     '-v', 'SCROLITH_PRODUCTION_CHANGE_APPROVED=true',
     '-v', `expected_server_fqdn=${expectedFqdn}`,
@@ -138,7 +140,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     ...vars.flatMap(([key, value]) => ['-v', `${key}=${value}`]),
     '-f', file
   ]));
-  const query = (label, role, sql, database = 'scrolith') => docker(label, psqlArgs(role, database, ['-A', '-t']), { input: sql }).output.trim();
+  const query = (label, role, sql, database = 'scrolith', startupRole = null) => docker(label, psqlArgs(role, database, ['-A', '-t'], startupRole), { input: sql }).output.trim();
   const expectDenied = (label, sql, expectedText) => {
     const result = docker(label, psqlArgs('scrolith_runtime', 'scrolith'), {
       input: `${sql.replace(/;?\s*$/, ';')}\n`,
@@ -216,15 +218,12 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
       input: kycBootstrapSql
     });
     const freshKycInspection = docker(
-      'run actual KYC inspection against a fresh pre-migration database with ON_ERROR_STOP',
-      psqlArgs('scrolith_kyc_acceptance_runtime_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|']),
+      'run actual KYC inspection as the candidate migrator login against a fresh pre-migration database with ON_ERROR_STOP',
+      psqlArgs('scrolith_kyc_acceptance_migrator_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|'], 'scrolith_kyc_acceptance_migrator'),
       { input: kycInspectSql }
     );
     assert.match(freshKycInspection.output, /migration_ledger\|absent\|/);
     assert.doesNotMatch(freshKycInspection.output, /ERROR:/i);
-    docker('drop only the task-owned fresh KYC inspection database before creating its migrated counterpart', psqlArgs('postgres', 'postgres'), {
-      input: 'DROP DATABASE scrolith_kyc_acceptance_test;\n'
-    });
 
     const normalDir = await makeSqlCopy('role-sql-normal');
     const bootstrap = psqlFile('production role bootstrap as synthetic Flexible Server administrator over TLS', 'synthetic_bootstrap_admin', `${normalDir}/scrolith-production-role-bootstrap.sql`);
@@ -266,23 +265,41 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     migrationCount = query('count completed migrations after replay', 'scrolith_migrator', `SELECT count(*)::text FROM public."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;`);
     assert.equal(migrationCount, '143');
 
-    docker('clone the fully migrated synthetic schema into the exact KYC inspection target database', psqlArgs('postgres', 'postgres'), {
-      input: `CREATE DATABASE scrolith_kyc_acceptance_test TEMPLATE scrolith OWNER synthetic_bootstrap_admin;\nGRANT CONNECT ON DATABASE scrolith_kyc_acceptance_test TO scrolith_kyc_acceptance_runtime_login;\n`
+    const kycMigrationUrl = `postgresql://scrolith_kyc_acceptance_migrator_login@127.0.0.1:${hostPort}/scrolith_kyc_acceptance_test?sslmode=require&options=-c%20role%3Dscrolith_kyc_acceptance_migrator`;
+    const kycMigrationEnv = { ...isolatedEnv, DATABASE_URL: kycMigrationUrl };
+    run('apply all Prisma migrations to the candidate inspection database as its dedicated migrator login/group', process.execPath, migrationArgs, {
+      cwd: backendRoot, env: kycMigrationEnv, timeout: 600000
     });
+    const candidateMigrationCount = query(
+      'verify candidate migration login owns and can inspect all 143 completed migrations',
+      'scrolith_kyc_acceptance_migrator_login',
+      `SELECT count(*)::text FROM public."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;`,
+      'scrolith_kyc_acceptance_test',
+      'scrolith_kyc_acceptance_migrator'
+    );
+    assert.equal(candidateMigrationCount, '143');
+
+    const runtimeLedgerRead = docker(
+      'confirm candidate runtime cannot read the protected migration ledger',
+      psqlArgs('scrolith_kyc_acceptance_runtime_login', 'scrolith_kyc_acceptance_test', ['-A', '-t']),
+      { input: `SELECT count(*) FROM public."_prisma_migrations";\n`, expectFailure: true }
+    );
+    assert.match(runtimeLedgerRead.output, /permission denied for table _prisma_migrations/i);
+
     const migratedKycInspection = docker(
-      'run actual KYC inspection against the migrated PostgreSQL 17 database with ON_ERROR_STOP',
-      psqlArgs('scrolith_kyc_acceptance_runtime_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|']),
+      'run actual KYC inspection as the candidate migrator login against the migrated PostgreSQL 17 database with ON_ERROR_STOP',
+      psqlArgs('scrolith_kyc_acceptance_migrator_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|'], 'scrolith_kyc_acceptance_migrator'),
       { input: kycInspectSql }
     );
     assert.match(migratedKycInspection.output, /migration_ledger\|present\|143\|143\|0\|0/);
     assert.doesNotMatch(migratedKycInspection.output, /ERROR:/i);
 
-    docker('create a malformed ledger only in the disposable KYC clone to prove unrelated SQL errors are not hidden', psqlArgs('postgres', 'scrolith_kyc_acceptance_test'), {
-      input: 'DROP TABLE public."_prisma_migrations";\nCREATE TABLE public."_prisma_migrations" (id text);\n'
+    docker('create a malformed ledger only in the task-owned KYC database to prove unrelated SQL errors are not hidden', psqlArgs('postgres', 'scrolith_kyc_acceptance_test'), {
+      input: 'DROP TABLE public."_prisma_migrations";\nCREATE TABLE public."_prisma_migrations" (id text);\nALTER TABLE public."_prisma_migrations" OWNER TO scrolith_kyc_acceptance_migrator;\n'
     });
     const malformedKycInspection = docker(
       'confirm KYC inspection stops on a malformed present ledger under ON_ERROR_STOP',
-      psqlArgs('scrolith_kyc_acceptance_runtime_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|']),
+      psqlArgs('scrolith_kyc_acceptance_migrator_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|'], 'scrolith_kyc_acceptance_migrator'),
       { input: kycInspectSql, expectFailure: true }
     );
     assert.match(malformedKycInspection.output, /column .*finished_at.* does not exist/i);

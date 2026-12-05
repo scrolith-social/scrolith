@@ -75,9 +75,13 @@ test('inspect and first-launch preflight are read-only and exact-target guarded'
 test('PG17 CI executes inspect on fresh and migrated databases and proves malformed-ledger SQL errors fail', () => {
   const harness = read('geezle-backend/scripts/production-role-postgres17.test.mjs');
   assert.match(harness, /kycCandidateSql[\s\S]*bootstrap-roles\.sql[\s\S]*inspect\.sql/);
-  assert.match(harness, /run actual KYC inspection against a fresh pre-migration database with ON_ERROR_STOP/);
+  assert.match(harness, /run actual KYC inspection as the candidate migrator login against a fresh pre-migration database with ON_ERROR_STOP/);
   assert.match(harness, /migration_ledger\\\|absent\\\|/);
-  assert.match(harness, /run actual KYC inspection against the migrated PostgreSQL 17 database with ON_ERROR_STOP/);
+  assert.match(harness, /apply all Prisma migrations to the candidate inspection database as its dedicated migrator login\/group/);
+  assert.match(harness, /PGOPTIONS=-c role=\$\{startupRole\}/);
+  assert.match(harness, /confirm candidate runtime cannot read the protected migration ledger/);
+  assert.match(harness, /permission denied for table _prisma_migrations/i);
+  assert.match(harness, /run actual KYC inspection as the candidate migrator login against the migrated PostgreSQL 17 database with ON_ERROR_STOP/);
   assert.match(harness, /migration_ledger\\\|present\\\|143\\\|143\\\|0\\\|0/);
   assert.match(harness, /confirm KYC inspection stops on a malformed present ledger under ON_ERROR_STOP/);
   assert.match(harness, /expectFailure:\s*true/);

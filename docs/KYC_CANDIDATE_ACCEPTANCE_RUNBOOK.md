@@ -358,6 +358,13 @@ were **not run** for this PR.
    job is manual and has no retries. Record its immutable image digest, output
    exit status, migration ledger count, and final grants without recording a
    connection string or user row.
+   The read-only `inspect.sql` ledger report must use the candidate migrator
+   login with its versioned connection's startup option
+   `options=-c role=scrolith_kyc_acceptance_migrator`, so the NOLOGIN migrator
+   group owns and can read `_prisma_migrations`. The runtime login is
+   intentionally denied access to that ledger; do not add a runtime grant to
+   make inspection succeed. Keep the connection TLS-verified with the
+   canonical PostgreSQL hostname.
 7. Confirm API `/api/health` and `/api/readyz`, frontend route readiness, and
    bridge `/startupz`, `/readyz`, and `/healthz`. Verify the scanner server
    certificate chain, hostname, client certificate rejection/acceptance, that
