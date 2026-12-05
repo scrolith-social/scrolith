@@ -122,11 +122,13 @@ export async function uploadBufferToBlob(params: {
   buffer: Buffer;
   contentType: string;
   fileName: string;
+  abortSignal?: AbortSignal;
 }) {
   const container = getContainerClient();
   const blobName = normalizeBlobName(params.fileName);
   await container.getBlockBlobClient(blobName).uploadData(params.buffer, {
-    blobHTTPHeaders: { blobContentType: params.contentType || 'application/octet-stream' }
+    blobHTTPHeaders: { blobContentType: params.contentType || 'application/octet-stream' },
+    abortSignal: params.abortSignal
   });
   return getBlobUrl(blobName);
 }
@@ -149,11 +151,11 @@ export async function uploadStreamToBlob(params: {
   return { blobName, url: getBlobUrl(blobName) };
 }
 
-export async function deleteBlobByName(blobName?: string | null) {
+export async function deleteBlobByName(blobName?: string | null, abortSignal?: AbortSignal) {
   if (!blobName) return;
   const container = getContainerClient();
   const normalized = normalizeBlobName(blobName);
-  await container.deleteBlob(normalized, { deleteSnapshots: 'include' });
+  await container.deleteBlob(normalized, { deleteSnapshots: 'include', abortSignal });
 }
 
 export async function blobExistsByName(blobName: string) {

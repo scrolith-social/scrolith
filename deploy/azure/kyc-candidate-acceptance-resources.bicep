@@ -9,6 +9,9 @@ targetScope = 'resourceGroup'
 @description('Create the candidate API, frontend, private scanner, and manual migrator job. Leave false for the first infrastructure/secrets phase.')
 param deployWorkloads bool = false
 
+@description('Separate acknowledgment required before a role assignment is created in the candidate ACR resource group.')
+param externalAcrScopeApproval string = ''
+
 @description('Required workload-deployment acknowledgment string.')
 param workloadApproval string = ''
 
@@ -32,6 +35,17 @@ param apiImageDigestHex string = ''
 
 @description('SHA-256 hex digest for the reviewed PostgreSQL migrator image built from this root source.')
 param migratorImageDigestHex string = ''
+
+@description('SHA-256 hex digest for the reviewed candidate frontend image built from the pinned PR #201 frontend source.')
+@maxLength(64)
+param frontendImageDigestHex string = ''
+
+@description('Exact geezle submodule commit used to build the candidate frontend image. Only PR #201 source is accepted.')
+@allowed([
+  ''
+  '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+])
+param frontendSourceCommit string = ''
 
 @description('SHA-256 hex digest for the reviewed ClamAV image mirrored into the candidate ACR.')
 param clamAvImageDigestHex string = ''
@@ -87,7 +101,8 @@ var migratorIdentityName = 'id-kyc-pr179-migrator-accept'
 var acrPullIdentityName = 'id-kyc-pr179-acr-pull-accept'
 var candidateDatabaseName = 'scrolith_kyc_acceptance_test'
 var candidateBlobContainerName = 'kyc-acceptance-20261201'
-var frontendImage = 'scrolithkyccand20261126.azurecr.io/scrolith/kyc-frontend-candidate@sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f'
+var frontendImage = '${acrLoginServer}/scrolith/kyc-frontend-candidate@sha256:${frontendImageDigestHex}'
+var expectedFrontendSourceCommit = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
 var acrLoginServer = 'scrolithkyccand20261126.azurecr.io'
 var apiImage = '${acrLoginServer}/scrolith/kyc-api@sha256:${apiImageDigestHex}'
 var migratorImage = '${acrLoginServer}/scrolith/kyc-migrator@sha256:${migratorImageDigestHex}'
@@ -97,9 +112,11 @@ var redisImage = '${acrLoginServer}/scrolith/kyc-redis@sha256:${redisImageDigest
 var frontendOrigin = 'https://${frontendAppName}.${environment.properties.defaultDomain}'
 var apiOrigin = 'https://${apiAppName}.${environment.properties.defaultDomain}'
 var scannerTlsServerName = '${scannerAppName}.internal.${environment.properties.defaultDomain}'
-var workloadImageInputsPresent = length(apiImageDigestHex) == 64 && length(migratorImageDigestHex) == 64 && length(clamAvImageDigestHex) == 64 && length(scannerBridgeImageDigestHex) == 64 && length(redisImageDigestHex) == 64
+var workloadImageInputsPresent = length(apiImageDigestHex) == 64 && length(migratorImageDigestHex) == 64 && length(frontendImageDigestHex) == 64 && frontendSourceCommit == expectedFrontendSourceCommit && length(clamAvImageDigestHex) == 64 && length(scannerBridgeImageDigestHex) == 64 && length(redisImageDigestHex) == 64
 var workloadSecretUrisPresent = startsWith(runtimeDatabaseUrlSecretUri, 'https://') && contains(runtimeDatabaseUrlSecretUri, '/secrets/') && startsWith(jwtSecretUri, 'https://') && contains(jwtSecretUri, '/secrets/') && startsWith(scannerClientCaSecretUri, 'https://') && contains(scannerClientCaSecretUri, '/secrets/') && startsWith(scannerClientCertificateSecretUri, 'https://') && contains(scannerClientCertificateSecretUri, '/secrets/') && startsWith(scannerClientPrivateKeySecretUri, 'https://') && contains(scannerClientPrivateKeySecretUri, '/secrets/') && startsWith(scannerServerCertificateSecretUri, 'https://') && contains(scannerServerCertificateSecretUri, '/secrets/') && startsWith(scannerServerPrivateKeySecretUri, 'https://') && contains(scannerServerPrivateKeySecretUri, '/secrets/') && startsWith(scannerClientAuthoritySecretUri, 'https://') && contains(scannerClientAuthoritySecretUri, '/secrets/') && startsWith(migratorDatabaseUrlSecretUri, 'https://') && contains(migratorDatabaseUrlSecretUri, '/secrets/')
-var workloadDeploymentEnabled = deployWorkloads && workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS' && workloadImageInputsPresent && workloadSecretUrisPresent
+var externalAcrScopeApprovalRequired = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP'
+var externalAcrScopeApproved = externalAcrScopeApproval == externalAcrScopeApprovalRequired
+var workloadDeploymentEnabled = deployWorkloads && workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS' && externalAcrScopeApproved && workloadImageInputsPresent && workloadSecretUrisPresent
 var keyVaultSecretsUserRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
 var blobDataContributorRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
 
@@ -374,7 +391,7 @@ resource migratorVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-
   }
 }
 
-module candidateAcrPull 'kyc-candidate-acr-pull.bicep' = {
+module candidateAcrPull 'kyc-candidate-acr-pull.bicep' = if (workloadDeploymentEnabled && externalAcrScopeApproved) {
   name: 'kyc-candidate-acr-pull'
   scope: resourceGroup(candidateAcrResourceGroupName)
   params: {

@@ -1,0 +1,418 @@
+# KYC candidate database and secret readiness package
+
+**Status: draft for independent review; no Azure/candidate execution authorized.**
+This package does not
+authorize Azure changes, Key Vault writes, database connections, migrations,
+role changes, workload deployment, or publication. No Azure or candidate-server
+state was queried. The SQL and migration flow were exercised only against a
+separate task-owned local PostgreSQL 17.6 cluster with synthetic schema/data;
+its local authentication used `trust`, so password authentication was not
+tested.
+
+## Scope and source pins
+
+This package is limited to the candidate acceptance environment and synthetic
+data:
+
+| Item | Reviewed value |
+| --- | --- |
+| Root source | `18b574e454f6d48e4eb7c79656a87d822bef3c5b` |
+| Frontend gitlink | `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e` |
+| Candidate PostgreSQL server | `scrolithkycpg179sea27` |
+| Candidate database | `scrolith_kyc_acceptance_test` |
+| Expected server FQDN | `scrolithkycpg179sea27.postgres.database.azure.com` |
+| Expected port/version | `5432` / PostgreSQL 17 |
+| Candidate roles | `scrolith_kyc_acceptance_runtime` / `_migrator` groups plus dedicated `_runtime_login` / `_migrator_login` principals |
+
+The source pins match the candidate pins recorded by the [KYC candidate
+acceptance runbook](https://github.com/scrolith-social/scrolith/blob/main/docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md).
+The runbook reports workload deployment and authenticated acceptance as not
+yet approved/passed. This review does not verify that the named database exists,
+is empty, or is reachable. Stop if a read-only owner check finds a different
+server/database, unexpected schema objects, or non-synthetic data.
+
+## Runtime and migrator permissions
+
+The application is the full Express API, not a separately compiled KYC-only
+service. These grants are an acceptance-scope proposal, not a complete role
+policy for every route in the backend. The candidate database must contain
+only synthetic accounts, synthetic KYC metadata, and test uploads. Database
+privileges do not provide per-user row isolation.
+
+### Proposed matrix
+
+| Object | Runtime SELECT | Runtime INSERT | Runtime UPDATE | Runtime DELETE | Basis/limit |
+| --- | --- | --- | --- | --- | --- |
+| `User` | Table-level | Columns: `id,email,name,passwordHash,role,isActive,kycStatus,followOnboardingRequired,followOnboardingCompletedAt,updatedAt` | Columns: `lastLoginAt,kycStatus,isVerified,avatar,profilePhotoFileId,updatedAt` | None | Signup, auth, login timestamp, KYC state, and profile photo. `findUnique` on signup and Prisma create/update return full rows; table SELECT exposes every candidate User column, including password/MFA/session fields. Only synthetic rows may exist. |
+| `StaffUser`, `StaffRole` | Table-level | None | None | None | Login guard performs a staff lookup and includes role state. This is needed only for login acceptance; it does not grant access to staff-permission writes. |
+| `AuthSession` | Table-level | Columns: `id,userId,tokenIdHash,expiresAt` | Columns: `revokedAt,revokeReason` | Table-level | Issue/resolve/revoke the browser session and prune expired sessions. DELETE is limited to this auth-session table, not users or KYC history. |
+| `OAuthExchangeCode` | Column `expiresAt` | None | None | Table-level | The server's periodic expiry cleanup issues `deleteMany` by `expiresAt`; social-login issuance/consumption is outside this acceptance flow. Table DELETE is not row-limited by PostgreSQL grants. |
+| `AuthAuditLog` | Table-level | Columns: `id,userId,email,event,ip,userAgent,meta` | None | None | Auth audit create returns a Prisma row. Synthetic-only database. |
+| `KYCSubmission` | Table-level | Columns: `id,userId,status,personalInfo,consentPolicyVersion,consentAcceptedAt,resubmissionCount` | Columns: `personalInfo,status,rejectionReason,decisionReasonCode,consentPolicyVersion,consentAcceptedAt,resubmissionCount,updatedAt` | None | User submission and resubmission. No hard-delete grant. |
+| `KYCDocument` | Table-level | Columns: `id,submissionId,userId,type,fileId,fileUrl,status,rejectionReason,purpose,storageClass,objectKey,quarantineObjectKey,quarantineStatus,scanStatus,scanEngine,scanDefinitionVersion,scannedAt,normalizedAt,sha256,contentType,sizeBytes,originalFilenameSanitized,metadataStripped,visibility,promotedAt,width,height,updatedAt` | Columns: `submissionId,type,fileUrl,status,rejectionReason,purpose,storageClass,objectKey,quarantineObjectKey,quarantineStatus,scanStatus,scanEngine,scanDefinitionVersion,scannedAt,normalizedAt,sha256,contentType,sizeBytes,originalFilenameSanitized,metadataStripped,visibility,promotedAt,width,height,updatedAt` | None | Reserve/retry, scan-before-persist, quarantine/promote, reload and response paths. KYC document rows cannot be deleted by runtime. |
+| `KYCConsent` | Table-level | Columns: `id,userId,submissionId,policyVersion,purpose,acceptedAt,sourceSurface` | None | None | Append consent evidence. SELECT is needed for Prisma create-returning; it allows reads of all candidate consent rows. |
+| `KYCAuditEvent` | Table-level | Columns: `id,submissionId,documentId,actorType,actorId,actorUserId,action,reasonCode,priorState,resultingState,correlationId,serviceIdentity,metadata` | None | None | `kyc.audit.service.ts` returns the created row. Append-only application path; no update/delete grant. |
+| `AppSetting` | Table-level | None | None | None | `loadFormConfig()` uses `findUnique` for a KYC scope but PostgreSQL grants cannot restrict access to that row. The candidate DB must have no unrelated settings; a dedicated settings relation/RLS or narrower application query is needed before reusing this pattern with non-synthetic data. The code falls back to defaults on read errors, so acceptance must confirm the active policy/config explicitly. |
+| `files` | Table-level | Columns: `id,owner_id,ownerRole,filename,original_name,mime_type,size,url,storage_key,storage_provider,thumbnail_url,width,height,duration,visibility,created_at` | Column `visibility` | None | Profile-photo file persistence and profile binding. Table SELECT exposes all candidate file metadata. No KYC object URL is returned by the KYC API; KYC blobs remain private. |
+| `FileUsage` | Table-level | Columns: `id,fileId,usageType,usageId,label` | None | Table-level | Profile photo usage replacement calls `deleteMany` then creates associations. DELETE is on association rows only; it is not a row-limited grant. |
+| Other application tables | None in this proposal | None | None | None | If browser/network activity needs another relation, stop and extend the reviewed matrix. Do not use schema-wide grants to make the full API appear healthy. |
+
+All runtime table-level SELECT grants above are deliberately limited to a fresh
+candidate database containing synthetic data. They are broader than a
+production least-privilege policy because the present Prisma paths issue
+full-row reads/`RETURNING`. Before any database with non-synthetic information
+is used, refactor those paths to explicit projections and isolate KYC
+configuration from `AppSetting`, or approve a separately reviewed design.
+
+The `scrolith_kyc_acceptance_runtime` group role receives `CONNECT`, `USAGE` on
+`public`, and the object privileges in the matrix. It remains `NOLOGIN`,
+`INHERIT`, `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`.
+The separate `scrolith_kyc_acceptance_runtime_login` principal is `LOGIN
+INHERIT` with no elevated attributes. Its only role membership is the runtime
+group, explicitly `INHERIT TRUE, SET FALSE, ADMIN FALSE`: it inherits runtime
+object grants but cannot `SET ROLE` to the group. This principal has no table
+ownership, KYC/User/File DELETE, TRUNCATE, schema CREATE, or migration-ledger
+write permission.
+
+The `scrolith_kyc_acceptance_migrator` group role remains `NOLOGIN INHERIT` and
+receives `CONNECT`, `USAGE`, and `CREATE` on `public`; it is not a database
+owner and has no CREATEROLE, CREATEDB, SUPERUSER, REPLICATION, BYPASSRLS, or
+membership grants. The separate `scrolith_kyc_acceptance_migrator_login`
+principal is `LOGIN NOINHERIT`, has no elevated attributes, and receives only
+direct `CONNECT` on the database plus membership in the migrator group with
+`INHERIT FALSE, SET TRUE, ADMIN FALSE`. The direct CONNECT grant is necessary
+because the login cannot inherit it before the connection-start role setting is
+applied. The migrator `DATABASE_URL` must name this login principal and include
+the startup parameter `options=-c%20role%3Dscrolith_kyc_acceptance_migrator`.
+The setting is URL-encoded; PostgreSQL then keeps `session_user` as the login
+principal and sets `current_user` to the NOLOGIN group for the session. Prisma
+Migrate creates objects as the effective `current_user`, so the migration
+objects and ledger are owned by the migrator group, not by the login principal.
+`apply.sql` and `rollback.sql` first verify the exact database, direct login
+identity, and that login's own TLS status; they then issue `SET ROLE` and verify
+that `session_user` remains the login while `current_user` is the group.
+PostgreSQL documents the distinction between inherited privileges and `SET ROLE`, and
+Prisma documents its PostgreSQL connection URL `options` parameter. See the
+[PostgreSQL 17 role membership documentation](https://www.postgresql.org/docs/17/role-membership.html),
+[PostgreSQL 17 SET ROLE documentation](https://www.postgresql.org/docs/17/sql-set-role.html),
+and [Prisma PostgreSQL connection URL reference](https://docs.prisma.io/docs/orm/v6/overview/databases/postgresql).
+
+The pinned source has 143 Prisma migration directories. Static inspection found no migration
+creating a database, role, extension, sequence, `SERIAL`, identity column, or
+`nextval`; the `AppSetting` migration creates a function and trigger. Migration
+objects and `_prisma_migrations` are expected to be owned by the migrator that
+creates them. Do not mass-transfer ownership of existing objects. Azure
+Database for PostgreSQL Flexible Server is managed and does not grant a true
+superuser to the customer; its server administrator is a constrained
+`azure_pg_admin` member. Confirm that the actual owner can grant the required
+schema privileges before proceeding; do not try to bypass managed-service
+restrictions. [Microsoft: PostgreSQL Flexible Server access
+management](https://learn.microsoft.com/en-us/azure/postgresql/security/security-access-control).
+
+`bootstrap-roles.sql` creates the two NOLOGIN group roles and the two dedicated
+LOGIN principals, without setting either password. It stops if any of the four
+role names already exist, so it cannot adopt an unknown password or role state.
+The runtime login inherits only the runtime group's grants and cannot `SET ROLE`;
+the migrator login gets only direct database CONNECT before its startup role
+setting activates the migrator group. `apply.sql` requires
+`session_user = scrolith_kyc_acceptance_migrator_login` and
+`current_user = scrolith_kyc_acceptance_migrator`, a still-NOLOGIN runtime group,
+migrator ownership of migrated public relations, and exactly 143 successful
+migration-ledger rows. It refuses any prior effective runtime privilege on its
+grant targets. `rollback.sql` requires the same migrator login/group identity
+and a NOLOGIN runtime group; it revokes only the listed runtime ACLs and leaves
+data, migrations, schema objects, ownership, role memberships, and bootstrap
+CONNECT/USAGE grants untouched.
+
+### DATABASE_URL authentication model
+
+The Bicep maps two Key Vault values to ACA `DATABASE_URL` variables, but it does
+not inspect their payloads or configure Entra token-based database
+authentication. This package defines the intended payload as a conventional
+PostgreSQL username/password URL, with separately provisioned passwords. Each
+URL names its own `LOGIN` principal: runtime uses
+`scrolith_kyc_acceptance_runtime_login`, and the one-shot migration job uses
+`scrolith_kyc_acceptance_migrator_login`. The corresponding group roles remain
+`NOLOGIN`; they hold the ACLs and, for migrations, object ownership. The actual
+Azure server authentication settings are unknown until a read-only owner check.
+On the disposable PostgreSQL 17.6 cluster, Prisma CLI 7.10.0 ran all 143
+migrations through the migrator login with startup `options`; a repeat found no
+pending migrations. The database showed 143 successful ledger rows and all 356
+public relations owned by the NOLOGIN migrator group. This proves the local
+login/group arrangement and migration ownership flow, not Azure Flexible Server
+administrator capabilities or candidate Key Vault resolution.
+
+**TLS limitation discovered in that local Prisma CLI test:** with a local
+`hostnossl ... reject` rule, `sslmode=require` succeeded and `sslmode=disable`
+failed, confirming encrypted transport when required. However, `migrate status`
+also succeeded when its URL requested `sslmode=verify-full` but pointed
+`sslrootcert` at an unrelated or nonexistent CA file. Therefore this test does
+not establish that Prisma CLI 7.10.0 validates the migration server's CA chain
+or hostname. Do not describe the migrator URL as client-verified TLS until an
+approved, supported verification path is demonstrated. The runtime Node
+`pg`/Prisma adapter's certificate behavior is also not validated here.
+
+For operator-run `apply.sql` and `rollback.sql`, connect with `psql` as the
+migrator login using the canonical host and `sslmode=verify-full` with the
+approved CA; the script verifies TLS while the login is `current_user`, then
+performs and verifies `SET ROLE` itself. Local `psql` accepted the matching
+test certificate and rejected the unrelated CA. This avoids granting
+`pg_read_all_stats` or another monitoring role merely to let the post-`SET ROLE`
+group inspect `pg_stat_ssl`.
+
+Neither bootstrap SQL nor Git contains a password. Provision distinct,
+candidate-only passwords outside SQL/Git through the approved secret-management
+process. Enter/set them using a credential-safe operator mechanism (not SQL
+text, shell history, command arguments, environment dumps, or logs), then create
+each versioned Key Vault URL secret without emitting its value. The API URL uses
+the runtime login directly. The one-shot migration-job URL uses the migrator
+login and URL-encoded startup `options` parameter described above. An operator's
+`psql` invocation of apply/rollback uses that login but omits `options`, allowing
+the script to verify TLS before `SET ROLE`. Both URLs should use the canonical
+PostgreSQL hostname. Keep `sslmode=verify-full` in the intended URLs, but note
+that the local Prisma migration CLI test did not reject an invalid
+`sslrootcert`; it is not evidence of hostname verification. Resolve that
+migrator-client TLS validation gap before candidate execution. The local role
+tests used host `trust`, not password auth, so they do not verify either
+password. Do not publish the migrator URL to the API app. No password values or
+Key Vault secret values were created, requested, or inspected for this package.
+
+### SQL files
+
+- [`inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspect.sql):
+  read-only catalog/ACL/ledger metadata; no application rows, role password
+  hashes, settings values, or secret values.
+- [`preflight.sql`](../deploy/postgres/kyc-candidate-acceptance/preflight.sql):
+  read-only first-launch guard for exact database, PostgreSQL 17, active TLS,
+  and an empty `public` schema. It rejects an existing ledger or objects.
+- [`bootstrap-roles.sql`](../deploy/postgres/kyc-candidate-acceptance/bootstrap-roles.sql):
+  candidate-only no-login role creation and schema/connect setup.
+- [`apply.sql`](../deploy/postgres/kyc-candidate-acceptance/apply.sql):
+  post-migration explicit runtime grants.
+- [`rollback.sql`](../deploy/postgres/kyc-candidate-acceptance/rollback.sql):
+  guarded revocation of only the grants from `apply.sql`.
+
+These files are candidate-only proposals, not production scripts. They were
+executed against the separate disposable PostgreSQL 17.6 cluster described
+below; this does not verify Azure Flexible Server behavior. The first-launch
+preflight intentionally rejects a populated database. If any app relation,
+prior migration, unexpected owner, or unexpected ACL exists, stop and prepare a
+separate adoption plan.
+
+## Nine Key Vault URI parameters
+
+The template defines three logical vaults using the parameters `apiVaultName`,
+`scannerVaultName`, and `migratorVaultName`. These are distinct, candidate-only
+vault resources. The source does **not** pin their physical names; examples in
+tests are fixtures, not verified Azure resource names. Confirm physical names
+from the reviewed protected parameter file/inventory before provisioning. No
+secret names, versions, or values were read here.
+
+Every URI must be a versioned URL of the form
+`https://<configured-vault>.vault.azure.net/secrets/<secret-name>/<version>`.
+The existing `scripts/validate-kyc-candidate-params.mjs` checks HTTPS, the
+version path, allowed host shape, and exact host-to-component-vault mapping. The
+Bicep `workloadSecretUrisPresent` expression itself checks only HTTPS and a
+`/secrets/` substring; treat the Node parameter validator as mandatory until
+that weaker Bicep guard is replaced by an equivalent compile/deployment-time
+assertion. Azure Container Apps uses a managed identity with Key Vault Secrets
+User access to resolve a Key Vault reference; versioned URIs pin the referenced
+version. [Microsoft: Container Apps Key Vault
+references](https://learn.microsoft.com/en-us/azure/container-apps/manage-secrets).
+
+| Bicep URI parameter | Logical vault | App secret / consumer | Expected secret payload |
+| --- | --- | --- | --- |
+| `runtimeDatabaseUrlSecretUri` | `apiVaultName` | `runtime-database-url` → API `DATABASE_URL` | Candidate password-authenticated PostgreSQL URL using login principal `scrolith_kyc_acceptance_runtime_login`, database `scrolith_kyc_acceptance_test`, host `scrolithkycpg179sea27.postgres.database.azure.com`, port 5432 and `sslmode=verify-full`. It inherits the NOLOGIN runtime group. Password component must be URL-encoded. Never place the URL in source/params/logs. |
+| `jwtSecretUri` | `apiVaultName` | `jwt-signing-secret` → API `JWT_SECRET` | High-entropy candidate-only random text secret. Production mode must fail if it is missing; the code's development fallback is not valid for this candidate. |
+| `scannerClientCaSecretUri` | `apiVaultName` | `scanner-client-ca` → API `CLAMAV_TLS_CA_B64` | Standard base64 text (with canonical padding) of PEM CA certificate(s) that validate the scanner bridge's server certificate chain. No private key. |
+| `scannerClientCertificateSecretUri` | `apiVaultName` | `scanner-client-certificate` → API `CLAMAV_TLS_CLIENT_CERT_B64` | Standard base64 text of the API client certificate chain in PEM; client-auth EKU. |
+| `scannerClientPrivateKeySecretUri` | `apiVaultName` | `scanner-client-private-key` → API `CLAMAV_TLS_CLIENT_KEY_B64` | Standard base64 text of the matching API client private key in supported PEM form. Keep this separate from the cert. |
+| `scannerServerCertificateSecretUri` | `scannerVaultName` | `scanner-server-certificate` → bridge `BRIDGE_TLS_SERVER_CERT_B64` | Standard base64 text of the bridge server certificate chain in PEM; SAN must include the exact internal scanner DNS name; server-auth EKU. |
+| `scannerServerPrivateKeySecretUri` | `scannerVaultName` | `scanner-server-private-key` → bridge `BRIDGE_TLS_SERVER_KEY_B64` | Standard base64 text of the matching server private key in supported PEM form. |
+| `scannerClientAuthoritySecretUri` | `scannerVaultName` | `scanner-client-authority` → bridge `BRIDGE_TLS_CLIENT_CA_B64` | Standard base64 text of PEM CA certificate(s) that validate the API's client certificate chain. No private key. |
+| `migratorDatabaseUrlSecretUri` | `migratorVaultName` | `migrator-database-url` → one-shot migrator `DATABASE_URL` | Candidate PostgreSQL URL using login principal `scrolith_kyc_acceptance_migrator_login`, same exact database and canonical host, `sslmode=verify-full`, and URL-encoded `options=-c%20role%3Dscrolith_kyc_acceptance_migrator`. This makes the NOLOGIN group the session's `current_user`, so Prisma-created objects have the group owner. Use a distinct password from runtime. |
+
+All six TLS secret payloads are base64-encoded PEM **because the Bicep passes
+them to environment variables consumed by strict base64 decoders**. The API
+rejects an IP/empty TLS server name and uses `rejectUnauthorized=true`, the
+configured `servername`, and TLS 1.2 minimum. The Go bridge uses the configured
+server certificate/key, requires and verifies client certificates against its
+client-CA pool, and enforces TLS 1.2 minimum. The server certificate's SAN must
+match the Bicep output
+`${scannerAppName}.internal.${environment.properties.defaultDomain}` exactly;
+the actual ACA `defaultDomain` must be verified before issuance. Server cert
+EKU is `serverAuth` (`1.3.6.1.5.5.7.3.1`); API client cert EKU is `clientAuth`
+(`1.3.6.1.5.5.7.3.2`). The API-side CA bundle trusts the server chain; the
+bridge-side CA bundle trusts the client chain. Separate candidate CA hierarchies
+are acceptable. The bridge verifies client chain/EKU but does not bind client
+certificate SAN/subject to a specific app identity; use a CA that issues only
+the dedicated API client certificate, or separately review an app-identity
+check before production use.
+
+## Unresolved inputs and blockers
+
+1. **Database state is unknown.** No Azure read or Azure SQL ran. An owner must
+   verify the database exists, is PostgreSQL 17, is empty/unmigrated, and
+   contains no user data. The preflight is intentionally fresh-database only.
+2. **Physical vault/secret identifiers are not source-pinned.** Confirm three
+   distinct candidate vault names, each of the nine secret names and exact
+   version IDs, and the intended user-assigned identity per vault. The current
+   repository contains examples only, not authoritative deployed names.
+3. **The Bicep-native URI gate is weaker than the standalone validator.** The
+   validator must be a mandatory reviewed deployment gate; strengthen the
+   Bicep guard in a separate source change if operators need template-only
+   enforcement.
+4. **Application-level privilege boundary.** Full-row `User`/KYC/file/audit
+   reads and shared `AppSetting` prevent a strong least-privilege boundary on a
+   database containing real or unrelated data. The proposal is safe only for
+   an isolated synthetic database; a truly scoped service or projection/RLS
+   change is needed before broader reuse.
+5. **Additional API routes may need more tables.** The full API is deployed;
+   this matrix covers signup/auth session, KYC submission/document/consent/audit,
+   and profile-photo persistence paths reviewed here. Any other browser request
+   that hits an ungranted relation is a stop-and-review item, not permission to
+   grant all tables.
+6. **Azure Flexible Server role capabilities are not tested.** Confirm the
+   candidate admin can grant `CREATE` on the candidate `public` schema and
+   create the two roles without system-role changes. Do not grant migrator
+   `CREATEROLE`, database ownership, or superuser privileges.
+7. **Client-side TLS verification remains unresolved.** The local Prisma CLI
+   7.10.0 migration test accepted `sslmode=verify-full` with an unrelated or
+   nonexistent `sslrootcert`, while `psql` rejected the unrelated CA. The API's
+   `pg` adapter has not been exercised against a candidate certificate either.
+   Before a candidate connection, verify a supported CA/hostname-checking path
+   for both exact clients, or obtain security approval for a separately
+   validated alternative. PostgreSQL-side `pg_stat_ssl` proves encryption only,
+   not peer identity.
+8. **Redis in this Bicep is a loopback sidecar.** `REDIS_URL` points to
+   `127.0.0.1:6379`; the template's sidecar is not a durable managed Redis
+   service. Confirm this ephemeral Redis design is acceptable for the bounded
+   synthetic acceptance window. Do not describe it as durable or reuse a
+   production Redis endpoint.
+9. **Private acceptance access is not established by this package.** Confirm
+   the approved private browser runner/subnet, DNS, network rules, cost window,
+   owner, cleanup deadline, exact image digests, and fresh what-if before any
+   workload deployment. No start or cleanup is performed here.
+10. **Application-route acceptance remains outstanding.** Local PostgreSQL
+    validated a fresh 143-migration deployment, a no-pending retry, the
+    role/bootstrap guard, apply/rollback/reapply, and selected allowed/denied
+    database operations. It did not run the API, browser, KYC/scanner flows,
+    password authentication, or Azure-managed PostgreSQL. Those remain
+    required before a candidate workload can be proposed.
+
+## Safe future sequence (not executed)
+
+1. An authorized owner independently verifies the subscription, candidate
+   resource group/environment, server FQDN, database name/version/empty state,
+   private DNS and TLS certificate. Use only a private candidate runner.
+2. Review this SQL and the permission matrix with the database owner/security
+   reviewer. Run `inspect.sql` and `preflight.sql` only after a separate
+   disposable PostgreSQL 17 rehearsal passes. Abort on any mismatch or existing
+   object/data.
+3. Provision the candidate database through the approved candidate process.
+   Run `bootstrap-roles.sql` as the authorized database administrator. It
+   creates two NOLOGIN group roles plus two separate LOGIN principals, with no
+   passwords, and refuses any pre-existing role names. It grants the migrator
+   login direct database CONNECT because its group membership is non-inheriting
+   until the connection-start role option is applied.
+4. Generate distinct candidate-only runtime and migrator passwords and the JWT
+   secret using an approved secret-management process. Provision role passwords
+   and versioned Key Vault URL secrets through a secure automation path that
+   does not put values in SQL text, command arguments, shell history, files in
+   the worktree, logs, outputs, or artifacts. The migrator URL uses the login
+   principal plus the encoded `options` parameter; runtime uses its own login
+   principal without that option. Store TLS PEM/base64 payloads in the assigned
+   vaults. This package never creates or retrieves any secret values.
+5. Validate a protected parameter document containing only immutable image
+   digests and versioned Key Vault URIs with
+   `node scripts/validate-kyc-candidate-params.mjs <protected-parameters.json>`.
+   Do not print the file. Review the exact vault host for each URI and use the
+   API/scanner/migrator identity only with its own vault.
+6. Keep the runtime login credential unavailable and do not start the API.
+   Enable the migrator login only for the owner-approved migration window. Run
+   `prisma migrate deploy` from the reviewed migrator image using the versioned
+   migrator URL. Confirm in that session that `session_user` is the migrator
+   login and `current_user` is the migrator group. Do not use `migrate dev`, a
+   shadow database, or a production URL.
+7. Verify the 143-row successful migration ledger and object ownership, then
+   run `apply.sql` through a direct TLS-verified connection using the migrator
+   login credential but omitting the job URL's startup `options`; the script
+   verifies the direct login/TLS and performs `SET ROLE` before changing ACLs.
+   After grant review, set the migrator login
+   to `NOLOGIN`, terminate any remaining sessions, and verify no active session
+   remains. If rollback is required, an authorized owner must briefly restore
+   its LOGIN state, run guarded `rollback.sql` over a TLS-verified direct login
+   connection without startup `options`, and let the script verify then `SET ROLE`;
+   then return it to `NOLOGIN` and terminate/verify sessions again. The two
+   group roles remain `NOLOGIN` throughout.
+8. Only after a fresh review of the read-only ACL report should the owner enable
+   runtime login password and provide the versioned runtime URL to the
+   candidate app. Verify the allowed synthetic signup/KYC/profile flows and
+   denied operations using a direct connection as the runtime login principal.
+   Confirm `session_user` is the runtime login and privileges are inherited from
+   its NOLOGIN group; it must not be able to `SET ROLE` to that group.
+9. Re-check candidate-only what-if/cost approval and the scanner's private mTLS
+   path. Use synthetic accounts/files only. Stop on scanner outage, unhealthy
+   dependencies, unverified TLS, denied required operation, or any unexpected
+   privilege.
+10. At the owner-approved end time, stop candidate workloads, set both login
+    principals to `NOLOGIN`, terminate their sessions, remove only approved
+    synthetic test objects/data by the separately reviewed cleanup plan, and
+    verify cleanup. This package does not authorize resource deletion.
+
+## Local disposable PostgreSQL 17 validation
+
+Validation used a task-owned, loopback-only PostgreSQL 17.6 cluster and the
+143 migration directories from the pinned root source. No Azure, candidate
+server, Key Vault, production database, or user data was accessed.
+
+| Check | Result |
+| --- | --- |
+| `node --test scripts/kyc-candidate-db-secret-contract.test.mjs` | 9 contract tests pass. |
+| `preflight.sql` on the fresh disposable database | Exit 0; PostgreSQL 17 and TLS reported, empty public schema accepted. |
+| `bootstrap-roles.sql` | Exit 0; two NOLOGIN groups and two LOGIN principals created without passwords. Membership options matched the runtime inherit/no-SET and migrator no-inherit/SET-only design. |
+| `prisma migrate deploy` as migrator login with startup `options` | Exit 0; all 143 migrations applied. A repeat exited 0 with no pending migrations. The migration ledger showed 143 successful and 0 incomplete rows; 356 public relations were owned by the migrator group. |
+| Repeat `bootstrap-roles.sql` | Expected exit 3; it stopped on the existing-role guard. Before/after role attributes and membership output were identical. |
+| Runtime synthetic SQL | INSERT and allowlisted `User.avatar` update/reload succeeded. `User.email` update, `User` delete, public-schema CREATE, and `SET ROLE runtime-group` each failed with permission denied. Effective table-wide User UPDATE, DELETE, TRUNCATE and schema CREATE were false; avatar UPDATE was true. The synthetic row was removed by the local admin. |
+| `rollback.sql`, privilege assertions, then `apply.sql` | Rollback exit 0; runtime object grants were absent while bootstrap schema USAGE remained. Re-apply exit 0 and restored the reviewed grants. |
+| TLS behavior | `psql` with the matching local certificate and `verify-full` connected; with an unrelated CA it failed. Prisma CLI 7.10.0 succeeded with `sslmode=require` when local HBA rejected non-TLS, and failed with `sslmode=disable`; however it also succeeded with an unrelated or nonexistent `sslrootcert` under `verify-full`. See the explicit client-verification blocker above. |
+
+The local role connections used PostgreSQL `trust` authentication; no password
+was set or tested. The disposable cluster and its evidence are not the Azure
+candidate database.
+
+## Static checks added
+
+[`scripts/kyc-candidate-db-secret-contract.test.mjs`](../scripts/kyc-candidate-db-secret-contract.test.mjs)
+checks the exact candidate targets/role names, read-only nature of inspect and
+preflight scripts, least-privilege role attributes and explicit grants, the
+143-migration/no-sequence source inventory, all nine Bicep secret-to-vault
+bindings, versioned URI/vault-host rejection, and the bridge/API mTLS settings.
+It uses only checked-in text and synthetic URI fixtures; it makes no network,
+Azure, Key Vault, or database calls.
+The local PostgreSQL validation above is a separate manual run, not part of
+this Node contract test.
+
+## Review checklist
+
+- [ ] DBA/security reviewer approves the target guards, ownership assumption,
+  allowlist, `AppSetting` exposure, and the three narrow DELETE needs.
+- [ ] Candidate owner verifies DB is fresh, empty, private, PostgreSQL 17, and
+  has no real-user data; private hostname TLS verification is tested.
+- [ ] Each of the nine references points to the intended versioned secret in
+  exactly the configured API/scanner/migrator vault; each workload identity has
+  only its own vault read access.
+- [ ] Runtime and migrator URLs use distinct principals and `sslmode=verify-full`;
+  no values appear in shell history, process arguments, logs, output, or CI
+  artifacts.
+- [ ] Certificate and key pairs match; exact scanner server SAN and EKUs are
+  correct; CA chains are separate/appropriate; client certificate issuance is
+  restricted to the API.
+- [ ] Local disposable PostgreSQL 17.6 role/migration rehearsal is recorded
+  above. The owner still verifies candidate Azure grants and managed-server
+  behavior using a separately approved candidate-only test.
+- [ ] Required route inventory is complete; any missing table grant is reviewed
+  as a code/permission change, never fixed by a schema-wide grant.
+- [ ] Private runner, image provenance/scans, Bicep what-if, cost window, owner,
+  spending alert scope, and cleanup deadline are approved before any billable
+  workload is started.

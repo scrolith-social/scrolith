@@ -80,11 +80,13 @@ describe('KYC Azure Blob storage', () => {
 
     expect(mockUploadBufferToBlob).toHaveBeenCalledTimes(1);
 
-    expect(mockUploadBufferToBlob).toHaveBeenCalledWith({
+    expect(mockUploadBufferToBlob).toHaveBeenCalledWith(expect.objectContaining({
       buffer,
       contentType: 'image/jpeg',
       fileName: result.objectKey
-    });
+    }));
+    expect(mockUploadBufferToBlob.mock.calls[0][0].abortSignal).toBeInstanceOf(AbortSignal);
+    expect(mockUploadBufferToBlob.mock.calls[0][0].abortSignal.aborted).toBe(false);
   });
 
   it('promotes a quarantine document into the clean Azure namespace', async () => {
@@ -106,14 +108,15 @@ describe('KYC Azure Blob storage', () => {
 
     expect(mockUploadBufferToBlob).toHaveBeenCalledTimes(1);
 
-    expect(mockUploadBufferToBlob).toHaveBeenCalledWith({
+    expect(mockUploadBufferToBlob).toHaveBeenCalledWith(expect.objectContaining({
       buffer,
       contentType: 'application/pdf',
       fileName: result.objectKey
-    });
+    }));
 
     expect(mockDeleteBlobByName).toHaveBeenCalledWith(
-      quarantineKey
+      quarantineKey,
+      expect.any(AbortSignal)
     );
   });
 

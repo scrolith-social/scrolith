@@ -4,6 +4,9 @@ targetScope = 'subscription'
 // resource group. Operators cannot accidentally deploy the module into prod.
 param deployWorkloads bool = false
 
+@description('Separate explicit acknowledgment for the candidate ACR role assignment in its external resource group. Leave empty for infrastructure-only review.')
+param externalAcrScopeApproval string = ''
+
 @description('Required acknowledgment string for workload deployment. This is a safety confirmation, not a credential.')
 param workloadApproval string = ''
 
@@ -27,6 +30,17 @@ param apiImageDigestHex string = ''
 
 @description('Reviewed migrator image digest hex; required only when deployWorkloads is true.')
 param migratorImageDigestHex string = ''
+
+@description('Reviewed frontend image digest hex; required only when deployWorkloads is true.')
+@maxLength(64)
+param frontendImageDigestHex string = ''
+
+@description('Exact geezle submodule commit used to build the candidate frontend image.')
+@allowed([
+  ''
+  '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+])
+param frontendSourceCommit string = ''
 
 @description('Reviewed ClamAV image digest hex; required only when deployWorkloads is true.')
 param clamAvImageDigestHex string = ''
@@ -71,12 +85,15 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
   scope: resourceGroup(candidateResourceGroupName)
   params: {
     deployWorkloads: deployWorkloads
+    externalAcrScopeApproval: externalAcrScopeApproval
     workloadApproval: workloadApproval
     apiVaultName: apiVaultName
     scannerVaultName: scannerVaultName
     migratorVaultName: migratorVaultName
     apiImageDigestHex: apiImageDigestHex
     migratorImageDigestHex: migratorImageDigestHex
+    frontendImageDigestHex: frontendImageDigestHex
+    frontendSourceCommit: frontendSourceCommit
     clamAvImageDigestHex: clamAvImageDigestHex
     scannerBridgeImageDigestHex: scannerBridgeImageDigestHex
     redisImageDigestHex: redisImageDigestHex
