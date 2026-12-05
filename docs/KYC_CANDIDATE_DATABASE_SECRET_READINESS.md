@@ -142,24 +142,30 @@ public relations owned by the NOLOGIN migrator group. This proves the local
 login/group arrangement and migration ownership flow, not Azure Flexible Server
 administrator capabilities or candidate Key Vault resolution.
 
-**TLS client configuration for the candidate:** Prisma's PostgreSQL URL
-`sslaccept` parameter defaults to `accept_invalid_certs`; setting
-`sslmode=verify-full` alone is therefore insufficient to establish strict
-certificate verification in Prisma CLI. The CLI URL must include
-`sslmode=verify-full`, `sslaccept=strict`, and an absolute, mounted
-`sslrootcert` path, in addition to the canonical server hostname. The Node
-runtime URL uses the node-postgres `sslmode=verify-full` and `sslrootcert`
-parameters; `sslaccept` is Prisma-specific and is not required by `pg`.
-Prisma's documentation describes the permissive default and strict option in
-its [PostgreSQL SSL configuration](https://www.prisma.io/docs/orm/v6/overview/databases/postgresql).
+**TLS client configuration for the candidate:** use separate URL options for
+the migration CLI and API runtime. The exact Prisma CLI `7.10.0` schema-engine
+test on a clean Linux runner failed to trust the custom CA when it was supplied
+only as `sslrootcert`; the successful migration path supplies the mounted CA
+with `sslcert`. The CLI URL must include `sslmode=verify-full`,
+`sslaccept=strict`, an absolute mounted `sslcert` CA path, and the canonical
+server hostname. The test also verifies that missing or unrelated
+`sslrootcert` values do not make the CLI accept the test server. By contrast,
+the Node `pg` `8.16.3` runtime (`Pool` → `PrismaPg` `7.10.0`) uses
+`sslmode=verify-full` and `sslrootcert`; `sslaccept` is Prisma CLI-specific and
+is not required by `pg`. Prisma documents the strict/permissive SSL option and
+its v7 Node-driver change in its [PostgreSQL SSL configuration](https://www.prisma.io/docs/orm/v6/overview/databases/postgresql)
+and [v7 upgrade guide](https://www.prisma.io/docs/guides/upgrade-prisma-orm/v7).
 
 The new exact-client PostgreSQL 17 test exercises Prisma CLI `7.10.0`,
 `pg` `8.16.3`, and `@prisma/adapter-pg` `7.10.0` against a disposable server
 with a test CA and a certificate whose only DNS SAN is `localhost`. It checks
 matching-host/trusted-CA success; unrelated-CA and DNS-hostname mismatch
 rejection for both Prisma Migrate and the runtime `Pool` → `PrismaPg` query
-path; and missing `sslrootcert` rejection for Prisma CLI with
-`sslaccept=strict`. It also checks that each rejected attempt adds no
+path. Prisma CLI tests use `sslcert` for the custom CA and cover unrelated-CA,
+hostname-mismatch, missing-`sslrootcert`, unrelated-`sslrootcert`, and the
+reproduced failure where a trusted custom CA supplied only as `sslrootcert` is
+not trusted by the schema engine on a clean runner. All negative cases use
+`sslaccept=strict`. The harness checks that each rejected attempt adds no
 PostgreSQL authentication event and creates no migration ledger. The exact
 head CI result is recorded in the validation section below. The negative DNS
 name is mapped only to the disposable loopback listener for the test and is
@@ -187,7 +193,7 @@ the runtime login directly and the canonical PostgreSQL hostname, with
 `sslmode=verify-full` and the mounted CA path in `sslrootcert`. The one-shot
 migration-job URL uses the migrator login, URL-encoded startup `options`,
 `sslmode=verify-full`, `sslaccept=strict`, and the mounted CA path in
-`sslrootcert`. An operator's `psql` invocation of apply/rollback uses that login
+`sslcert`. An operator's `psql` invocation of apply/rollback uses that login
 but omits `options`, allowing the script to verify TLS before `SET ROLE`.
 Confirm the CA bundle is present at the exact absolute path in each workload
 image/mount and matches the server certificate chain; never place CA private
@@ -243,7 +249,7 @@ references](https://learn.microsoft.com/en-us/azure/container-apps/manage-secret
 
 | Bicep URI parameter | Logical vault | App secret / consumer | Expected secret payload |
 | --- | --- | --- | --- |
-| `runtimeDatabaseUrlSecretUri` | `apiVaultName` | `runtime-database-url` → API `DATABASE_URL` | Candidate password-authenticated PostgreSQL URL using login principal `scrolith_kyc_acceptance_runtime_login`, database `scrolith_kyc_acceptance_test`, host `scrolithkycpg179sea27.postgres.database.azure.com`, port 5432 and `sslmode=verify-full`. It inherits the NOLOGIN runtime group. Password component must be URL-encoded. Never place the URL in source/params/logs. |
+| `runtimeDatabaseUrlSecretUri` | `apiVaultName` | `runtime-database-url` → API `DATABASE_URL` | Candidate password-authenticated PostgreSQL URL using login principal `scrolith_kyc_acceptance_runtime_login`, database `scrolith_kyc_acceptance_test`, host `scrolithkycpg179sea27.postgres.database.azure.com`, port 5432, `sslmode=verify-full`, and the mounted CA path in `sslrootcert`. It inherits the NOLOGIN runtime group. Password component must be URL-encoded. Never place the URL in source/params/logs. |
 | `jwtSecretUri` | `apiVaultName` | `jwt-signing-secret` → API `JWT_SECRET` | High-entropy candidate-only random text secret. Production mode must fail if it is missing; the code's development fallback is not valid for this candidate. |
 | `scannerClientCaSecretUri` | `apiVaultName` | `scanner-client-ca` → API `CLAMAV_TLS_CA_B64` | Standard base64 text (with canonical padding) of PEM CA certificate(s) that validate the scanner bridge's server certificate chain. No private key. |
 | `scannerClientCertificateSecretUri` | `apiVaultName` | `scanner-client-certificate` → API `CLAMAV_TLS_CLIENT_CERT_B64` | Standard base64 text of the API client certificate chain in PEM; client-auth EKU. |
@@ -251,7 +257,7 @@ references](https://learn.microsoft.com/en-us/azure/container-apps/manage-secret
 | `scannerServerCertificateSecretUri` | `scannerVaultName` | `scanner-server-certificate` → bridge `BRIDGE_TLS_SERVER_CERT_B64` | Standard base64 text of the bridge server certificate chain in PEM; SAN must include the exact internal scanner DNS name; server-auth EKU. |
 | `scannerServerPrivateKeySecretUri` | `scannerVaultName` | `scanner-server-private-key` → bridge `BRIDGE_TLS_SERVER_KEY_B64` | Standard base64 text of the matching server private key in supported PEM form. |
 | `scannerClientAuthoritySecretUri` | `scannerVaultName` | `scanner-client-authority` → bridge `BRIDGE_TLS_CLIENT_CA_B64` | Standard base64 text of PEM CA certificate(s) that validate the API's client certificate chain. No private key. |
-| `migratorDatabaseUrlSecretUri` | `migratorVaultName` | `migrator-database-url` → one-shot migrator `DATABASE_URL` | Candidate PostgreSQL URL using login principal `scrolith_kyc_acceptance_migrator_login`, same exact database and canonical host, `sslmode=verify-full`, and URL-encoded `options=-c%20role%3Dscrolith_kyc_acceptance_migrator`. This makes the NOLOGIN group the session's `current_user`, so Prisma-created objects have the group owner. Use a distinct password from runtime. |
+| `migratorDatabaseUrlSecretUri` | `migratorVaultName` | `migrator-database-url` → one-shot migrator `DATABASE_URL` | Candidate PostgreSQL URL using login principal `scrolith_kyc_acceptance_migrator_login`, same exact database and canonical host, `sslmode=verify-full`, `sslaccept=strict`, the mounted CA path in `sslcert`, and URL-encoded `options=-c%20role%3Dscrolith_kyc_acceptance_migrator`. This makes the NOLOGIN group the session's `current_user`, so Prisma-created objects have the group owner. Use a distinct password from runtime. |
 
 All six TLS secret payloads are base64-encoded PEM **because the Bicep passes
 them to environment variables consumed by strict base64 decoders**. The API
@@ -397,7 +403,7 @@ server, Key Vault, production database, or user data was accessed.
 | Runtime synthetic SQL | INSERT and allowlisted `User.avatar` update/reload succeeded. `User.email` update, `User` delete, public-schema CREATE, and `SET ROLE runtime-group` each failed with permission denied. Effective table-wide User UPDATE, DELETE, TRUNCATE and schema CREATE were false; avatar UPDATE was true. The synthetic row was removed by the local admin. |
 | `rollback.sql`, privilege assertions, then `apply.sql` | Rollback exit 0; runtime object grants were absent while bootstrap schema USAGE remained. Re-apply exit 0 and restored the reviewed grants. |
 | VM libpq report | The owner reports that libpq succeeded from the private VM with the matching test hostname/trusted CA and rejected a hostname mismatch. The VM check is recorded as owner-reported; its raw output and certificate material are not included. It is not candidate Azure password-authentication evidence. |
-| Local exact-client TLS matrix | The PostgreSQL 17 CI harness creates a test CA and `DNS:localhost` server certificate. It verifies libpq positive and hostname-mismatch rejection; Prisma CLI 7.10.0 strict-mode positive migration, unrelated-CA rejection, hostname-mismatch rejection, and missing-CA rejection; and `pg` 8.16.3 → PrismaPg 7.10.0 positive query plus unrelated-CA and hostname-mismatch rejection. For failed client checks, PostgreSQL's authenticated-connection event count is unchanged and the candidate migration ledger remains absent. Exact-head CI outcome: **pending for this revision**. |
+| Local exact-client TLS matrix | The PostgreSQL 17 CI harness creates a test CA and `DNS:localhost` server certificate. It verifies libpq positive and hostname-mismatch rejection; Prisma CLI 7.10.0 `sslcert`-CA positive migration, unrelated-CA rejection, hostname-mismatch rejection, and rejection of missing/unrelated/custom `sslrootcert`-only configurations; and `pg` 8.16.3 → PrismaPg 7.10.0 positive query plus unrelated-CA and hostname-mismatch rejection. For failed client checks, PostgreSQL's authenticated-connection event count is unchanged and the candidate migration ledger remains absent. Exact-head CI outcome: **pending for this revision**. |
 
 The local role connections used PostgreSQL `trust` authentication; no password
 was set or tested. The disposable cluster and its evidence are not the Azure
@@ -426,8 +432,9 @@ this Node contract test.
   exactly the configured API/scanner/migrator vault; each workload identity has
   only its own vault read access.
 - [ ] Runtime and migrator URLs use distinct principals and `sslmode=verify-full`;
-  the migrator URL additionally has `sslaccept=strict` and both point to the
-  mounted CA bundle by absolute `sslrootcert` path;
+  the API runtime uses the mounted CA bundle by absolute `sslrootcert` path, and
+  the Prisma migration URL additionally uses `sslaccept=strict` and the mounted
+  CA bundle by absolute `sslcert` path;
   no values appear in shell history, process arguments, logs, output, or CI
   artifacts.
 - [ ] Certificate and key pairs match; exact scanner server SAN and EKUs are

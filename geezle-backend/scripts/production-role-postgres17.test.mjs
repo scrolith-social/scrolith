@@ -366,10 +366,12 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
 
     psqlFile('initialize default ACL policy as migrator before Prisma creates schema objects', 'scrolith_migrator', `${normalDir}/scrolith-production-migration-init.sql`, [['bootstrap_admin_role', 'synthetic_bootstrap_admin']]);
 
+    // Prisma CLI 7.10.0's schema engine uses `sslcert` for a custom server CA;
+    // the Node pg runtime path instead consumes `sslrootcert`.
     const dbUrl = makeDatabaseUrl('scrolith_migrator', 'scrolith', 'localhost', {
       sslmode: 'verify-full',
       sslaccept: 'strict',
-      sslrootcert: trustedCaPath
+      sslcert: trustedCaPath
     });
     const isolatedEnv = {
       PATH: process.env.PATH,
@@ -388,13 +390,13 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     const prismaCli = resolve(backendRoot, 'node_modules', 'prisma', 'build', 'index.js');
     const migrationArgs = [prismaCli, 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'];
 
-    function runPrismaTlsFailure(label, hostname, caPath) {
+    function runPrismaTlsFailure(label, hostname, caPath, caParameter = 'sslrootcert', expectedTlsError) {
       const parameters = {
         sslmode: 'verify-full',
         sslaccept: 'strict',
         options: '-c role=scrolith_kyc_acceptance_migrator'
       };
-      if (caPath) parameters.sslrootcert = caPath;
+      if (caPath) parameters[caParameter] = caPath;
       const env = {
         ...isolatedEnv,
         DATABASE_URL: makeDatabaseUrl(
@@ -409,6 +411,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
         cwd: backendRoot, env, timeout: 60000, expectFailure: true
       });
       assertTlsFailureBeforeAuthentication(label, failed, authBefore);
+      if (expectedTlsError) assert.match(failed.output, expectedTlsError, `${label} must fail for the intended TLS reason`);
       assertMigrationLedgerAbsent(label);
     }
 
@@ -478,12 +481,16 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       assertMigrationLedgerAbsent(label);
     }
 
-    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects an unrelated CA with sslaccept=strict before authentication or migration',
-      'localhost', unrelatedCaPath);
+    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects an unrelated CA supplied through sslcert before authentication or migration',
+      'localhost', unrelatedCaPath, 'sslcert', /certificate verify failed|local issuer|unknown issuer|self.signed|certificate/i);
     runPrismaTlsFailure('Prisma CLI 7.10.0 rejects a hostname mismatch with a trusted CA before authentication or migration',
-      mismatchHostname, trustedCaPath);
+      mismatchHostname, trustedCaPath, 'sslcert', /hostname|subject alternative|does not match|altname/i);
+    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects a trusted custom CA supplied only as sslrootcert on a clean runner',
+      'localhost', trustedCaPath, 'sslrootcert', /certificate verify failed|local issuer|unknown issuer|self.signed|certificate/i);
     runPrismaTlsFailure('Prisma CLI 7.10.0 rejects missing sslrootcert with sslaccept=strict before authentication or migration',
-      'localhost', null);
+      'localhost', null, 'sslrootcert', /certificate verify failed|local issuer|unknown issuer|self.signed|certificate/i);
+    runPrismaTlsFailure('Prisma CLI 7.10.0 rejects an unrelated sslrootcert with sslaccept=strict before authentication or migration',
+      'localhost', unrelatedCaPath, 'sslrootcert', /certificate verify failed|local issuer|unknown issuer|self.signed|certificate/i);
 
     run('apply all Prisma migrations on fresh disposable PostgreSQL 17', process.execPath, migrationArgs, {
       cwd: backendRoot, env: isolatedEnv, timeout: 600000
@@ -500,7 +507,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       'scrolith_kyc_acceptance_test', 'localhost', {
         sslmode: 'verify-full',
         sslaccept: 'strict',
-        sslrootcert: trustedCaPath,
+        sslcert: trustedCaPath,
         options: '-c role=scrolith_kyc_acceptance_migrator'
       });
     const kycMigrationEnv = { ...isolatedEnv, DATABASE_URL: kycMigrationUrl };

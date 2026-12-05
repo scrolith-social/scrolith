@@ -214,6 +214,8 @@ test('DATABASE_URL references use distinct login principals and preserve migrato
   assert.match(rollback, /current_user\s*<>\s*'scrolith_kyc_acceptance_migrator'/);
   assert.match(docs, /options=-c%20role%3Dscrolith_kyc_acceptance_migrator/);
   assert.match(docs, /sslmode=verify-full/);
+  assert.match(docs, /runtimeDatabaseUrlSecretUri[^\n]*sslrootcert/);
+  assert.match(docs, /migratorDatabaseUrlSecretUri[^\n]*sslcert/);
   assert.match(prismaConfig, /url:\s*env\('DATABASE_URL'\)/);
   assert.doesNotMatch(`${bootstrap}\n${apply}\n${rollback}`, /\bPASSWORD\s+['"]/i);
 });
@@ -225,9 +227,11 @@ test('the readiness guide separates LOGIN principals and documents the local TLS
   assert.match(docs, /job uses\s+`scrolith_kyc_acceptance_migrator_login`/);
   assert.match(docs, /corresponding group roles remain\s+`NOLOGIN`/);
   assert.match(docs, /Prisma CLI 7\.10\.0 ran all 143/);
-  assert.match(docs, /`sslmode=verify-full`, `sslaccept=strict`, and an absolute, mounted\s+`sslrootcert` path/);
-  assert.match(docs, /node-postgres `sslmode=verify-full` and `sslrootcert`/);
-  assert.match(docs, /missing `sslrootcert` rejection for Prisma CLI with\s+`sslaccept=strict`/);
+  assert.match(docs, /CLI URL must include `sslmode=verify-full`,\s+`sslaccept=strict`, an absolute mounted `sslcert` CA path/);
+  assert.match(docs, /runtime[\s\S]*?uses\s+`sslmode=verify-full` and `sslrootcert`/);
+  assert.match(docs, /Node `pg` `8\.16\.3` runtime[\s\S]*?uses\s+`sslmode=verify-full` and `sslrootcert`/);
+  assert.match(docs, /missing-`sslrootcert`, unrelated-`sslrootcert`/);
+  assert.match(docs, /trusted custom CA supplied only as `sslrootcert` is\s+not trusted by the schema engine/);
   assert.match(docs, /local role\s+tests used host `trust`, not password auth/);
   assert.match(docs, /do not establish candidate Azure certificate\s+deployment or password authentication/);
   assert.match(acceptance, /owner additionally reports successful\s+libpq `verify-full` validation/);
@@ -246,8 +250,12 @@ test('the PostgreSQL 17 TLS matrix pins and exercises the requested Prisma and n
   assert.equal(lock.packages['node_modules/@prisma/adapter-pg'].version, '7.10.0');
   assert.match(integration, /sslmode: 'verify-full'/);
   assert.match(integration, /sslaccept: 'strict'/);
-  assert.match(integration, /sslrootcert: trustedCaPath/);
-  assert.match(integration, /runPrismaTlsFailure\([^\n]*\n[^\n]*unrelatedCaPath/);
+  assert.match(integration, /sslrootcert: caPath/);
+  assert.match(integration, /sslcert: trustedCaPath/);
+  assert.match(integration, /function runPrismaTlsFailure\(label, hostname, caPath, caParameter = 'sslrootcert', expectedTlsError\)/);
+  assert.match(integration, /unrelated CA supplied through sslcert/);
+  assert.match(integration, /trusted custom CA supplied only as sslrootcert/);
+  assert.match(integration, /an unrelated sslrootcert with sslaccept=strict/);
   assert.match(integration, /runPrismaTlsFailure\([^\n]*missing sslrootcert/);
   assert.match(integration, /hostname mismatch with a trusted CA/);
   assert.match(integration, /const mismatchHostname = `scrolith-pg17-mismatch-/);
