@@ -109,6 +109,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     steps: []
   };
   let containerStarted = false;
+  let hostPort;
 
   const actualClientVersions = {
     prismaCli: JSON.parse(await readFile(join(backendRoot, 'node_modules', 'prisma', 'package.json'), 'utf8')).version,
@@ -255,7 +256,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     const mapped = docker('resolve only the task container ephemeral loopback port', ['port', containerName, '5432/tcp']);
     const portMatch = mapped.output.match(/127\.0\.0\.1:(\d+)/);
     assert.ok(portMatch, `expected loopback-only mapped PostgreSQL port, received ${mapped.output}`);
-    const hostPort = Number(portMatch[1]);
+    hostPort = Number(portMatch[1]);
     resultSummary.hostPort = hostPort;
 
     // Certificate generation happens asynchronously after `docker run -d` returns.

@@ -252,6 +252,11 @@ test('the PostgreSQL 17 TLS matrix pins and exercises the requested Prisma and n
   assert.match(integration, /hostname mismatch with a trusted CA/);
   assert.match(integration, /assertTlsFailureBeforeAuthentication/);
   assert.match(integration, /assertMigrationLedgerAbsent/);
+  assert.match(integration, /let hostPort;/);
+  assert.match(integration, /const makeDatabaseUrl = \(principal, database, hostname, parameters\) =>/);
+  assert.match(integration, /hostPort = Number\(portMatch\[1\]\)/);
+  assert.doesNotMatch(integration, /const hostPort = Number\(portMatch\[1\]\)/,
+    'the ephemeral port used by URL fixtures must be declared in the same scope as the URL helper');
   const certificateWaitIndex = integration.indexOf('const certificateWaitStarted = Date.now()');
   const trustedCaCopyIndex = integration.indexOf('copy only the disposable public CA certificates out of the task-owned PostgreSQL container');
   assert.ok(certificateWaitIndex >= 0 && trustedCaCopyIndex > certificateWaitIndex,
