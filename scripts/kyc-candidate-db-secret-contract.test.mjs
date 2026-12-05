@@ -252,6 +252,12 @@ test('the PostgreSQL 17 TLS matrix pins and exercises the requested Prisma and n
   assert.match(integration, /hostname mismatch with a trusted CA/);
   assert.match(integration, /assertTlsFailureBeforeAuthentication/);
   assert.match(integration, /assertMigrationLedgerAbsent/);
+  const certificateWaitIndex = integration.indexOf('const certificateWaitStarted = Date.now()');
+  const trustedCaCopyIndex = integration.indexOf('copy only the disposable public CA certificates out of the task-owned PostgreSQL container');
+  assert.ok(certificateWaitIndex >= 0 && trustedCaCopyIndex > certificateWaitIndex,
+    'the harness must wait for generated TLS certificates before copying them from the async container');
+  assert.match(integration, /test -s \/tmp\/pg-tls\/root\.crt && test -s \/tmp\/pg-tls\/untrusted-root\.crt/);
+  assert.match(integration, /certificateWaitStarted < 60000/);
   assert.match(runtimeProbe, /new pg\.Pool\(\{ connectionString/);
   assert.match(runtimeProbe, /new PrismaPg\(pool\)/);
   assert.match(runtimeProbe, /new PrismaClient\(\{ adapter/);

@@ -258,6 +258,29 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     const hostPort = Number(portMatch[1]);
     resultSummary.hostPort = hostPort;
 
+    // Certificate generation happens asynchronously after `docker run -d` returns.
+    // Wait for the disposable public CA files before copying them; otherwise a fast
+    // runner can race the shell setup and fail before any TLS client is exercised.
+    const certificateWaitStarted = Date.now();
+    let certificatesReady = false;
+    while (Date.now() - certificateWaitStarted < 60000) {
+      const probe = spawnSync('docker', [
+        'exec', containerName, 'bash', '-c',
+        'test -s /tmp/pg-tls/root.crt && test -s /tmp/pg-tls/untrusted-root.crt && test -s /tmp/pg-tls/server.crt'
+      ], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+      if (probe.status === 0) {
+        certificatesReady = true;
+        break;
+      }
+      const state = spawnSync('docker', [
+        'inspect', containerName, '--format', '{{.State.Running}}'
+      ], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+      if (state.status === 0 && state.stdout.trim() !== 'true') break;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+    }
+    assert.equal(certificatesReady, true,
+      'disposable PostgreSQL TLS certificate setup did not finish before the readiness deadline');
+
     const trustedCaPath = join(tempRoot, 'pg-test-root.crt');
     const unrelatedCaPath = join(tempRoot, 'pg-untrusted-root.crt');
     docker('copy only the disposable public CA certificates out of the task-owned PostgreSQL container', [
