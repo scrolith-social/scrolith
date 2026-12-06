@@ -210,9 +210,10 @@ migration-job URL uses the migrator login, URL-encoded startup `options`,
 `sslmode=verify-full`, `sslaccept=strict`, and the mounted CA path in
 `sslcert`. An operator's `psql` invocation of apply/rollback uses that login
 but omits `options`, allowing the script to verify TLS before `SET ROLE`.
-Confirm the CA bundle is present at the exact absolute path in each workload
-image/mount and matches the server certificate chain; never place CA private
-keys in the workload. The local exact-client tests establish rejection behavior
+The template mounts the versioned `postgres-ca-bundle` Key Vault references at
+`/mnt/kyc-postgres-ca/ca-bundle.pem` in both API and migrator containers. Store
+the raw PEM bundle there and verify it contains the approved root chain; never
+place CA private keys in the workload. The local exact-client tests establish rejection behavior
 for invalid CA/hostname inputs, but do not establish candidate Azure certificate
 deployment or password authentication. The local role
 tests used host `trust`, not password auth, so they do not verify either
@@ -241,7 +242,7 @@ preflight intentionally rejects a populated database. If any app relation,
 prior migration, unexpected owner, or unexpected ACL exists, stop and prepare a
 separate adoption plan.
 
-## Nine Key Vault URI parameters
+## Eleven Key Vault URI parameters
 
 The template defines three logical vaults using the parameters `apiVaultName`,
 `scannerVaultName`, and `migratorVaultName`. These are distinct, candidate-only
@@ -264,7 +265,8 @@ references](https://learn.microsoft.com/en-us/azure/container-apps/manage-secret
 
 | Bicep URI parameter | Logical vault | App secret / consumer | Expected secret payload |
 | --- | --- | --- | --- |
-| `runtimeDatabaseUrlSecretUri` | `apiVaultName` | `runtime-database-url` → API `DATABASE_URL` | Candidate password-authenticated PostgreSQL URL using login principal `scrolith_kyc_acceptance_runtime_login`, database `scrolith_kyc_acceptance_test`, host `scrolithkycpg179sea27.postgres.database.azure.com`, port 5432, `sslmode=verify-full`, and the mounted CA path in `sslrootcert`. It inherits the NOLOGIN runtime group. Password component must be URL-encoded. Never place the URL in source/params/logs. |
+| `runtimeDatabaseUrlSecretUri` | `apiVaultName` | `runtime-database-url` → API `DATABASE_URL` | Candidate password-authenticated PostgreSQL URL using login principal `scrolith_kyc_acceptance_runtime_login`, database `scrolith_kyc_acceptance_test`, host `scrolithkycpg179sea27.postgres.database.azure.com`, port 5432, `sslmode=verify-full`, and `/mnt/kyc-postgres-ca/ca-bundle.pem` in `sslrootcert`. It inherits the NOLOGIN runtime group. Password component must be URL-encoded. Never place the URL in source/params/logs. |
+| `apiPostgresCaBundleSecretUri` | `apiVaultName` | `postgres-ca-bundle` → API Secret volume file `/mnt/kyc-postgres-ca/ca-bundle.pem` | Raw PEM bundle containing the Microsoft RSA Root Certificate Authority 2017 and DigiCert Global Root G2 certificates, concatenated in one secret value. Do not base64-encode this value. |
 | `jwtSecretUri` | `apiVaultName` | `jwt-signing-secret` → API `JWT_SECRET` | High-entropy candidate-only random text secret. Production mode must fail if it is missing; the code's development fallback is not valid for this candidate. |
 | `scannerClientCaSecretUri` | `apiVaultName` | `scanner-client-ca` → API `CLAMAV_TLS_CA_B64` | Standard base64 text (with canonical padding) of PEM CA certificate(s) that validate the scanner bridge's server certificate chain. No private key. |
 | `scannerClientCertificateSecretUri` | `apiVaultName` | `scanner-client-certificate` → API `CLAMAV_TLS_CLIENT_CERT_B64` | Standard base64 text of the API client certificate chain in PEM; client-auth EKU. |
@@ -272,10 +274,13 @@ references](https://learn.microsoft.com/en-us/azure/container-apps/manage-secret
 | `scannerServerCertificateSecretUri` | `scannerVaultName` | `scanner-server-certificate` → bridge `BRIDGE_TLS_SERVER_CERT_B64` | Standard base64 text of the bridge server certificate chain in PEM; SAN must include the exact internal scanner DNS name; server-auth EKU. |
 | `scannerServerPrivateKeySecretUri` | `scannerVaultName` | `scanner-server-private-key` → bridge `BRIDGE_TLS_SERVER_KEY_B64` | Standard base64 text of the matching server private key in supported PEM form. |
 | `scannerClientAuthoritySecretUri` | `scannerVaultName` | `scanner-client-authority` → bridge `BRIDGE_TLS_CLIENT_CA_B64` | Standard base64 text of PEM CA certificate(s) that validate the API's client certificate chain. No private key. |
-| `migratorDatabaseUrlSecretUri` | `migratorVaultName` | `migrator-database-url` → one-shot migrator `DATABASE_URL` | Candidate PostgreSQL URL using login principal `scrolith_kyc_acceptance_migrator_login`, same exact database and canonical host, `sslmode=verify-full`, `sslaccept=strict`, the mounted CA path in `sslcert`, and URL-encoded `options=-c%20role%3Dscrolith_kyc_acceptance_migrator`. This makes the NOLOGIN group the session's `current_user`, so Prisma-created objects have the group owner. Use a distinct password from runtime. |
+| `migratorDatabaseUrlSecretUri` | `migratorVaultName` | `migrator-database-url` → one-shot migrator `DATABASE_URL` | Candidate PostgreSQL URL using login principal `scrolith_kyc_acceptance_migrator_login`, same exact database and canonical host, `sslmode=verify-full`, `sslaccept=strict`, `/mnt/kyc-postgres-ca/ca-bundle.pem` in `sslcert`, and URL-encoded `options=-c%20role%3Dscrolith_kyc_acceptance_migrator`. This makes the NOLOGIN group the session's `current_user`, so Prisma-created objects have the group owner. Use a distinct password from runtime. |
+| `migratorPostgresCaBundleSecretUri` | `migratorVaultName` | `postgres-ca-bundle` → migrator job Secret volume file `/mnt/kyc-postgres-ca/ca-bundle.pem` | Same raw concatenated PEM trust bundle as the API copy, stored as a separate secret in the migrator vault so the migrator identity reads only its own vault. Do not base64-encode this value. |
 
-All six TLS secret payloads are base64-encoded PEM **because the Bicep passes
-them to environment variables consumed by strict base64 decoders**. The API
+All six scanner mTLS secret payloads are base64-encoded PEM **because the Bicep passes
+them to environment variables consumed by strict base64 decoders**. The two
+PostgreSQL CA bundle secrets are raw concatenated PEM files mounted by ACA Secret
+volumes; they are not base64 encoded. The API
 rejects an IP/empty TLS server name and uses `rejectUnauthorized=true`, the
 configured `servername`, and TLS 1.2 minimum. The Go bridge uses the configured
 server certificate/key, requires and verifies client certificates against its
@@ -297,7 +302,7 @@ check before production use.
    verify the database exists, is PostgreSQL 17, is empty/unmigrated, and
    contains no user data. The preflight is intentionally fresh-database only.
 2. **Physical vault/secret identifiers are not source-pinned.** Confirm three
-   distinct candidate vault names, each of the nine secret names and exact
+   distinct candidate vault names, each of the eleven secret names and exact
    version IDs, and the intended user-assigned identity per vault. The current
    repository contains examples only, not authoritative deployed names.
 3. **The Bicep-native URI gate is weaker than the standalone validator.** The
@@ -321,9 +326,9 @@ check before production use.
 7. **Candidate TLS deployment remains unverified.** The exact-client local
    PostgreSQL 17 matrix verifies the supported Prisma CLI strict configuration
    and the runtime `pg`/Prisma adapter CA/hostname checks. It does not prove
-   that candidate Azure workloads mount the approved CA at the configured
-   absolute path, resolve the canonical private FQDN, or authenticate with
-   their separately provisioned passwords. Verify those from the approved
+   that the deployed candidate workloads resolve the versioned CA references and
+   mount the bundle at `/mnt/kyc-postgres-ca/ca-bundle.pem`, resolve the canonical
+   private FQDN, or authenticate with their separately provisioned passwords. Verify those from the approved
    private candidate runner before any candidate apply or migration. PostgreSQL
    `pg_stat_ssl` proves encryption only, not peer identity.
 8. **Redis in this Bicep is a loopback sidecar.** `REDIS_URL` points to
@@ -429,8 +434,8 @@ candidate database.
 [`scripts/kyc-candidate-db-secret-contract.test.mjs`](../scripts/kyc-candidate-db-secret-contract.test.mjs)
 checks the exact candidate targets/role names, read-only nature of inspect and
 preflight scripts, least-privilege role attributes and explicit grants, the
-143-migration/no-sequence source inventory, all nine Bicep secret-to-vault
-bindings, versioned URI/vault-host rejection, and the bridge/API mTLS settings.
+143-migration/no-sequence source inventory, all eleven Bicep secret-to-vault
+bindings and the two CA Secret volume mounts, versioned URI/vault-host rejection, and the bridge/API mTLS settings.
 It uses only checked-in text and synthetic URI fixtures; it makes no network,
 Azure, Key Vault, or database calls.
 The local PostgreSQL validation above is a separate manual run, not part of
@@ -443,7 +448,7 @@ this Node contract test.
 - [ ] Candidate owner verifies DB is fresh, empty, private, PostgreSQL 17, and
   has no real-user data; private hostname TLS verification is tested from the
   approved candidate runner (the VM libpq result above is owner-reported only).
-- [ ] Each of the nine references points to the intended versioned secret in
+- [ ] Each of the eleven references points to the intended versioned secret in
   exactly the configured API/scanner/migrator vault; each workload identity has
   only its own vault read access.
 - [ ] Runtime and migrator URLs use distinct principals and `sslmode=verify-full`;

@@ -16,6 +16,7 @@ const DIGEST_KEYS = [
 ];
 const SECRET_URI_KEYS = [
   'runtimeDatabaseUrlSecretUri',
+  'apiPostgresCaBundleSecretUri',
   'jwtSecretUri',
   'scannerClientCaSecretUri',
   'scannerClientCertificateSecretUri',
@@ -23,13 +24,14 @@ const SECRET_URI_KEYS = [
   'scannerServerCertificateSecretUri',
   'scannerServerPrivateKeySecretUri',
   'scannerClientAuthoritySecretUri',
-  'migratorDatabaseUrlSecretUri'
+  'migratorDatabaseUrlSecretUri',
+  'migratorPostgresCaBundleSecretUri'
 ];
 const VAULT_URI_GROUPS = [
   {
     vaultKey: 'apiVaultName',
     uriKeys: [
-      'runtimeDatabaseUrlSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
+      'runtimeDatabaseUrlSecretUri', 'apiPostgresCaBundleSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
       'scannerClientCertificateSecretUri', 'scannerClientPrivateKeySecretUri'
     ]
   },
@@ -40,7 +42,7 @@ const VAULT_URI_GROUPS = [
       'scannerClientAuthoritySecretUri'
     ]
   },
-  { vaultKey: 'migratorVaultName', uriKeys: ['migratorDatabaseUrlSecretUri'] }
+  { vaultKey: 'migratorVaultName', uriKeys: ['migratorDatabaseUrlSecretUri', 'migratorPostgresCaBundleSecretUri'] }
 ];
 const ALLOWED_KEYS = new Set([
   'deployWorkloads', 'workloadApproval', 'externalAcrScopeApproval',

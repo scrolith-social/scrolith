@@ -54,6 +54,9 @@ param redisImageDigestHex string = ''
 @description('Versioned Key Vault secret URI for the candidate runtime DATABASE_URL.')
 param runtimeDatabaseUrlSecretUri string = ''
 
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the API container.')
+param apiPostgresCaBundleSecretUri string = ''
+
 @description('Versioned Key Vault secret URI for the candidate JWT signing key.')
 param jwtSecretUri string = ''
 
@@ -78,6 +81,9 @@ param scannerClientAuthoritySecretUri string = ''
 @description('Versioned Key Vault secret URI for the candidate migrator DATABASE_URL.')
 param migratorDatabaseUrlSecretUri string = ''
 
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the migrator job.')
+param migratorPostgresCaBundleSecretUri string = ''
+
 var candidateResourceGroupName = 'rg-scrolith-kyc-pr179-candidate-20261127'
 
 module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
@@ -98,6 +104,7 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
     scannerBridgeImageDigestHex: scannerBridgeImageDigestHex
     redisImageDigestHex: redisImageDigestHex
     runtimeDatabaseUrlSecretUri: runtimeDatabaseUrlSecretUri
+    apiPostgresCaBundleSecretUri: apiPostgresCaBundleSecretUri
     jwtSecretUri: jwtSecretUri
     scannerClientCaSecretUri: scannerClientCaSecretUri
     scannerClientCertificateSecretUri: scannerClientCertificateSecretUri
@@ -106,6 +113,7 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
     scannerServerPrivateKeySecretUri: scannerServerPrivateKeySecretUri
     scannerClientAuthoritySecretUri: scannerClientAuthoritySecretUri
     migratorDatabaseUrlSecretUri: migratorDatabaseUrlSecretUri
+    migratorPostgresCaBundleSecretUri: migratorPostgresCaBundleSecretUri
   }
 }
 

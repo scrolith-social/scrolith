@@ -22,7 +22,7 @@ const completeWorkloadParameters = () => {
     parameters[key] = { value: 'a'.repeat(64) };
   }
   const apiVaultSecrets = new Set([
-    'runtimeDatabaseUrlSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
+    'runtimeDatabaseUrlSecretUri', 'apiPostgresCaBundleSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
     'scannerClientCertificateSecretUri', 'scannerClientPrivateKeySecretUri'
   ]);
   const scannerVaultSecrets = new Set([
@@ -30,10 +30,11 @@ const completeWorkloadParameters = () => {
     'scannerClientAuthoritySecretUri'
   ]);
   for (const [index, key] of [
-    'runtimeDatabaseUrlSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
+    'runtimeDatabaseUrlSecretUri', 'apiPostgresCaBundleSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
     'scannerClientCertificateSecretUri', 'scannerClientPrivateKeySecretUri',
     'scannerServerCertificateSecretUri', 'scannerServerPrivateKeySecretUri',
-    'scannerClientAuthoritySecretUri', 'migratorDatabaseUrlSecretUri'
+    'scannerClientAuthoritySecretUri', 'migratorDatabaseUrlSecretUri',
+    'migratorPostgresCaBundleSecretUri'
   ].entries()) {
     const vaultName = apiVaultSecrets.has(key)
       ? 'kv-kyc-api-acceptance'
