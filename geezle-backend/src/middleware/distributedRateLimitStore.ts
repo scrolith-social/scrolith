@@ -2,6 +2,18 @@ import type Redis from 'ioredis';
 import { MemoryStore, type ClientRateLimitInfo, type IncrementResponse, type Options, type Store } from 'express-rate-limit';
 import { connectRedisClient, createRedisClient } from '../services/redis/entraRedis';
 
+// Permit the plain Redis transport without Entra only for explicit loopback URLs.
+const LOOPBACK_REDIS_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+const isUnauthenticatedLoopbackRedisUrl = (value: string): boolean => {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'redis:' && LOOPBACK_REDIS_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Redis-backed hit counter for multi-replica deployments. Protected runtimes
  * fail closed; only local development may use the bounded memory fallback.
@@ -12,6 +24,7 @@ export class DistributedRateLimitStore implements Store {
   private readonly fallback = new MemoryStore();
   readonly prefix: string;
   private readonly failClosed: boolean;
+  private readonly unauthenticatedLoopbackRedis: boolean;
   private connectionPromise: Promise<void> | undefined;
   private state: 'idle' | 'connecting' | 'ready' | 'unavailable' | 'closed' = 'idle';
   private lastFailureAt = 0;
@@ -24,6 +37,7 @@ export class DistributedRateLimitStore implements Store {
     this.redis = createRedisClient(redisUrl, { clientId: options.entraClientId, requireManagedIdentity: false });
     this.prefix = prefix;
     this.failClosed = options.failClosed ?? false;
+    this.unauthenticatedLoopbackRedis = isUnauthenticatedLoopbackRedisUrl(redisUrl);
     this.entraClientId = options.entraClientId;
     const client = this.redis as Redis & { on?: (event: string, listener: (...args: any[]) => void) => unknown };
     client.on?.('ready', () => {
@@ -103,11 +117,12 @@ export class DistributedRateLimitStore implements Store {
     this.state = 'connecting';
     const username = String(process.env.REDIS_ENTRA_OBJECT_ID || '').trim();
     const localCiRedis = process.env.NODE_ENV === 'test' && process.env.REDIS_TEST_MODE === 'local';
+    const requireManagedIdentity = this.failClosed && !localCiRedis && !this.unauthenticatedLoopbackRedis;
     const attempt = (async () => {
       try {
         const stop = this.entraClientId
           ? await connectRedisClient(this.redis, { clientId: this.entraClientId, username }, true)
-          : await connectRedisClient(this.redis, undefined, this.failClosed && !localCiRedis);
+          : await connectRedisClient(this.redis, undefined, requireManagedIdentity);
         if (this.state === 'closed') {
           stop?.();
           throw new Error('Redis rate-limit store is closed');
