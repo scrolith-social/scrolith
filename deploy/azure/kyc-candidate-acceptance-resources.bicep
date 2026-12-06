@@ -59,6 +59,9 @@ param redisImageDigestHex string = ''
 @description('Versioned Key Vault secret URI for the candidate runtime DATABASE_URL. Secret must point only to the candidate acceptance database.')
 param runtimeDatabaseUrlSecretUri string = ''
 
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the API container.')
+param apiPostgresCaBundleSecretUri string = ''
+
 @description('Versioned Key Vault secret URI for a candidate-only JWT signing key.')
 param jwtSecretUri string = ''
 
@@ -82,6 +85,9 @@ param scannerClientAuthoritySecretUri string = ''
 
 @description('Versioned Key Vault secret URI for the candidate migrator DATABASE_URL.')
 param migratorDatabaseUrlSecretUri string = ''
+
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the migrator job.')
+param migratorPostgresCaBundleSecretUri string = ''
 
 var candidateResourceGroupName = 'rg-scrolith-kyc-pr179-candidate-20261127'
 var candidateEnvironmentName = 'cae-kyc-pr179-cand-20261127'
@@ -113,7 +119,7 @@ var frontendOrigin = 'https://${frontendAppName}.${environment.properties.defaul
 var apiOrigin = 'https://${apiAppName}.${environment.properties.defaultDomain}'
 var scannerTlsServerName = '${scannerAppName}.internal.${environment.properties.defaultDomain}'
 var workloadImageInputsPresent = length(apiImageDigestHex) == 64 && length(migratorImageDigestHex) == 64 && length(frontendImageDigestHex) == 64 && frontendSourceCommit == expectedFrontendSourceCommit && length(clamAvImageDigestHex) == 64 && length(scannerBridgeImageDigestHex) == 64 && length(redisImageDigestHex) == 64
-var workloadSecretUrisPresent = startsWith(runtimeDatabaseUrlSecretUri, 'https://') && contains(runtimeDatabaseUrlSecretUri, '/secrets/') && startsWith(jwtSecretUri, 'https://') && contains(jwtSecretUri, '/secrets/') && startsWith(scannerClientCaSecretUri, 'https://') && contains(scannerClientCaSecretUri, '/secrets/') && startsWith(scannerClientCertificateSecretUri, 'https://') && contains(scannerClientCertificateSecretUri, '/secrets/') && startsWith(scannerClientPrivateKeySecretUri, 'https://') && contains(scannerClientPrivateKeySecretUri, '/secrets/') && startsWith(scannerServerCertificateSecretUri, 'https://') && contains(scannerServerCertificateSecretUri, '/secrets/') && startsWith(scannerServerPrivateKeySecretUri, 'https://') && contains(scannerServerPrivateKeySecretUri, '/secrets/') && startsWith(scannerClientAuthoritySecretUri, 'https://') && contains(scannerClientAuthoritySecretUri, '/secrets/') && startsWith(migratorDatabaseUrlSecretUri, 'https://') && contains(migratorDatabaseUrlSecretUri, '/secrets/')
+var workloadSecretUrisPresent = startsWith(runtimeDatabaseUrlSecretUri, 'https://') && contains(runtimeDatabaseUrlSecretUri, '/secrets/') && startsWith(apiPostgresCaBundleSecretUri, 'https://') && contains(apiPostgresCaBundleSecretUri, '/secrets/') && startsWith(jwtSecretUri, 'https://') && contains(jwtSecretUri, '/secrets/') && startsWith(scannerClientCaSecretUri, 'https://') && contains(scannerClientCaSecretUri, '/secrets/') && startsWith(scannerClientCertificateSecretUri, 'https://') && contains(scannerClientCertificateSecretUri, '/secrets/') && startsWith(scannerClientPrivateKeySecretUri, 'https://') && contains(scannerClientPrivateKeySecretUri, '/secrets/') && startsWith(scannerServerCertificateSecretUri, 'https://') && contains(scannerServerCertificateSecretUri, '/secrets/') && startsWith(scannerServerPrivateKeySecretUri, 'https://') && contains(scannerServerPrivateKeySecretUri, '/secrets/') && startsWith(scannerClientAuthoritySecretUri, 'https://') && contains(scannerClientAuthoritySecretUri, '/secrets/') && startsWith(migratorDatabaseUrlSecretUri, 'https://') && contains(migratorDatabaseUrlSecretUri, '/secrets/') && startsWith(migratorPostgresCaBundleSecretUri, 'https://') && contains(migratorPostgresCaBundleSecretUri, '/secrets/')
 var externalAcrScopeApprovalRequired = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP'
 var externalAcrScopeApproved = externalAcrScopeApproval == externalAcrScopeApprovalRequired
 var workloadDeploymentEnabled = deployWorkloads && workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS' && externalAcrScopeApproved && workloadImageInputsPresent && workloadSecretUrisPresent
@@ -459,6 +465,11 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
           identity: apiIdentity.id
         }
         {
+          name: 'postgres-ca-bundle'
+          keyVaultUrl: apiPostgresCaBundleSecretUri
+          identity: apiIdentity.id
+        }
+        {
           name: 'jwt-signing-secret'
           keyVaultUrl: jwtSecretUri
           identity: apiIdentity.id
@@ -552,6 +563,12 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
             { name: 'CLAMAV_TIMEOUT_MS', value: '15000' }
             { name: 'CLAMAV_RETRIES', value: '1' }
           ]
+          volumeMounts: [
+            {
+              volumeName: 'postgres-ca-bundle'
+              mountPath: '/mnt/kyc-postgres-ca'
+            }
+          ]
         }
         {
           name: 'redis'
@@ -573,6 +590,18 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
             cpu: json('0.25')
             memory: '0.5Gi'
           }
+        }
+      ]
+      volumes: [
+        {
+          name: 'postgres-ca-bundle'
+          storageType: 'Secret'
+          secrets: [
+            {
+              secretRef: 'postgres-ca-bundle'
+              path: 'ca-bundle.pem'
+            }
+          ]
         }
       ]
       scale: {
@@ -820,6 +849,11 @@ resource candidateMigratorJob 'Microsoft.App/jobs@2024-03-01' = if (workloadDepl
           keyVaultUrl: migratorDatabaseUrlSecretUri
           identity: migratorIdentity.id
         }
+        {
+          name: 'postgres-ca-bundle'
+          keyVaultUrl: migratorPostgresCaBundleSecretUri
+          identity: migratorIdentity.id
+        }
       ]
     }
     template: {
@@ -834,6 +868,24 @@ resource candidateMigratorJob 'Microsoft.App/jobs@2024-03-01' = if (workloadDepl
           env: [
             { name: 'NODE_ENV', value: 'production' }
             { name: 'DATABASE_URL', secretRef: 'migrator-database-url' }
+          ]
+          volumeMounts: [
+            {
+              volumeName: 'postgres-ca-bundle'
+              mountPath: '/mnt/kyc-postgres-ca'
+            }
+          ]
+        }
+      ]
+      volumes: [
+        {
+          name: 'postgres-ca-bundle'
+          storageType: 'Secret'
+          secrets: [
+            {
+              secretRef: 'postgres-ca-bundle'
+              path: 'ca-bundle.pem'
+            }
           ]
         }
       ]

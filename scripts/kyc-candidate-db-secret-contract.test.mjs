@@ -17,6 +17,7 @@ const withoutSqlStrings = (value) => value.replace(/'(?:''|[^'])*'/g, "''");
 
 const uriParameters = {
   runtimeDatabaseUrlSecretUri: 'api',
+  apiPostgresCaBundleSecretUri: 'api',
   jwtSecretUri: 'api',
   scannerClientCaSecretUri: 'api',
   scannerClientCertificateSecretUri: 'api',
@@ -24,7 +25,8 @@ const uriParameters = {
   scannerServerCertificateSecretUri: 'scanner',
   scannerServerPrivateKeySecretUri: 'scanner',
   scannerClientAuthoritySecretUri: 'scanner',
-  migratorDatabaseUrlSecretUri: 'migrator'
+  migratorDatabaseUrlSecretUri: 'migrator',
+  migratorPostgresCaBundleSecretUri: 'migrator'
 };
 const vaultParameters = {
   api: 'kv-candidate-api',
@@ -162,7 +164,7 @@ test('rollback revokes the same candidate runtime surface and does not remove da
   assert.doesNotMatch(body, /REVOKE\s+CREATE\s+ON\s+SCHEMA|REVOKE\s+CONNECT\s+ON\s+DATABASE/i);
 });
 
-test('all nine secret URIs map to the intended component vault and require pinned versions', () => {
+test('all eleven secret URIs map to the intended component vault and require pinned versions', () => {
   const parameters = validWorkloadParameters();
   assert.deepEqual(validateCandidateParameters(parameters), { workloadDeploymentReady: true });
 
@@ -179,6 +181,7 @@ test('all nine secret URIs map to the intended component vault and require pinne
   const bicep = read('deploy/azure/kyc-candidate-acceptance-resources.bicep');
   const secretBindings = [
     ['runtime-database-url', 'runtimeDatabaseUrlSecretUri', 'apiIdentity.id'],
+    ['postgres-ca-bundle', 'apiPostgresCaBundleSecretUri', 'apiIdentity.id'],
     ['jwt-signing-secret', 'jwtSecretUri', 'apiIdentity.id'],
     ['scanner-client-ca', 'scannerClientCaSecretUri', 'apiIdentity.id'],
     ['scanner-client-certificate', 'scannerClientCertificateSecretUri', 'apiIdentity.id'],
@@ -186,12 +189,19 @@ test('all nine secret URIs map to the intended component vault and require pinne
     ['scanner-server-certificate', 'scannerServerCertificateSecretUri', 'scannerIdentity.id'],
     ['scanner-server-private-key', 'scannerServerPrivateKeySecretUri', 'scannerIdentity.id'],
     ['scanner-client-authority', 'scannerClientAuthoritySecretUri', 'scannerIdentity.id'],
-    ['migrator-database-url', 'migratorDatabaseUrlSecretUri', 'migratorIdentity.id']
+    ['migrator-database-url', 'migratorDatabaseUrlSecretUri', 'migratorIdentity.id'],
+    ['postgres-ca-bundle', 'migratorPostgresCaBundleSecretUri', 'migratorIdentity.id']
   ];
   for (const [secretName, uriParameter, identity] of secretBindings) {
     const escaped = secretName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(bicep, new RegExp(`name:\\s*'${escaped}'[\\s\\S]{0,180}keyVaultUrl:\\s*${uriParameter}[\\s\\S]{0,120}identity:\\s*${identity}`));
   }
+  assert.equal(bicep.split("volumeName: 'postgres-ca-bundle'").length - 1, 2);
+  assert.equal(bicep.split("storageType: 'Secret'").length - 1, 2);
+  assert.equal(bicep.split("mountPath: '/mnt/kyc-postgres-ca'").length - 1, 2);
+  assert.equal(bicep.split("path: 'ca-bundle.pem'").length - 1, 2);
+  assert.ok(new RegExp("name: 'api'[\\s\\S]*?volumeMounts:[\\s\\S]*?mountPath: '/mnt/kyc-postgres-ca'").test(bicep));
+  assert.ok(new RegExp("name: 'migrator'[\\s\\S]*?volumeMounts:[\\s\\S]*?mountPath: '/mnt/kyc-postgres-ca'").test(bicep));
 });
 
 test('DATABASE_URL references use distinct login principals and preserve migrator group ownership', () => {
@@ -215,6 +225,9 @@ test('DATABASE_URL references use distinct login principals and preserve migrato
   assert.match(docs, /options=-c%20role%3Dscrolith_kyc_acceptance_migrator/);
   assert.match(docs, /sslmode=verify-full/);
   assert.match(docs, /runtimeDatabaseUrlSecretUri[^\n]*sslrootcert/);
+  assert.match(docs, /apiPostgresCaBundleSecretUri[^\n]*postgres-ca-bundle/);
+  assert.match(docs, /migratorPostgresCaBundleSecretUri[^\n]*postgres-ca-bundle/);
+  assert.match(docs, /\/mnt\/kyc-postgres-ca\/ca-bundle\.pem/);
   assert.match(docs, /migratorDatabaseUrlSecretUri[^\n]*sslcert/);
   assert.match(prismaConfig, /url:\s*env\('DATABASE_URL'\)/);
   assert.doesNotMatch(`${bootstrap}\n${apply}\n${rollback}`, /\bPASSWORD\s+['"]/i);

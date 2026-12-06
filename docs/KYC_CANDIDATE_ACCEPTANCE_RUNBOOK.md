@@ -207,8 +207,13 @@ key references, server-name verification, a 15-second timeout, one retry, and
 configured. Azure ingress restrictions and network isolation are additional
 boundaries; mTLS remains required at the scanner protocol.
 
-All new application secrets are referenced by versioned Key Vault secret URI
-and user-assigned identity. Store secret material only through the approved
+All application secrets are referenced by versioned Key Vault secret URI
+and user-assigned identity. The API and migrator each receive a separate raw PEM
+`postgres-ca-bundle` secret from their own vault, mounted at
+`/mnt/kyc-postgres-ca/ca-bundle.pem` as a Secret volume. The value is the
+concatenated Microsoft RSA Root CA 2017 and DigiCert Global Root G2 PEM bundle,
+not base64 text; the API URL uses it via `sslrootcert`, while Prisma CLI uses it
+via `sslcert` with `sslaccept=strict`. Store secret material only through the approved
 secret-management channel. Do not put secret values in Bicep parameters,
 command arguments, source, deployment output, logs, or the PR. The parameter
 validator rejects unapproved parameter names, non-digest image values, and
@@ -369,8 +374,9 @@ were **not run** for this PR.
    Required settings are `deployWorkloads=true`,
    `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS`, and
    `frontendSourceCommit=4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Bicep also requires six
-   64-character digest inputs and nine HTTPS secret references containing a
-   `/secrets/` path. Before deployment, run the parameter validator above; it
+   64-character digest inputs and eleven HTTPS secret references containing a
+   `/secrets/` path, including separate versioned PostgreSQL CA bundle references
+   in the API and migrator vaults. Before deployment, run the parameter validator above; it
    enforces lowercase 64-character SHA-256 hex digests, the exact reviewed
    frontend source commit, and versioned
    `*.vault.azure.net/secrets/<name>/<version>` references, and checks that
