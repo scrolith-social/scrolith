@@ -213,7 +213,7 @@ and user-assigned identity. The API and migrator each receive a separate raw PEM
 `/mnt/kyc-postgres-ca/ca-bundle.pem` as a Secret volume. The value is the
 concatenated Microsoft RSA Root CA 2017 and DigiCert Global Root G2 PEM bundle,
 not base64 text; the API URL uses it via `sslrootcert`, while Prisma CLI uses it
-via `sslcert` with `sslaccept=strict. Store secret material only through the approved
+via `sslcert` with `sslaccept=strict`. Store secret material only through the approved
 secret-management channel. Do not put secret values in Bicep parameters,
 command arguments, source, deployment output, logs, or the PR. The parameter
 validator rejects unapproved parameter names, non-digest image values, and
