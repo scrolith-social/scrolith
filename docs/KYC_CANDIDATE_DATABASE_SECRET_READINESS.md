@@ -76,10 +76,10 @@ write permission.
 
 The `scrolith_kyc_acceptance_migrator` group role remains `NOLOGIN INHERIT` and
 receives `CONNECT`, `USAGE`, and `CREATE` on `public`; it is not a database
-owner and has no CREATEROLE, CREATEDB, SUPERUSER, REPLICATION, BYPASSRLS, or
-membership grants. The separate `scrolith_kyc_acceptance_migrator_login`
-principal is `LOGIN NOINHERIT`, has no elevated attributes, and receives only
-direct `CONNECT` on the database plus membership in the migrator group with
+owner and has no CREATEROLE, CREATEDB, SUPERUSER, REPLICATION, or BYPASSRLS
+attribute. The separate `scrolith_kyc_acceptance_migrator_login` principal is
+`LOGIN NOINHERIT`, has no elevated attributes, and receives only direct
+`CONNECT` on the database plus membership in the migrator group with
 `INHERIT FALSE, SET TRUE, ADMIN FALSE`. The direct CONNECT grant is necessary
 because the login cannot inherit it before the connection-start role setting is
 applied. The migrator `DATABASE_URL` must name this login principal and include
@@ -104,20 +104,35 @@ objects and `_prisma_migrations` are expected to be owned by the migrator that
 creates them. Do not mass-transfer ownership of existing objects. Azure
 Database for PostgreSQL Flexible Server is managed and does not grant a true
 superuser to the customer; its server administrator is a constrained
-`azure_pg_admin` member. Confirm that the actual owner can grant the required
+`azure_pg_admin` member. In PostgreSQL 17, when this non-superuser
+`CREATEROLE` administrator creates each of the four candidate roles, PostgreSQL
+automatically records an `ADMIN TRUE, INHERIT FALSE, SET FALSE` membership for
+the creator, with the managed bootstrap superuser as grantor. These links let
+the trusted database administrator manage the roles and can be used to grant
+the administrator further membership options; they do not give the runtime or
+migrator login those privileges. The SQL accepts only four such links from one
+non-superuser CREATEROLE member of `azure_pg_admin`, granted by a superuser,
+with no `INHERIT` or `SET` option. It still requires exactly the two reviewed
+application login/group memberships and rejects all other links. The database
+administrator remains a trusted security boundary; do not use this package with
+an untrusted role creator. Confirm that the actual owner can grant the required
 schema privileges before proceeding; do not try to bypass managed-service
-restrictions. [Microsoft: PostgreSQL Flexible Server access
-management](https://learn.microsoft.com/en-us/azure/postgresql/security/security-access-control).
+restrictions. [PostgreSQL 17 role attributes](https://www.postgresql.org/docs/17/role-attributes.html);
+[Microsoft: PostgreSQL Flexible Server access management](https://learn.microsoft.com/en-us/azure/postgresql/security/security-access-control).
 
-`bootstrap-roles.sql` creates the two NOLOGIN group roles and the two dedicated
-LOGIN principals, without setting either password. It stops if any of the four
-role names already exist, so it cannot adopt an unknown password or role state.
+`bootstrap-roles.sql` requires the non-superuser Azure server administrator
+(`CREATEROLE` and membership in `azure_pg_admin`) and creates the two NOLOGIN
+group roles plus two dedicated LOGIN principals, without setting passwords. It
+stops if any of the four names already exist, so it cannot adopt unknown role
+state. It verifies the four PostgreSQL 17 creator links described above before
+granting the two application login/group memberships.
 The runtime login inherits only the runtime group's grants and cannot `SET ROLE`;
 the migrator login gets only direct database CONNECT before its startup role
 setting activates the migrator group. `apply.sql` requires
 `session_user = scrolith_kyc_acceptance_migrator_login` and
-`current_user = scrolith_kyc_acceptance_migrator`, a still-NOLOGIN runtime group,
-migrator ownership of migrated public relations, and exactly 143 successful
+`current_user = scrolith_kyc_acceptance_migrator`, the exact four trusted Azure
+creator ADMIN-only links plus two application memberships, a still-NOLOGIN
+runtime group, migrator ownership of migrated public relations, and exactly 143 successful
 migration-ledger rows. It refuses any prior effective runtime privilege on its
 grant targets. `rollback.sql` requires the same migrator login/group identity
 and a NOLOGIN runtime group; it revokes only the listed runtime ACLs and leaves
@@ -395,9 +410,9 @@ server, Key Vault, production database, or user data was accessed.
 
 | Check | Result |
 | --- | --- |
-| `node --test scripts/kyc-candidate-db-secret-contract.test.mjs` | 9 contract tests pass. |
+| `node --test scripts/kyc-candidate-db-secret-contract.test.mjs` | The prior 9 contract tests passed before the Azure creator-membership correction; check the current PR run for the updated head. |
 | `preflight.sql` on the fresh disposable database | Exit 0; PostgreSQL 17 and TLS reported, empty public schema accepted. |
-| `bootstrap-roles.sql` | Exit 0; two NOLOGIN groups and two LOGIN principals created without passwords. Membership options matched the runtime inherit/no-SET and migrator no-inherit/SET-only design. |
+| `bootstrap-roles.sql` | The prior local rehearsal used a superuser, which does not reproduce Azure PostgreSQL 17's automatic creator links. The updated CI harness runs bootstrap as a synthetic non-superuser Azure administrator and checks the four superuser-granted ADMIN-only creator links plus the two reviewed application memberships. Await the exact-head workflow result before treating this correction as validated. |
 | `prisma migrate deploy` as migrator login with startup `options` | Exit 0; all 143 migrations applied. A repeat exited 0 with no pending migrations. The migration ledger showed 143 successful and 0 incomplete rows; 356 public relations were owned by the migrator group. |
 | Repeat `bootstrap-roles.sql` | Expected exit 3; it stopped on the existing-role guard. Before/after role attributes and membership output were identical. |
 | Runtime synthetic SQL | INSERT and allowlisted `User.avatar` update/reload succeeded. `User.email` update, `User` delete, public-schema CREATE, and `SET ROLE runtime-group` each failed with permission denied. Effective table-wide User UPDATE, DELETE, TRUNCATE and schema CREATE were false; avatar UPDATE was true. The synthetic row was removed by the local admin. |
@@ -448,3 +463,23 @@ this Node contract test.
 - [ ] Private runner, image provenance/scans, Bicep what-if, cost window, owner,
   spending alert scope, and cleanup deadline are approved before any billable
   workload is started.
+
+## Azure PostgreSQL 17 role-creation finding (2026-12-06)
+
+The owner reports that the candidate server accepted TLS hostname verification and
+that `preflight.sql` found the expected fresh database. The first run of the
+previous `bootstrap-roles.sql` stopped at its membership guard. A diagnostic
+transaction created the four candidate role names and showed four automatic
+membership rows from `kycbootstrap`, each with `ADMIN TRUE, INHERIT FALSE,
+SET FALSE`; the connection ended without `COMMIT`, so those diagnostic roles
+were rolled back. A subsequent catalog query found no candidate roles or
+memberships after the failed bootstrap. No migration, password provisioning,
+Key Vault update, or workload deployment has occurred.
+
+The correction in review updates bootstrap, apply, rollback, and inspection to
+recognize only PostgreSQL 17's exact creator-membership model, and changes the
+disposable PG17 harness to bootstrap as an Azure-like non-superuser administrator.
+Do not rerun the earlier bootstrap file. Wait for the reviewed correction to
+merge, then download the scripts from that exact merge commit and repeat the
+read-only preflight before the one-time role bootstrap.
+
