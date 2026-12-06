@@ -52,23 +52,32 @@ WHERE rolname IN (
 )
 ORDER BY rolname;
 
--- Membership options show whether a login inherits or can SET ROLE. Never read
--- role password hashes or authentication verifier data.
-SELECT granted.rolname AS granted_group,
+-- Include the server-generated ADMIN-only creator memberships as well as
+-- the two application login/group links. The former cannot inherit privileges
+-- or SET ROLE; never read password hashes or authentication verifier data.
+SELECT granted.rolname AS granted_role,
        member.rolname AS member_role,
+       grantor.rolname AS grantor_role,
        m.inherit_option,
        m.set_option,
        m.admin_option
 FROM pg_catalog.pg_auth_members AS m
 JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
 JOIN pg_catalog.pg_roles AS member ON member.oid = m.member
+JOIN pg_catalog.pg_roles AS grantor ON grantor.oid = m.grantor
 WHERE granted.rolname IN (
-        'scrolith_kyc_acceptance_runtime', 'scrolith_kyc_acceptance_migrator'
+        'scrolith_kyc_acceptance_runtime',
+        'scrolith_kyc_acceptance_runtime_login',
+        'scrolith_kyc_acceptance_migrator',
+        'scrolith_kyc_acceptance_migrator_login'
       )
    OR member.rolname IN (
-        'scrolith_kyc_acceptance_runtime_login', 'scrolith_kyc_acceptance_migrator_login'
+        'scrolith_kyc_acceptance_runtime',
+        'scrolith_kyc_acceptance_runtime_login',
+        'scrolith_kyc_acceptance_migrator',
+        'scrolith_kyc_acceptance_migrator_login'
       )
-ORDER BY granted.rolname, member.rolname;
+ORDER BY granted.rolname, member.rolname, grantor.rolname;
 
 SELECT n.nspname AS schema_name, pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner,
        c.relname AS relation_name, c.relkind AS relation_kind,
