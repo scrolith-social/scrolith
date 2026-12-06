@@ -341,9 +341,47 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       input: `CREATE ROLE azure_pg_admin NOLOGIN;\nCREATE ROLE synthetic_bootstrap_admin LOGIN CREATEROLE CREATEDB NOINHERIT;\nGRANT azure_pg_admin TO synthetic_bootstrap_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;\nGRANT pg_read_all_stats TO synthetic_bootstrap_admin;\nCREATE DATABASE scrolith OWNER synthetic_bootstrap_admin;\nCREATE DATABASE scrolith_kyc_acceptance_test OWNER synthetic_bootstrap_admin;\n`
     });
 
-    docker('bootstrap candidate roles on a fresh pre-migration KYC database using disposable PostgreSQL 17', psqlArgs('postgres', 'scrolith_kyc_acceptance_test'), {
+    docker('bootstrap candidate roles on a fresh pre-migration KYC database as a synthetic Azure Flexible Server administrator', psqlArgs('synthetic_bootstrap_admin', 'scrolith_kyc_acceptance_test'), {
       input: kycBootstrapSql
     });
+    const kycMembershipSummary = query(
+      'verify exact PostgreSQL 17 Azure creator ADMIN-only links and the two application memberships',
+      'synthetic_bootstrap_admin',
+      `SELECT concat_ws('|',
+        count(*)::text,
+        count(*) FILTER (WHERE grantor.rolsuper
+          AND member.rolname = 'synthetic_bootstrap_admin'
+          AND member.rolcreaterole AND NOT member.rolsuper
+          AND pg_catalog.pg_has_role(member.oid, 'azure_pg_admin', 'MEMBER')
+          AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)::text,
+        count(*) FILTER (WHERE
+          (granted.rolname = 'scrolith_kyc_acceptance_runtime'
+            AND member.rolname = 'scrolith_kyc_acceptance_runtime_login'
+            AND m.inherit_option AND NOT m.set_option AND NOT m.admin_option)
+          OR
+          (granted.rolname = 'scrolith_kyc_acceptance_migrator'
+            AND member.rolname = 'scrolith_kyc_acceptance_migrator_login'
+            AND NOT m.inherit_option AND m.set_option AND NOT m.admin_option))::text,
+        count(DISTINCT m.member) FILTER (WHERE grantor.rolsuper
+          AND member.rolname = 'synthetic_bootstrap_admin'
+          AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)::text,
+        count(DISTINCT m.roleid) FILTER (WHERE grantor.rolsuper
+          AND member.rolname = 'synthetic_bootstrap_admin'
+          AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)::text)
+      FROM pg_catalog.pg_auth_members AS m
+      JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
+      JOIN pg_catalog.pg_roles AS member ON member.oid = m.member
+      JOIN pg_catalog.pg_roles AS grantor ON grantor.oid = m.grantor
+      WHERE granted.rolname IN (
+        'scrolith_kyc_acceptance_runtime',
+        'scrolith_kyc_acceptance_runtime_login',
+        'scrolith_kyc_acceptance_migrator',
+        'scrolith_kyc_acceptance_migrator_login'
+      );`,
+      'scrolith_kyc_acceptance_test'
+    );
+    assert.equal(kycMembershipSummary, '6|4|2|1|4',
+      'the Azure-like CREATEROLE bootstrap must add four non-inheriting admin links and only two app memberships');
     const freshKycInspection = docker(
       'run actual KYC inspection as the candidate migrator login against a fresh pre-migration database with ON_ERROR_STOP',
       psqlArgs('scrolith_kyc_acceptance_migrator_login', 'scrolith_kyc_acceptance_test', ['-A', '-t', '-F', '|'], 'scrolith_kyc_acceptance_migrator'),

@@ -30,6 +30,10 @@ DECLARE
   runtime_login_oid oid;
   migrator_oid oid;
   migrator_login_oid oid;
+  creator_membership_count integer;
+  creator_member_count integer;
+  creator_role_count integer;
+  creator_grantor_count integer;
 BEGIN
   IF current_database() <> 'scrolith_kyc_acceptance_test' THEN
     RAISE EXCEPTION 'candidate rollback target database mismatch';
@@ -65,23 +69,70 @@ BEGIN
       FROM pg_catalog.pg_roles WHERE oid = migrator_login_oid) THEN
     RAISE EXCEPTION 'migrator login has unexpected attributes';
   END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_catalog.pg_auth_members AS m
-    WHERE (m.member IN (runtime_oid, runtime_login_oid, migrator_oid, migrator_login_oid)
-       OR m.roleid IN (runtime_oid, runtime_login_oid, migrator_oid, migrator_login_oid))
-      AND NOT (
-        (m.roleid = runtime_oid AND m.member = runtime_login_oid
-          AND m.inherit_option AND NOT m.set_option AND NOT m.admin_option)
-        OR
-        (m.roleid = migrator_oid AND m.member = migrator_login_oid
-          AND NOT m.inherit_option AND m.set_option AND NOT m.admin_option)
-      )
-  ) OR (
-    SELECT count(*) FROM pg_catalog.pg_auth_members AS m
-    WHERE (m.roleid = runtime_oid AND m.member = runtime_login_oid)
-       OR (m.roleid = migrator_oid AND m.member = migrator_login_oid)
-  ) <> 2 THEN
-    RAISE EXCEPTION 'candidate role memberships differ from the reviewed login/group model';
+  SELECT count(*), count(DISTINCT m.member), count(DISTINCT m.roleid),
+         count(DISTINCT m.grantor)
+    INTO creator_membership_count, creator_member_count,
+         creator_role_count, creator_grantor_count
+  FROM pg_catalog.pg_auth_members AS m
+  JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
+  JOIN pg_catalog.pg_roles AS member ON member.oid = m.member
+  JOIN pg_catalog.pg_roles AS grantor ON grantor.oid = m.grantor
+  WHERE granted.rolname IN (
+          'scrolith_kyc_acceptance_runtime',
+          'scrolith_kyc_acceptance_runtime_login',
+          'scrolith_kyc_acceptance_migrator',
+          'scrolith_kyc_acceptance_migrator_login'
+        )
+    AND member.rolname NOT IN (
+          'scrolith_kyc_acceptance_runtime',
+          'scrolith_kyc_acceptance_runtime_login',
+          'scrolith_kyc_acceptance_migrator',
+          'scrolith_kyc_acceptance_migrator_login'
+        )
+    AND member.rolcreaterole AND NOT member.rolsuper
+    AND pg_catalog.pg_has_role(member.oid, 'azure_pg_admin', 'MEMBER')
+    AND grantor.rolsuper
+    AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option;
+
+  IF creator_membership_count <> 4
+     OR creator_member_count <> 1
+     OR creator_role_count <> 4
+     OR creator_grantor_count <> 1
+     OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_auth_members AS m
+       JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
+       JOIN pg_catalog.pg_roles AS member ON member.oid = m.member
+       JOIN pg_catalog.pg_roles AS grantor ON grantor.oid = m.grantor
+       WHERE (m.member IN (runtime_oid, runtime_login_oid, migrator_oid, migrator_login_oid)
+          OR m.roleid IN (runtime_oid, runtime_login_oid, migrator_oid, migrator_login_oid))
+         AND NOT (
+           (m.roleid = runtime_oid AND m.member = runtime_login_oid
+             AND m.inherit_option AND NOT m.set_option AND NOT m.admin_option)
+           OR (m.roleid = migrator_oid AND m.member = migrator_login_oid
+             AND NOT m.inherit_option AND m.set_option AND NOT m.admin_option)
+           OR (granted.rolname IN (
+                 'scrolith_kyc_acceptance_runtime',
+                 'scrolith_kyc_acceptance_runtime_login',
+                 'scrolith_kyc_acceptance_migrator',
+                 'scrolith_kyc_acceptance_migrator_login'
+               )
+             AND member.rolname NOT IN (
+                 'scrolith_kyc_acceptance_runtime',
+                 'scrolith_kyc_acceptance_runtime_login',
+                 'scrolith_kyc_acceptance_migrator',
+                 'scrolith_kyc_acceptance_migrator_login'
+               )
+             AND member.rolcreaterole AND NOT member.rolsuper
+             AND pg_catalog.pg_has_role(member.oid, 'azure_pg_admin', 'MEMBER')
+             AND grantor.rolsuper
+             AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+         )
+     )
+     OR (SELECT count(*) FROM pg_catalog.pg_auth_members AS m
+         WHERE (m.roleid = runtime_oid AND m.member = runtime_login_oid)
+            OR (m.roleid = migrator_oid AND m.member = migrator_login_oid)) <> 2 THEN
+    RAISE EXCEPTION 'candidate role memberships differ from the reviewed login/group and Azure creator model';
   END IF;
   IF pg_catalog.to_regclass('public._prisma_migrations') IS NULL
      OR (SELECT count(*) FROM public."_prisma_migrations") <> 143
