@@ -32,6 +32,33 @@ The template output must match that exact origin before a browser test; if the
 existing environment's default domain has changed, this frontend image is not
 usable and must be rebuilt, reviewed, and scanned.
 
+## Owner-reported database checks and current blocker (2026-12-06)
+
+From the private browser VM, the owner reports a successful PostgreSQL 17.11
+connection to the candidate server's canonical hostname using
+`sslmode=verify-full`; the session reported TLS 1.3. The pinned first-launch
+`preflight.sql` completed successfully and reported no public application
+objects.
+
+The first two executions of the previous `bootstrap-roles.sql` stopped at its
+membership guard. A diagnostic transaction created the four candidate role
+names and found four PostgreSQL 17 automatic memberships from `kycbootstrap`
+with `ADMIN TRUE, INHERIT FALSE, SET FALSE`. It did not commit, so those roles
+were rolled back. A later catalog query showed all four names absent and no
+memberships. This is consistent with PostgreSQL 17's documented automatic
+ADMIN-only grant to a non-superuser CREATEROLE role creator. No application
+roles/ACLs persisted; no migration, role password, Key Vault secret, workload,
+or traffic change occurred.
+
+The SQL correction is under review. It accounts for only the four server-
+generated creator memberships, while continuing to require the two exact
+application login/group links and to reject any other membership. The corrected
+PG17 harness models an Azure-like CREATEROLE administrator. **Do not run the
+older bootstrap file again.** After the correction is reviewed and merged,
+download the scripts from the exact merge commit, repeat the read-only preflight,
+and follow the updated database readiness guide. This finding is separate from
+the remaining image, secret, workload, and authenticated acceptance gates below.
+
 ## Verified starting inventory
 
 The read-only inventory checked for this change found:
