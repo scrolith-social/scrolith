@@ -470,11 +470,13 @@ The owner reports that the candidate server accepted TLS hostname verification a
 that `preflight.sql` found the expected fresh database. The first run of the
 previous `bootstrap-roles.sql` stopped at its membership guard. A diagnostic
 transaction created the four candidate role names and showed four automatic
-membership rows from `kycbootstrap`, each with `ADMIN TRUE, INHERIT FALSE,
-SET FALSE`; the connection ended without `COMMIT`, so those diagnostic roles
-were rolled back. A subsequent catalog query found no candidate roles or
-memberships after the failed bootstrap. No migration, password provisioning,
-Key Vault update, or workload deployment has occurred.
+membership rows from `kycbootstrap`, each granted by `azuresu` (whose role
+metadata reports `rolsuper=true`) with `ADMIN TRUE, INHERIT FALSE, SET FALSE`.
+A separate catalog check confirmed `kycbootstrap` has `CREATEROLE`, is not a
+superuser, and is a member of `azure_pg_admin`. The connection ended with an
+explicit `ROLLBACK`, so those diagnostic roles were not persisted. A catalog
+check after rollback found no candidate roles or memberships. No migration,
+password provisioning, Key Vault update, or workload deployment has occurred.
 
 The correction in review updates bootstrap, apply, rollback, and inspection to
 recognize only PostgreSQL 17's exact creator-membership model, and changes the
@@ -482,4 +484,3 @@ disposable PG17 harness to bootstrap as an Azure-like non-superuser administrato
 Do not rerun the earlier bootstrap file. Wait for the reviewed correction to
 merge, then download the scripts from that exact merge commit and repeat the
 read-only preflight before the one-time role bootstrap.
-
