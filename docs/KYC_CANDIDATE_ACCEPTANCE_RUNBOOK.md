@@ -42,11 +42,12 @@ objects.
 
 The first two executions of the previous `bootstrap-roles.sql` stopped at its
 membership guard. A diagnostic transaction created the four candidate role
-names and found four PostgreSQL 17 automatic memberships from `kycbootstrap`
-with `ADMIN TRUE, INHERIT FALSE, SET FALSE`. It did not commit, so those roles
-were rolled back. A later catalog query showed all four names absent and no
-memberships. This is consistent with PostgreSQL 17's documented automatic
-ADMIN-only grant to a non-superuser CREATEROLE role creator. No application
+names and found four PostgreSQL 17 automatic memberships from `kycbootstrap`,
+each granted by `azuresu` (`rolsuper=true`) with `ADMIN TRUE, INHERIT FALSE,
+SET FALSE`. A separate catalog check confirmed `kycbootstrap` has
+`CREATEROLE`, is not a superuser, and is a member of `azure_pg_admin`. The
+transaction ended with an explicit `ROLLBACK`, and the subsequent catalog
+check showed all four names absent and no memberships. No application
 roles/ACLs persisted; no migration, role password, Key Vault secret, workload,
 or traffic change occurred.
 
