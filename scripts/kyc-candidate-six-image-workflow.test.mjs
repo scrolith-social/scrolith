@@ -10,7 +10,7 @@ import { parseBuildkitVersion } from './kyc-candidate-buildkit-version.mjs';
 import { evaluateTrivyImagePolicy } from './kyc-candidate-scan-policy.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
-const ROOT_SHA = 'e6b34d1d74eac9238b27702e149bca4abe82e523';
+const ROOT_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
 const ESTABLISHED_CANDIDATE_ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
 const PREVIOUS_ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
 const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';

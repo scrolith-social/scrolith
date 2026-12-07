@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const ROOT_SHA = 'e6b34d1d74eac9238b27702e149bca4abe82e523';
+export const ROOT_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
 export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
 export const EXPECTED_BUILD_SOURCES = Object.freeze({

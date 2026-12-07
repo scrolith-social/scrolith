@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_ROOT_SHA: e6b34d1d74eac9238b27702e149bca4abe82e523
+  SOURCE_ROOT_SHA: c45ae40c8f054abd35c8698f838056be9122663d
   SOURCE_FRONTEND_SHA: 4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e
   REGISTRY: scrolithkycpr179cand20261203.azurecr.io
   REGISTRY_RESOURCE_ID: /subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203
@@ -126,7 +126,7 @@ jobs:
       - name: Check out the exact reviewed KYC candidate root source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: e6b34d1d74eac9238b27702e149bca4abe82e523
+          ref: c45ae40c8f054abd35c8698f838056be9122663d
           path: source
           fetch-depth: 0
           submodules: false

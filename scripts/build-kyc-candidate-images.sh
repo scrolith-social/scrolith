@@ -3,7 +3,7 @@ set -euo pipefail
 set +x
 umask 077
 
-readonly expected_root_sha='e6b34d1d74eac9238b27702e149bca4abe82e523'
+readonly expected_root_sha='c45ae40c8f054abd35c8698f838056be9122663d'
 readonly established_candidate_root_sha='18b574e454f6d48e4eb7c79656a87d822bef3c5b'
 readonly previous_root_sha='eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
 readonly expected_frontend_sha='4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
@@ -589,7 +589,7 @@ const record = {
   schemaVersion: 1,
   source: {
     repository: 'scrolith-social/scrolith',
-    rootCommit: 'e6b34d1d74eac9238b27702e149bca4abe82e523',
+    rootCommit: 'c45ae40c8f054abd35c8698f838056be9122663d',
     rootParents: process.env.ROOT_PARENTS,
     frontendGitlink: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e',
     workflowToolsCommit: process.env.WORKFLOW_TOOLS_COMMIT
