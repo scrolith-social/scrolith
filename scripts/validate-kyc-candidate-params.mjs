@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 const WORKLOAD_ACK = 'DEPLOY_KYC_CANDIDATE_WORKLOADS';
 const ACR_ACCESS_ACK = 'UPDATE_KYC_CANDIDATE_ACR_ABAC';
 const EXPECTED_FRONTEND_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
-const EXPECTED_ROOT_SOURCE_COMMIT = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
+const EXPECTED_ROOT_SOURCE_COMMIT = 'c45ae40c8f054abd35c8698f838056be9122663d';
 const EXPECTED_CANDIDATE_ENVIRONMENT_DOMAIN = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const DIGEST_KEYS = [
   'apiImageDigestHex',
@@ -123,11 +123,11 @@ export function validateCandidateParameters(document) {
   }
 
   if (paramValue(parameters, 'frontendSourceCommit') !== EXPECTED_FRONTEND_SOURCE_COMMIT) {
-    throw new Error('The frontend source commit must match the reviewed PR #201 frontend pin.');
+    throw new Error('The frontend source commit must match the reviewed candidate frontend pin.');
   }
 
   if (paramValue(parameters, 'rootSourceCommit') !== EXPECTED_ROOT_SOURCE_COMMIT) {
-    throw new Error('The root source commit must match the reviewed PR #201 root pin.');
+    throw new Error('The root source commit must match the reviewed candidate root pin.');
   }
 
   if (paramValue(parameters, 'candidateEnvironmentDomain') !== EXPECTED_CANDIDATE_ENVIRONMENT_DOMAIN) {

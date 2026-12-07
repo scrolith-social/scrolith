@@ -51,10 +51,10 @@ param frontendImageDigestHex string = ''
 ])
 param frontendSourceCommit string = ''
 
-@description('Exact PR #201 root commit used for API, migrator, ClamAV, and bridge images.')
+@description('Exact reviewed candidate root commit used for API, migrator, ClamAV, and bridge images.')
 @allowed([
   ''
-  '18b574e454f6d48e4eb7c79656a87d822bef3c5b'
+  'c45ae40c8f054abd35c8698f838056be9122663d'
 ])
 param rootSourceCommit string = ''
 

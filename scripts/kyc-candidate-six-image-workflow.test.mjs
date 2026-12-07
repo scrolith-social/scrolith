@@ -10,7 +10,8 @@ import { parseBuildkitVersion } from './kyc-candidate-buildkit-version.mjs';
 import { evaluateTrivyImagePolicy } from './kyc-candidate-scan-policy.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
-const ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
+const ROOT_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
+const ESTABLISHED_CANDIDATE_ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
 const PREVIOUS_ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
 const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const ACR = 'scrolithkycpr179cand20261203.azurecr.io';
@@ -55,11 +56,11 @@ test('pull requests run credential-free validation; publication stays manual, ma
   assert.doesNotMatch(workflow, /^  (push|schedule):/m);
 });
 
-test('the build checks out the exact reviewed PR 201 root and frontend pin with ancestry preserved', () => {
+test('the build checks out the exact candidate root and frontend pin with both ancestry guards preserved', () => {
   assert.match(workflow, new RegExp(`SOURCE_ROOT_SHA: ${ROOT_SHA}`));
   assert.match(workflow, new RegExp(`SOURCE_FRONTEND_SHA: ${FRONTEND_SHA}`));
   assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}`));
-  assert.match(workflow, /ref: 18b574e454f6d48e4eb7c79656a87d822bef3c5b[\s\S]*fetch-depth: 0/);
+  assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}[\\s\\S]*fetch-depth: 0`));
   assert.match(workflow, /git ls-tree "\$SOURCE_ROOT_SHA" geezle/);
   assert.match(workflow, /git submodule update --init --depth 1 geezle/);
   assert.match(workflow, /test "\$\(git -C geezle rev-parse HEAD\)" = "\$SOURCE_FRONTEND_SHA"/);
@@ -78,6 +79,8 @@ test('the build checks out the exact reviewed PR 201 root and frontend pin with 
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
   assert.match(builder, new RegExp(`readonly previous_root_sha='${PREVIOUS_ROOT_SHA}'`));
+  assert.match(builder, new RegExp(`readonly established_candidate_root_sha='${ESTABLISHED_CANDIDATE_ROOT_SHA}'`));
+  assert.match(builder, /merge-base --is-ancestor "\$established_candidate_root_sha" "\$expected_root_sha"/);
   assert.match(builder, /merge-base --is-ancestor "\$previous_root_sha" "\$expected_root_sha"/);
   assert.match(builder, new RegExp(`rootCommit: '${ROOT_SHA}'`));
 });

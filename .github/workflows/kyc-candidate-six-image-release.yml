@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_ROOT_SHA: 18b574e454f6d48e4eb7c79656a87d822bef3c5b
+  SOURCE_ROOT_SHA: c45ae40c8f054abd35c8698f838056be9122663d
   SOURCE_FRONTEND_SHA: 4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e
   REGISTRY: scrolithkycpr179cand20261203.azurecr.io
   REGISTRY_RESOURCE_ID: /subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203
@@ -123,10 +123,10 @@ jobs:
       - name: Run publisher evidence validator tests
         run: node --test workflow-tools/scripts/kyc-candidate-oci-handoff.test.mjs
 
-      - name: Check out the exact PR 201 root source
+      - name: Check out the exact reviewed KYC candidate root source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 18b574e454f6d48e4eb7c79656a87d822bef3c5b
+          ref: c45ae40c8f054abd35c8698f838056be9122663d
           path: source
           fetch-depth: 0
           submodules: false
