@@ -7,6 +7,12 @@ param deployWorkloads bool = false
 @description('Required acknowledgment string for workload deployment. This is a safety confirmation, not a credential.')
 param workloadApproval string = ''
 
+@description('Exact acknowledgment to deploy using the already-verified pull identity and its existing AcrPull grant on the separate workload ACR. This does not create or change ACR roles.')
+param workloadAcrPullAccessApproval string = ''
+
+@description('Exact non-secret acknowledgment that both protected database URLs use sslmode=verify-full with sslrootcert pointing to the mounted candidate CA bundle.')
+param postgresTlsVerificationApproval string = ''
+
 @description('Verified default domain of the existing internal candidate ACA environment.')
 @allowed([
   'greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
@@ -70,6 +76,9 @@ param redisImageDigestHex string = ''
 @description('Versioned Key Vault secret URI for the candidate runtime DATABASE_URL.')
 param runtimeDatabaseUrlSecretUri string = ''
 
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the API container.')
+param apiPostgresCaBundleSecretUri string = ''
+
 @description('Versioned Key Vault secret URI for the candidate JWT signing key.')
 param jwtSecretUri string = ''
 
@@ -94,6 +103,9 @@ param scannerClientAuthoritySecretUri string = ''
 @description('Versioned Key Vault secret URI for the candidate migrator DATABASE_URL.')
 param migratorDatabaseUrlSecretUri string = ''
 
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the migrator container.')
+param migratorPostgresCaBundleSecretUri string = ''
+
 var candidateResourceGroupName = 'rg-scrolith-kyc-pr179-candidate-20261127'
 
 module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
@@ -102,6 +114,8 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
   params: {
     deployWorkloads: deployWorkloads
     workloadApproval: workloadApproval
+    workloadAcrPullAccessApproval: workloadAcrPullAccessApproval
+    postgresTlsVerificationApproval: postgresTlsVerificationApproval
     candidateEnvironmentDomain: candidateEnvironmentDomain
     configureCandidateAcrRepositoryAccess: configureCandidateAcrRepositoryAccess
     acrRepositoryAccessApproval: acrRepositoryAccessApproval
@@ -117,6 +131,7 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
     scannerBridgeImageDigestHex: scannerBridgeImageDigestHex
     redisImageDigestHex: redisImageDigestHex
     runtimeDatabaseUrlSecretUri: runtimeDatabaseUrlSecretUri
+    apiPostgresCaBundleSecretUri: apiPostgresCaBundleSecretUri
     jwtSecretUri: jwtSecretUri
     scannerClientCaSecretUri: scannerClientCaSecretUri
     scannerClientCertificateSecretUri: scannerClientCertificateSecretUri
@@ -125,6 +140,7 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
     scannerServerPrivateKeySecretUri: scannerServerPrivateKeySecretUri
     scannerClientAuthoritySecretUri: scannerClientAuthoritySecretUri
     migratorDatabaseUrlSecretUri: migratorDatabaseUrlSecretUri
+    migratorPostgresCaBundleSecretUri: migratorPostgresCaBundleSecretUri
   }
 }
 
