@@ -6,7 +6,7 @@ import { validateCandidateParameters } from './validate-kyc-candidate-params.mjs
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const FE_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
-const ROOT_SOURCE_COMMIT = 'cc1f50626f96d6380609a1e2925652cf0e6ae82e';
+const ROOT_SOURCE_COMMIT = 'e6b34d1d74eac9238b27702e149bca4abe82e523';
 const ACR_LOGIN_SERVER = 'scrolithkycpr179cand20261203.azurecr.io';
 const API_HOST = 'ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const ENVIRONMENT_DOMAIN = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io';

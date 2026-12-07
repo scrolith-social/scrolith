@@ -54,7 +54,7 @@ param frontendSourceCommit string = ''
 @description('Exact reviewed candidate root commit used for API, migrator, ClamAV, and bridge images.')
 @allowed([
   ''
-  'cc1f50626f96d6380609a1e2925652cf0e6ae82e'
+  'e6b34d1d74eac9238b27702e149bca4abe82e523'
 ])
 param rootSourceCommit string = ''
 
