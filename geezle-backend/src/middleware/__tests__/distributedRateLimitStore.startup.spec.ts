@@ -9,6 +9,7 @@ jest.mock('../../services/redis/entraRedis', () => ({
     decr: jest.fn().mockResolvedValue(0),
     del: jest.fn().mockResolvedValue(1),
     get: jest.fn().mockResolvedValue(null),
+    ping: jest.fn().mockResolvedValue('PONG'),
     pttl: jest.fn().mockResolvedValue(60_000),
     quit: jest.fn().mockResolvedValue('OK'),
   })),
@@ -192,5 +193,93 @@ describe('DistributedRateLimitStore startup containment', () => {
   test('does not throw when a protected limiter is initialized without a managed-identity client ID', () => {
     const store = new DistributedRateLimitStore('rediss://synthetic.invalid:10000', 'test:', { failClosed: true });
     expect(() => store.init({ windowMs: 60_000 } as any)).not.toThrow();
+  });
+
+  test.each([
+    'redis://127.0.0.1:6379/0',
+    'redis://localhost:6379/0',
+    'redis://[::1]:6379/0',
+  ])('allows fail-closed loopback Redis transport and health checks for %s', async (redisUrl) => {
+    const originalTestMode = process.env.REDIS_TEST_MODE;
+    process.env.REDIS_TEST_MODE = 'unit';
+    const client: any = new EventEmitter();
+    client.status = 'end';
+    client.eval = jest.fn().mockResolvedValue([1, 60_000]);
+    client.decr = jest.fn().mockResolvedValue(0);
+    client.del = jest.fn().mockResolvedValue(1);
+    client.get = jest.fn().mockResolvedValue(null);
+    client.ping = jest.fn().mockResolvedValue('PONG');
+    client.pttl = jest.fn().mockResolvedValue(60_000);
+    client.quit = jest.fn().mockResolvedValue('OK');
+    createMock.mockReturnValueOnce(client);
+    connectMock.mockImplementationOnce(async () => {
+      client.status = 'ready';
+      client.emit('ready');
+      return jest.fn();
+    });
+
+    const store = new DistributedRateLimitStore(redisUrl, 'test:loopback:', { failClosed: true });
+    store.init({ windowMs: 60_000 } as any);
+    try {
+      await expect(store.checkHealth()).resolves.toBe(true);
+      expect(store.getRedisState()).toBe('ready');
+      expect(client.ping).toHaveBeenCalledTimes(1);
+      expect(connectMock).toHaveBeenCalledTimes(1);
+      expect(connectMock.mock.calls[0]?.[2]).toBe(false);
+    } finally {
+      if (originalTestMode === undefined) delete process.env.REDIS_TEST_MODE;
+      else process.env.REDIS_TEST_MODE = originalTestMode;
+      await store.shutdown();
+    }
+  });
+
+  test('keeps loopback Redis fail-closed when the unauthenticated transport is unavailable', async () => {
+    const originalTestMode = process.env.REDIS_TEST_MODE;
+    process.env.REDIS_TEST_MODE = 'unit';
+    connectMock.mockRejectedValueOnce(Object.assign(new Error('synthetic refusal'), { code: 'ECONNREFUSED' }));
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const store = new DistributedRateLimitStore('redis://127.0.0.1:6379/0', 'test:loopback-down:', { failClosed: true });
+    store.init({ windowMs: 60_000 } as any);
+    try {
+      await expect(store.checkHealth()).resolves.toBe(false);
+      await expect(store.increment('protected-key')).resolves.toMatchObject({ totalHits: Number.MAX_SAFE_INTEGER });
+      expect(store.getRedisState()).toBe('unavailable');
+      expect(connectMock).toHaveBeenCalledTimes(1);
+      expect(connectMock.mock.calls[0]?.[2]).toBe(false);
+    } finally {
+      if (originalTestMode === undefined) delete process.env.REDIS_TEST_MODE;
+      else process.env.REDIS_TEST_MODE = originalTestMode;
+      warning.mockRestore();
+      await store.shutdown();
+    }
+  });
+
+  test.each([
+    ['remote Redis', 'redis://redis.example.invalid:6379/0'],
+    ['TLS loopback Redis', 'rediss://127.0.0.1:6379/0'],
+    ['malformed Redis URL', 'redis://[::1'],
+  ])('requires managed identity and fails closed for %s without identity', async (_label, redisUrl) => {
+    const originalTestMode = process.env.REDIS_TEST_MODE;
+    process.env.REDIS_TEST_MODE = 'unit';
+    connectMock.mockImplementationOnce(async (_redis, _config, requireManagedIdentity) => {
+      if (requireManagedIdentity) throw new Error('Redis managed identity configuration is missing');
+      return jest.fn();
+    });
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const store = new DistributedRateLimitStore(redisUrl, 'test:remote-no-identity:', { failClosed: true });
+    store.init({ windowMs: 60_000 } as any);
+    try {
+      await expect(store.checkHealth()).resolves.toBe(false);
+      await expect(store.increment('protected-key')).resolves.toMatchObject({ totalHits: Number.MAX_SAFE_INTEGER });
+      expect(store.getRedisState()).toBe('unavailable');
+      expect(connectMock).toHaveBeenCalledTimes(1);
+      expect(connectMock.mock.calls[0]?.[2]).toBe(true);
+      expect(createMock.mock.results[0]?.value.ping).not.toHaveBeenCalled();
+    } finally {
+      if (originalTestMode === undefined) delete process.env.REDIS_TEST_MODE;
+      else process.env.REDIS_TEST_MODE = originalTestMode;
+      warning.mockRestore();
+      await store.shutdown();
+    }
   });
 });
