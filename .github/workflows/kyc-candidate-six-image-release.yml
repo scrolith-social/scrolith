@@ -183,6 +183,22 @@ jobs:
         id: build-scan
         run: bash workflow-tools/scripts/build-kyc-candidate-images.sh
 
+      - name: Validate all six scanned OCI handoffs before publisher artifact upload
+        id: validate-oci-handoff
+        if: steps.build-scan.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if node workflow-tools/scripts/kyc-candidate-oci-handoff.mjs \
+            "$EVIDENCE_DIR" \
+            "$IMAGE_ARCHIVE_DIR"; then
+            :
+          else
+            status=$?
+            printf 'validation=failed\nfailure_class=oci_handoff_validation_failed\nexit_code=%s\n' "$status" \
+              > "$EVIDENCE_DIR/oci-handoff-validation-diagnostic.txt"
+            exit "$status"
+          fi
+
       - name: Print only allowlisted Buildx diagnostic summaries
         if: always()
         run: |
@@ -222,7 +238,7 @@ jobs:
           include-hidden-files: false
 
       - name: Upload exact scanned OCI archives for the separately approved publisher
-        if: steps.build-scan.outcome == 'success'
+        if: steps.build-scan.outcome == 'success' && steps.validate-oci-handoff.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kyc-candidate-six-image-oci-archives-${{ github.run_id }}-${{ github.run_attempt }}

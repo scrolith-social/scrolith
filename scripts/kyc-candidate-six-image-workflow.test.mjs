@@ -100,6 +100,54 @@ test('build job passes the evidence directory variable required by the image bui
   assert.ok(builder.includes('${EVIDENCE_DIR:?EVIDENCE_DIR is required}'));
 });
 
+test('credential-free build validates all actual scanned OCI archives before publisher artifact upload', () => {
+  const buildStart = workflow.indexOf('  build-and-scan:\n');
+  const publishStart = workflow.indexOf('  publish-candidate-images:\n', buildStart);
+  assert.ok(buildStart >= 0 && publishStart > buildStart);
+  const buildJob = workflow.slice(buildStart, publishStart);
+  const buildStep = buildJob.indexOf('      - name: Build six pinned images and run unsuppressed scans\n');
+  const handoffStep = buildJob.indexOf('      - name: Validate all six scanned OCI handoffs before publisher artifact upload\n');
+  const diagnosticsStep = buildJob.indexOf('      - name: Print only allowlisted Buildx diagnostic summaries\n');
+  const evidenceUpload = buildJob.indexOf('      - name: Upload redacted build, SBOM, scan and provenance evidence\n');
+  const archivesUpload = buildJob.indexOf('      - name: Upload exact scanned OCI archives for the separately approved publisher\n');
+  assert.ok(buildStep >= 0 && handoffStep > buildStep && diagnosticsStep > handoffStep,
+    'actual handoff validation immediately follows the build-and-scan step');
+  assert.ok(evidenceUpload > handoffStep && archivesUpload > evidenceUpload);
+
+  const validation = buildJob.slice(handoffStep, diagnosticsStep);
+  assert.match(validation, /id: validate-oci-handoff/);
+  assert.match(validation, /if: steps\.build-scan\.outcome == 'success'/);
+  assert.match(validation, /set -euo pipefail[\s\S]*node workflow-tools\/scripts\/kyc-candidate-oci-handoff\.mjs \\\s+"\$EVIDENCE_DIR" \\\s+"\$IMAGE_ARCHIVE_DIR"/);
+  assert.match(validation, /failure_class=oci_handoff_validation_failed/);
+  assert.match(validation, /oci-handoff-validation-diagnostic\.txt/);
+  assert.doesNotMatch(validation, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\.|validated_scanned_oci_handoffs=6/);
+  assert.match(ociHandoff, /validated_scanned_oci_handoffs=6/,
+    'the success marker must come from the validator, not the workflow');
+
+  const uploadEvidenceStep = buildJob.slice(evidenceUpload, archivesUpload);
+  assert.match(uploadEvidenceStep, /if: always\(\)/);
+  assert.match(uploadEvidenceStep, /kyc-candidate-build-evidence/);
+  assert.match(uploadEvidenceStep, /retention-days: 14/);
+
+  const archiveUploadStep = buildJob.slice(archivesUpload);
+  assert.match(archiveUploadStep,
+    /if: steps\.build-scan\.outcome == 'success' && steps\.validate-oci-handoff\.outcome == 'success'/);
+  assert.match(archiveUploadStep, /kyc-candidate-six-image-oci-archives-/);
+  assert.match(archiveUploadStep, /if-no-files-found: error/);
+
+  assert.match(buildJob, /permissions:\n      contents: read/);
+  assert.doesNotMatch(buildJob, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\./);
+
+  const publisherJob = workflow.slice(publishStart);
+  assert.match(publisherJob, /github\.event_name == 'workflow_dispatch'/);
+  assert.match(publisherJob, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(publisherJob, /inputs\.publish_images == true/);
+  assert.match(publisherJob, /environment:\n      name: kyc-candidate-image/);
+  assert.match(publisherJob, /permissions:\n      contents: read\n      id-token: write/);
+  assert.doesNotMatch(workflow, /^  (deploy|deploy-production):/m,
+    'the candidate image workflow has no production deployment job');
+});
+
 test('the credential-free build records the exporter canary and builds release images as OCI archives', () => {
   assert.match(builder, /docker version --format 'client=\{\{\.Client\.Version\}\} server=\{\{\.Server\.Version\}\}' > "\$private_dir\/docker-version\.raw"/);
   assert.match(builder, /docker buildx version > "\$private_dir\/buildx-version\.raw"/);
