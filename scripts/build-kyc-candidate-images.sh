@@ -3,7 +3,8 @@ set -euo pipefail
 set +x
 umask 077
 
-readonly expected_root_sha='18b574e454f6d48e4eb7c79656a87d822bef3c5b'
+readonly expected_root_sha='cc1f50626f96d6380609a1e2925652cf0e6ae82e'
+readonly established_candidate_root_sha='18b574e454f6d48e4eb7c79656a87d822bef3c5b'
 readonly previous_root_sha='eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
 readonly expected_frontend_sha='4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
 readonly registry='scrolithkycpr179cand20261203.azurecr.io'
@@ -24,6 +25,7 @@ printf 'key\trepository\tlocal_tag\tarchive_sha256\tindex_digest\tplatform_manif
 
 actual_root_sha="$(git -C "$source_dir" rev-parse HEAD)"
 test "$actual_root_sha" = "$expected_root_sha"
+git -C "$source_dir" merge-base --is-ancestor "$established_candidate_root_sha" "$expected_root_sha"
 git -C "$source_dir" merge-base --is-ancestor "$previous_root_sha" "$expected_root_sha"
 gitlink="$(git -C "$source_dir" ls-tree "$expected_root_sha" geezle | awk '$1 == "160000" {print $3}')"
 test "$gitlink" = "$expected_frontend_sha"
@@ -587,7 +589,7 @@ const record = {
   schemaVersion: 1,
   source: {
     repository: 'scrolith-social/scrolith',
-    rootCommit: '18b574e454f6d48e4eb7c79656a87d822bef3c5b',
+    rootCommit: 'cc1f50626f96d6380609a1e2925652cf0e6ae82e',
     rootParents: process.env.ROOT_PARENTS,
     frontendGitlink: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e',
     workflowToolsCommit: process.env.WORKFLOW_TOOLS_COMMIT

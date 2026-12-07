@@ -1,6 +1,6 @@
 # KYC candidate image and acceptance runbook
 
-**Current decision (2026-12-04):** The six pinned candidate images were published to the candidate ACR and rescanned successfully in run [47291578371](https://github.com/scrolith-social/scrolith/actions/runs/47291578371). Candidate workload provisioning and authenticated KYC/profile-photo upload acceptance remain **NO-GO** until the remaining gates in the latest status section are satisfied. This candidate release does not deploy to production.
+**Current decision (2026-12-07):** The Redis readiness backport is proposed at source cc1f50626f96d6380609a1e2925652cf0e6ae82e in draft PR #229; the candidate release source-pin follow-up is separately under review. The six images previously published in run [47291578371](https://github.com/scrolith-social/scrolith/actions/runs/47291578371) were built from the earlier root 18b574e454f6d48e4eb7c79656a87d822bef3c5b and do not contain this Redis correction. They are not validation evidence for the new source. Candidate workload provisioning and authenticated KYC/profile-photo upload acceptance remain **NO-GO** until the new source is independently reviewed, all exact-head checks and the fresh six-image build/scan pass, and the remaining private-runner, cost, database, and owner-approval gates are satisfied. No production deployment is part of this candidate process.
 
 This runbook tracks candidate-only release status and keeps historical run results below.
 
@@ -8,19 +8,12 @@ This runbook tracks candidate-only release status and keeps historical run resul
 
 The current candidate acceptance source is pinned to:
 
-- Root/API/migrator/scanner source: `18b574e454f6d48e4eb7c79656a87d822bef3c5b` (PR #201 patched Mongoose dependency; fresh review pending)
+- Proposed root/API/migrator/scanner source: `cc1f50626f96d6380609a1e2925652cf0e6ae82e` (PR #229 Redis backport on the reviewed PR #201 source; new exact-head CI and independent review pending)
 - Frontend `geezle` submodule: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`
 - Registry: `scrolithkycpr179cand20261203.azurecr.io`
 - Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
 
-The pinned source descends from the previous release pin
-`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb` and includes the ClamAV IPv4
-health-check correction plus the Mongoose security update. The latest PR #201
-independent approval applies to the earlier head
-`978bf012d959d0ac0a410ece8a8197029c14dc63`; the current source commit
-`18b574e454f6d48e4eb7c79656a87d822bef3c5b` requires fresh independent review. The workflow fetches complete
-root history and the image builder checks this ancestry, then verifies the
-exact root SHA and frontend gitlink before any build. All six images
+The proposed root source `cc1f50626f96d6380609a1e2925652cf0e6ae82e` is a direct child of established candidate source `18b574e454f6d48e4eb7c79656a87d822bef3c5b`, descends from required ancestor `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`, and preserves frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. It includes the reviewed Redis loopback readiness correction; it does not merge the diverged backend/main history. The existing webskilldesign approval and exact-head CI on PR #201 head 18b574e454f6d48e4eb7c79656a87d822bef3c5b do not cover the new commit. PR #229 is draft and requires fresh review and exact-head CI. The candidate workflow and builder verify the full source history, exact root SHA, required ancestry, and frontend gitlink before building. All six images
 are built for `linux/amd64` with `--pull --no-cache --provenance=mode=max` and
 exported as OCI layout archives (`--output type=oci,dest=...`), not loaded with
 `--load`. The evidence records source commits, root parents, effective
@@ -783,3 +776,13 @@ A read-only subscription-scope what-if against main commit `bec200ee234645b87f95
 4. Record the incremental 24-hour and full-month cost, spending cap, shutdown deadline, and cleanup operator for the deployed workloads and runner.
 5. Compile and review a fresh full-workload what-if using the six exact digests, exact source pins, actual versioned Key Vault URIs, and the candidate-only deployment acknowledgment.
 6. Deploy only after that exact what-if is reviewed; then execute the synthetic authenticated acceptance plan. No production change is part of this gate.
+
+## Candidate Redis readiness backport and source pin - 2026-12-07
+
+PR #229 proposes the exact Redis correction from merged PR #228 on top of candidate source `18b574e454f6d48e4eb7c79656a87d822bef3c5b`, producing root `cc1f50626f96d6380609a1e2925652cf0e6ae82e`. It is a descendant of both the established candidate root and required ancestor `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`. Its `geezle` gitlink remains `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Only distributedRateLimitStore.ts and its startup test are in the source backport.
+
+The source backport PR is draft and awaiting exact-head CI and independent review. A separate draft release-control PR updates the six-image workflow, build/provenance and publisher validators, candidate Bicep source allowlists, contract tests, and this runbook to the new exact source. The repository does not delete branches automatically on PR merge; retain the source branch/ref through the build and scan so the pinned commit remains fetchable. The unchanged frontend-only workflow continues to use the established frontend source pin because this backport does not change frontend source.
+
+Local source validation: focused Redis startup suite **13/13 passed**; production TypeScript build passed; npm audit --omit=dev --audit-level=high reported zero vulnerabilities; Prisma validation passed; git diff --check passed. Full database-backed Jest/integration validation did not run: the local database guard refused to proceed without an explicitly configured disposable database, and the Docker daemon probe did not respond. No container or database was started or modified. Exact-head GitHub CI remains required.
+
+No image has been built or scanned for cc1f50626f96d6380609a1e2925652cf0e6ae82e. The previously published candidate digests above correspond to source 18b574e454f6d48e4eb7c79656a87d822bef3c5b only. After source and release-control approvals/merges, run the six-image workflow in non-publishing mode, record provenance/SBOM and fresh unsuppressed scans for all six exact artifacts, and stop if any scan or runtime check fails. Candidate deployment and KYC acceptance remain separately gated.

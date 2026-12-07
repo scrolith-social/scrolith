@@ -6,7 +6,7 @@ import { validateCandidateParameters } from './validate-kyc-candidate-params.mjs
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const FE_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
-const ROOT_SOURCE_COMMIT = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
+const ROOT_SOURCE_COMMIT = 'cc1f50626f96d6380609a1e2925652cf0e6ae82e';
 const ACR_LOGIN_SERVER = 'scrolithkycpr179cand20261203.azurecr.io';
 const API_HOST = 'ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const ENVIRONMENT_DOMAIN = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
@@ -50,7 +50,7 @@ const completeWorkloadParameters = () => {
   return parameters;
 };
 
-test('deployment defaults to infrastructure-only and requires the exact PR #201 root/frontend sources and immutable digests', async () => {
+test('deployment defaults to infrastructure-only and requires the exact candidate root/frontend sources and immutable digests', async () => {
   const wrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   assert.match(wrapper, /targetScope = 'subscription'/);
@@ -206,16 +206,16 @@ test('parameter validation requires six immutable digests, exact root/frontend s
   assert.throws(() => validateCandidateParameters({ parameters }), /lowercase SHA-256 image digest is required for frontendImageDigestHex/);
   parameters.frontendImageDigestHex.value = 'b'.repeat(64);
   delete parameters.frontendSourceCommit;
-  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 frontend pin/);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed candidate frontend pin/);
   parameters.frontendSourceCommit = { value: FE_SOURCE_COMMIT };
   parameters.frontendSourceCommit.value = '0'.repeat(40);
-  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 frontend pin/);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed candidate frontend pin/);
   parameters.frontendSourceCommit.value = FE_SOURCE_COMMIT;
   parameters.candidateEnvironmentDomain.value = 'wrong.example';
   assert.throws(() => validateCandidateParameters({ parameters }), /verified frontend API host pin/);
   parameters.candidateEnvironmentDomain.value = ENVIRONMENT_DOMAIN;
   parameters.rootSourceCommit.value = '0'.repeat(40);
-  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 root pin/);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed candidate root pin/);
   parameters.rootSourceCommit.value = ROOT_SOURCE_COMMIT;
   parameters.runtimeDatabaseUrlSecretUri.value = 'https://kv-kyc-acceptance.vault.azure.net/secrets/db';
   assert.throws(() => validateCandidateParameters({ parameters }), /versioned Azure Key Vault secret URI/);
