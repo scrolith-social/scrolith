@@ -77,12 +77,12 @@ test('deployment defaults to infrastructure-only and requires the exact PR #201 
   assert.match(resources, /output workloadDeploymentEnabled bool = workloadDeploymentEnabled/);
 });
 
-test('candidate API hostname matches the exact frontend-baked private API host and pinned frontend gitlink', async () => {
+test('candidate API hostname is recorded as historical evidence and Bicep pins its environment domain', async () => {
   const gitlink = execFileSync('git', ['ls-tree', ROOT_SOURCE_COMMIT, 'geezle'], { encoding: 'utf8' }).trim();
   assert.match(gitlink, new RegExp(`^160000 commit ${FE_SOURCE_COMMIT}\\s+geezle$`));
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   const frontend = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
-  assert.ok(frontend.includes(API_HOST));
+  assert.ok(frontend.includes(API_HOST)); // Historical hostname is retained with its dated DNS caveat.
   assert.match(resources, new RegExp(`expectedCandidateEnvironmentDomain = '${ENVIRONMENT_DOMAIN.replaceAll('.', '\\.')}'`));
   assert.match(resources, /candidateEnvironmentDomain == expectedCandidateEnvironmentDomain/);
   assert.match(resources, /frontendOrigin = 'https:\/\/\$\{frontendAppName\}\.\$\{candidateEnvironmentDomain\}'/);
@@ -236,12 +236,16 @@ test('parameter validation rejects secret-like unknown inputs without echoing th
 test('runbook states actual source retention behavior and does not claim acceptance passed', async () => {
   const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
   assert.match(runbook, /ca-kyc-pr179-api-cand/);
-  assert.match(runbook, /Candidate API\/frontend\/scanner apps and private browser runner \| Not present at time of inspection/);
+  assert.match(runbook, /Candidate inventory snapshot — 2026-12-03 \(historical\)/);
+  assert.match(runbook, /Candidate inventory snapshot — 2026-12-04 \(historical\)/);
+  assert.match(runbook, /2026-12-07 read-only inventory above found API and frontend apps/);
   assert.match(runbook, /scanner accepts the validated bytes[\s\S]*before creating a KYC document row or writing any Blob/i);
   assert.match(runbook, /No authenticated candidate acceptance has passed/);
   assert.match(runbook, /NO-GO/);
   assert.match(runbook, new RegExp(ROOT_SOURCE_COMMIT));
   assert.match(runbook, new RegExp(FE_SOURCE_COMMIT));
   assert.match(runbook, new RegExp(ACR_LOGIN_SERVER.replaceAll('.', '\\.')));
-  assert.doesNotMatch(runbook, /scrolithkyccand20261126|rg-scrolith-kyc-private-candidate-20261126/);
+  assert.match(runbook, /scrolithkyccand20261126/);
+  assert.match(runbook, /az acr repository list[\s\S]{0,120}authentication required/i);
+  assert.match(runbook, /No c45 image was published or deployed/);
 });

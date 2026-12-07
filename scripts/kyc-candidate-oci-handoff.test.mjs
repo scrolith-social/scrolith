@@ -4,7 +4,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { EXPECTED_BUILD_SOURCES, FRONTEND_SHA, ROOT_SHA, expectedImages, validateHandoff } from './kyc-candidate-oci-handoff.mjs';
+import {
+  EXPECTED_BUILD_SOURCES,
+  FRONTEND_SHA,
+  ROOT_SHA,
+  expectedImages,
+  sourceImageLocalTag,
+  validateHandoff,
+  validateHandoffForExpectedSource,
+} from './kyc-candidate-oci-handoff.mjs';
 
 const columns = [
   'key', 'repository', 'local_tag', 'archive_sha256', 'index_digest',
@@ -12,15 +20,29 @@ const columns = [
   'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256',
 ];
 const digest = (value) => createHash('sha256').update(value).digest('hex');
+const REVIEWED_SOURCE_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
 
-function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfig = false, wrongScanInputDigest = false, wrongScanInputReference = false, wrongBridgeSource = false, wrongMigratorDisposition = false, wrongMigratorFinding = false } = {}) {
+function createHandoff({
+  findingsFor,
+  omitBuildxConfig = false,
+  wrongBuildxConfig = false,
+  wrongScanInputDigest = false,
+  wrongScanInputReference = false,
+  wrongBridgeSource = false,
+  wrongMigratorDisposition = false,
+  wrongMigratorFinding = false,
+  rootSha = ROOT_SHA,
+  tagSourceSha = rootSha,
+  wrongRepositoryFor = null,
+  wrongIndexDigest = false,
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'kyc-oci-handoff-'));
   const evidenceDir = join(root, 'evidence');
   const archiveDir = join(root, 'archives');
   mkdirSync(evidenceDir);
   mkdirSync(archiveDir);
   writeFileSync(join(evidenceDir, 'source-verification.txt'),
-    `root_commit=${ROOT_SHA}\nfrontend_gitlink=${FRONTEND_SHA}\n`);
+    `root_commit=${rootSha}\nfrontend_gitlink=${FRONTEND_SHA}\n`);
 
   const rows = [columns.join('\t')];
   for (const [key, repository] of expectedImages) {
@@ -90,7 +112,7 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
 
     writeFileSync(join(evidenceDir, `${key}-source-image-provenance.json`), JSON.stringify({
       schemaVersion: 1,
-      source: { rootCommit: ROOT_SHA, frontendGitlink: FRONTEND_SHA },
+      source: { rootCommit: rootSha, frontendGitlink: FRONTEND_SHA },
       build: { sourceImage: buildSource },
       artifact: {
         ociArchiveSha256: archiveSha,
@@ -110,7 +132,7 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     }
     writeFileSync(join(evidenceDir, `${key}-buildx-metadata.json`), JSON.stringify(metadata));
 
-    const localTag = `kyc-candidate-local:${key}-12345-1-18b574e4`;
+    const localTag = sourceImageLocalTag(key, '12345', '1', tagSourceSha);
     const scanInputIdentityPath = join(evidenceDir, `${key}-scan-input-identity.json`);
     writeFileSync(scanInputIdentityPath, JSON.stringify({
       schemaVersion: 1,
@@ -128,8 +150,9 @@ function createHandoff({ findingsFor, omitBuildxConfig = false, wrongBuildxConfi
     const scanInputIdentitySha = digest(readFileSync(scanInputIdentityPath));
 
     rows.push([
-      key, repository, localTag, archiveSha,
-      indexDigest, platformDigest, configDigest, rowSource, `${key}.tar`, sbomSha, summarySha, scanInputIdentitySha,
+      key, wrongRepositoryFor === key ? 'scrolith/unapproved-repository' : repository, localTag, archiveSha,
+      wrongIndexDigest && key === 'api' ? `sha256:${digest('tampered-api-index')}` : indexDigest,
+      platformDigest, configDigest, rowSource, `${key}.tar`, sbomSha, summarySha, scanInputIdentitySha,
     ].join('\t'));
   }
   writeFileSync(join(evidenceDir, 'local-images.tsv'), `${rows.join('\n')}\n`);
@@ -140,6 +163,65 @@ test('publisher handoff accepts six exact image artifacts with the review-bounde
   const fixture = createHandoff();
   try {
     assert.deepEqual(await validateHandoff(fixture.evidenceDir, fixture.archiveDir), { validatedImages: 6 });
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('candidate local image tags derive their source suffix from the validated full root SHA', async () => {
+  assert.equal(
+    sourceImageLocalTag('api', '12345', '1', REVIEWED_SOURCE_SHA),
+    'kyc-candidate-local:api-12345-1-c45ae40c',
+  );
+  const fixture = createHandoff({ rootSha: REVIEWED_SOURCE_SHA });
+  try {
+    assert.deepEqual(
+      await validateHandoffForExpectedSource(fixture.evidenceDir, fixture.archiveDir, REVIEWED_SOURCE_SHA),
+      { validatedImages: 6 },
+    );
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('handoff rejects old-source evidence and tags whose suffix disagrees with the validated source', async () => {
+  for (const fixtureOptions of [
+    {},
+    { rootSha: REVIEWED_SOURCE_SHA, tagSourceSha: ROOT_SHA },
+  ]) {
+    const fixture = createHandoff(fixtureOptions);
+    try {
+      await assert.rejects(
+        validateHandoffForExpectedSource(fixture.evidenceDir, fixture.archiveDir, REVIEWED_SOURCE_SHA),
+        /evidence is invalid/,
+      );
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('the six image identities stay bound to their approved repositories', async () => {
+  assert.deepEqual(expectedImages, [
+    ['api', 'scrolith/kyc-api'],
+    ['migrator', 'scrolith/kyc-migrator'],
+    ['frontend', 'scrolith/kyc-frontend-candidate'],
+    ['clamav', 'scrolith/clamav'],
+    ['clamav-tls-bridge', 'scrolith/clamav-tls-bridge'],
+    ['redis', 'scrolith/kyc-redis'],
+  ]);
+  const fixture = createHandoff({ wrongRepositoryFor: 'api' });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('publisher handoff rejects a tampered OCI index digest', async () => {
+  const fixture = createHandoff({ wrongIndexDigest: true });
+  try {
+    await assert.rejects(validateHandoff(fixture.evidenceDir, fixture.archiveDir), /evidence is invalid/);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
