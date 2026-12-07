@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = path.resolve(backendRoot, '..');
 const dockerfile = readFileSync(path.join(repositoryRoot, 'deploy/docker/backend.Dockerfile'), 'utf8');
+const dockerignore = readFileSync(path.join(repositoryRoot, '.dockerignore'), 'utf8');
 const manifestPath = path.join(backendRoot, 'deploy/migrator/package.json');
 const lockPath = path.join(backendRoot, 'deploy/migrator/package-lock.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -32,6 +33,18 @@ test('migrator installs only its locked CLI dependency tree and project migratio
   assert.match(stage, /USER migrator/);
   assert.match(stage, /CMD \["\.\/node_modules\/\.bin\/prisma", "migrate", "deploy"\]/);
   assert.doesNotMatch(stage, /HEALTHCHECK/);
+});
+
+test('root Docker context exposes only the migrator package manifests needed by COPY', () => {
+  assert.match(dockerignore, /^!geezle-backend\/deploy\/$/m);
+  assert.match(dockerignore, /^geezle-backend\/deploy\/\*$/m);
+  assert.match(dockerignore, /^!geezle-backend\/deploy\/migrator\/$/m);
+  assert.match(dockerignore, /^geezle-backend\/deploy\/migrator\/\*$/m);
+  assert.match(dockerignore, /^!geezle-backend\/deploy\/migrator\/package\.json$/m);
+  assert.match(dockerignore, /^!geezle-backend\/deploy\/migrator\/package-lock\.json$/m);
+  assert.doesNotMatch(dockerignore, /^!geezle-backend\/deploy\/\*\*$/m);
+  assert.doesNotMatch(dockerignore, /^!geezle-backend\/deploy\/migrator\/\*\*$/m);
+  assert.match(dockerfile, /COPY geezle-backend\/deploy\/migrator\/package\*\.json \.\//);
 });
 
 test('the standalone migrator lock pins Prisma and the patched compatible Effect release without Jest glob', () => {

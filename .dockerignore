@@ -37,6 +37,12 @@ geezle-backend/*
 !geezle-backend/tsconfig.json
 !geezle-backend/tsconfig.production.json
 !geezle-backend/prisma.config.ts
+!geezle-backend/deploy/
+geezle-backend/deploy/*
+!geezle-backend/deploy/migrator/
+geezle-backend/deploy/migrator/*
+!geezle-backend/deploy/migrator/package.json
+!geezle-backend/deploy/migrator/package-lock.json
 !geezle-backend/prisma/
 !geezle-backend/prisma/**
 !geezle-backend/scripts/
