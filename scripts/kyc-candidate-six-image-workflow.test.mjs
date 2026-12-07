@@ -41,11 +41,13 @@ test('the acceptance wrapper pins the same reviewed root source as the six-image
   assert.doesNotMatch(acceptanceWrapper, new RegExp(`'${PREVIOUS_ROOT_SHA}'`));
 });
 
-test('pull requests run credential-free validation; publication stays manual, main-only and opt-in', () => {
+test('PR and manual branch validation are credential-free; publication stays manual, main-only and opt-in', () => {
   assert.match(workflow, /^on:\n  pull_request:\n    branches: \[main\]/m);
   assert.match(workflow, /workflow_dispatch:[\s\S]*publish_images:[\s\S]*required: true\n\s+default: false/);
   assert.match(workflow, /test "\$GITHUB_REPOSITORY" = 'scrolith-social\/scrolith'/);
+  assert.match(workflow, /PUBLISH_IMAGES: \$\{\{ inputs\.publish_images \}\}/);
   assert.match(workflow, /GITHUB_EVENT_NAME.*workflow_dispatch[\s\S]*GITHUB_REF.*refs\/heads\/main/);
+  assert.match(workflow, /if \[\[ "\$GITHUB_REF" != 'refs\/heads\/main' \]\]; then\s+test "\$\{PUBLISH_IMAGES:-false\}" = 'false'/);
   assert.match(workflow, /GITHUB_EVENT_NAME.*pull_request[\s\S]*GITHUB_BASE_REF.*main/);
   assert.match(workflow, /kyc-candidate-pr210-gate\.mjs/);
   assert.match(workflow, /needs: require-reviewed-frontend-source/);
@@ -53,6 +55,8 @@ test('pull requests run credential-free validation; publication stays manual, ma
   assert.match(publisherJob, /github\.event_name == 'workflow_dispatch'/);
   assert.match(publisherJob, /github\.ref == 'refs\/heads\/main'/);
   assert.match(publisherJob, /inputs\.publish_images == true/);
+  assert.match(publisherJob, /environment:\n      name: kyc-candidate-image/);
+  assert.match(publisherJob, /permissions:\n      contents: read\n      id-token: write/);
   assert.doesNotMatch(workflow, /^  (push|schedule):/m);
 });
 

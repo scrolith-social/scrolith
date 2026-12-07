@@ -71,12 +71,18 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Require this exact repository and the default branch
+      - name: Require this repository and a safe dispatch target
+        env:
+          PUBLISH_IMAGES: ${{ inputs.publish_images }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'scrolith-social/scrolith'
           if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]; then
-            test "$GITHUB_REF" = 'refs/heads/main'
+            # Branch dispatch is permitted only for the credential-free build-and-scan job.
+            # The publisher job below remains independently restricted to main and opt-in.
+            if [[ "$GITHUB_REF" != 'refs/heads/main' ]]; then
+              test "${PUBLISH_IMAGES:-false}" = 'false'
+            fi
           elif [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
             test "$GITHUB_BASE_REF" = 'main'
           else
