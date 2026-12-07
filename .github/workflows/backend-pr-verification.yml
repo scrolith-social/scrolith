@@ -89,7 +89,15 @@ jobs:
 
       - name: Verify backend PR workflow contract
         working-directory: .
-        run: node --test .workflow-contract-base/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract_test="$GITHUB_WORKSPACE/.workflow-contract-base/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
+          if [[ ! -f "$contract_test" ]]; then
+            contract_test="$GITHUB_WORKSPACE/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
+          fi
+          test -f "$contract_test"
+          node --test "$contract_test"
 
       - name: Check KYC frontend and ClamAV runtime Dockerfile contracts
         run: >-

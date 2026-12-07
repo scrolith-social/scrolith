@@ -32,4 +32,7 @@ test('workflow stays credential-free and runs the full disposable backend valida
   assert.match(workflow, /npm audit --registry=https:\/\/registry\.npmjs\.org --omit=dev --audit-level=high/);
   assert.match(workflow, /production-role-postgres17\.test\.mjs/);
   assert.match(workflow, /hashFiles\('geezle-backend\/scripts\/migrator-image\.contract\.test\.mjs'\)/);
+  assert.match(workflow, /contract_test="\$GITHUB_WORKSPACE\/\.workflow-contract-base\/geezle-backend\/scripts\/backend-pr-verification-workflow\.contract\.test\.mjs"/);
+  assert.match(workflow, /if \[\[ ! -f "\$contract_test" \]\]; then/);
+  assert.match(workflow, /contract_test="\$GITHUB_WORKSPACE\/geezle-backend\/scripts\/backend-pr-verification-workflow\.contract\.test\.mjs"/);
 });
