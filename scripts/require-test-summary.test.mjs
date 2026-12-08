@@ -19,10 +19,25 @@ async function run(output, format = 'node') {
   }
 }
 
-test('Node TAP summary requires at least one executed test and zero failures', async () => {
-  const pass = await run('# tests 3\n# pass 3\n# fail 0\n');
-  assert.equal(pass.status, 0, pass.stderr);
-  for (const invalid of ['no test output', '# tests 0\n# pass 0\n# fail 0\n', '# tests 1\n# pass 0\n# fail 1\n']) {
+test('Node TAP summary accepts legacy and current Node reporter prefixes', async () => {
+  for (const summary of [
+    '# tests 3\n# pass 3\n# fail 0\n',
+    'ℹ tests 54\nℹ suites 0\nℹ pass 54\nℹ fail 0\n',
+  ]) {
+    const pass = await run(summary);
+    assert.equal(pass.status, 0, pass.stderr);
+  }
+});
+
+test('Node TAP summary requires a complete, nonempty, internally consistent and failure-free result', async () => {
+  for (const invalid of [
+    'no test output',
+    '# tests 0\n# pass 0\n# fail 0\n',
+    '# tests 1\n# pass 0\n# fail 1\n',
+    'ℹ tests 2\nℹ pass 2\n',
+    'ℹ tests 2\nℹ pass 1\nℹ fail 0\n',
+    'ℹ tests 2\nℹ pass 1\nℹ fail 1\n',
+  ]) {
     assert.equal((await run(invalid)).status, 1);
   }
   assert.equal((await run(null)).status, 1);

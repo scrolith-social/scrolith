@@ -19,22 +19,32 @@ try {
 }
 
 if (format === 'node') {
-  const testCounts = [...output.matchAll(/^# tests (\d+)\s*$/gm)].map((match) => Number(match[1]));
-  const failCounts = [...output.matchAll(/^# fail (\d+)\s*$/gm)].map((match) => Number(match[1]));
-  const total = testCounts.reduce((sum, count) => sum + count, 0);
-  const failed = failCounts.reduce((sum, count) => sum + count, 0);
+  // Node's TAP reporter changed summary prefixes from `#` to `ℹ` in newer
+  // releases. Accept both exact summary forms while still requiring a complete,
+  // internally consistent non-empty result.
+  const summaries = [...output.matchAll(/^(?:#|ℹ)\s+(tests|pass|fail)\s+(\d+)\s*$/gm)];
+  const counts = summaries.reduce((result, match) => {
+    const key = match[1];
+    result[key].push(Number(match[2]));
+    return result;
+  }, { tests: [], pass: [], fail: [] });
+  const total = counts.tests.reduce((sum, count) => sum + count, 0);
+  const passed = counts.pass.reduce((sum, count) => sum + count, 0);
+  const failed = counts.fail.reduce((sum, count) => sum + count, 0);
   const discoveredFiles = [...output.matchAll(/^\[node:test\] .+$/gm)].length;
   if (
-    !testCounts.length ||
-    testCounts.length !== failCounts.length ||
-    !Number.isSafeInteger(total) ||
+    !counts.tests.length ||
+    counts.tests.length !== counts.pass.length ||
+    counts.tests.length !== counts.fail.length ||
+    ![total, passed, failed].every(Number.isSafeInteger) ||
     total < 1 ||
+    passed + failed !== total ||
     failed !== 0 ||
-    (discoveredFiles > 0 && discoveredFiles !== testCounts.length)
+    (discoveredFiles > 0 && discoveredFiles !== counts.tests.length)
   ) {
-    fail('Node test output has no nonzero successful TAP summary');
+    fail('Node test output has no complete, nonzero successful TAP summary');
   }
-  console.log(`node_test_summary tests=${total} failed=${failed} decision=pass`);
+  console.log(`node_test_summary tests=${total} passed=${passed} failed=${failed} decision=pass`);
 } else {
   const lines = output.split(/\r?\n/).filter((line) => line.startsWith('[jest] aggregate '));
   if (!lines.length) fail('Jest aggregate summary is absent');
