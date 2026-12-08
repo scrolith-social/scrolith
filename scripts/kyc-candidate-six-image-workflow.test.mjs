@@ -10,7 +10,8 @@ import { parseBuildkitVersion } from './kyc-candidate-buildkit-version.mjs';
 import { evaluateTrivyImagePolicy } from './kyc-candidate-scan-policy.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
-const ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
+const ROOT_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
+const ESTABLISHED_CANDIDATE_ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
 const PREVIOUS_ROOT_SHA = 'eee4fa18f3a84d554aadea5ac0b2073f0dd51efb';
 const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const ACR = 'scrolithkycpr179cand20261203.azurecr.io';
@@ -40,11 +41,13 @@ test('the acceptance wrapper pins the same reviewed root source as the six-image
   assert.doesNotMatch(acceptanceWrapper, new RegExp(`'${PREVIOUS_ROOT_SHA}'`));
 });
 
-test('pull requests run credential-free validation; publication stays manual, main-only and opt-in', () => {
+test('PR and manual branch validation are credential-free; publication stays manual, main-only and opt-in', () => {
   assert.match(workflow, /^on:\n  pull_request:\n    branches: \[main\]/m);
   assert.match(workflow, /workflow_dispatch:[\s\S]*publish_images:[\s\S]*required: true\n\s+default: false/);
   assert.match(workflow, /test "\$GITHUB_REPOSITORY" = 'scrolith-social\/scrolith'/);
+  assert.match(workflow, /PUBLISH_IMAGES: \$\{\{ inputs\.publish_images \}\}/);
   assert.match(workflow, /GITHUB_EVENT_NAME.*workflow_dispatch[\s\S]*GITHUB_REF.*refs\/heads\/main/);
+  assert.match(workflow, /if \[\[ "\$GITHUB_REF" != 'refs\/heads\/main' \]\]; then\s+test "\$\{PUBLISH_IMAGES:-false\}" = 'false'/);
   assert.match(workflow, /GITHUB_EVENT_NAME.*pull_request[\s\S]*GITHUB_BASE_REF.*main/);
   assert.match(workflow, /kyc-candidate-pr210-gate\.mjs/);
   assert.match(workflow, /needs: require-reviewed-frontend-source/);
@@ -52,14 +55,16 @@ test('pull requests run credential-free validation; publication stays manual, ma
   assert.match(publisherJob, /github\.event_name == 'workflow_dispatch'/);
   assert.match(publisherJob, /github\.ref == 'refs\/heads\/main'/);
   assert.match(publisherJob, /inputs\.publish_images == true/);
+  assert.match(publisherJob, /environment:\n      name: kyc-candidate-image/);
+  assert.match(publisherJob, /permissions:\n      contents: read\n      id-token: write/);
   assert.doesNotMatch(workflow, /^  (push|schedule):/m);
 });
 
-test('the build checks out the exact reviewed PR 201 root and frontend pin with ancestry preserved', () => {
+test('the build checks out the exact candidate root and frontend pin with both ancestry guards preserved', () => {
   assert.match(workflow, new RegExp(`SOURCE_ROOT_SHA: ${ROOT_SHA}`));
   assert.match(workflow, new RegExp(`SOURCE_FRONTEND_SHA: ${FRONTEND_SHA}`));
   assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}`));
-  assert.match(workflow, /ref: 18b574e454f6d48e4eb7c79656a87d822bef3c5b[\s\S]*fetch-depth: 0/);
+  assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}[\\s\\S]*fetch-depth: 0`));
   assert.match(workflow, /git ls-tree "\$SOURCE_ROOT_SHA" geezle/);
   assert.match(workflow, /git submodule update --init --depth 1 geezle/);
   assert.match(workflow, /test "\$\(git -C geezle rev-parse HEAD\)" = "\$SOURCE_FRONTEND_SHA"/);
@@ -78,6 +83,8 @@ test('the build checks out the exact reviewed PR 201 root and frontend pin with 
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
   assert.match(builder, new RegExp(`readonly previous_root_sha='${PREVIOUS_ROOT_SHA}'`));
+  assert.match(builder, new RegExp(`readonly established_candidate_root_sha='${ESTABLISHED_CANDIDATE_ROOT_SHA}'`));
+  assert.match(builder, /merge-base --is-ancestor "\$established_candidate_root_sha" "\$expected_root_sha"/);
   assert.match(builder, /merge-base --is-ancestor "\$previous_root_sha" "\$expected_root_sha"/);
   assert.match(builder, new RegExp(`rootCommit: '${ROOT_SHA}'`));
 });
@@ -91,6 +98,54 @@ test('build job passes the evidence directory variable required by the image bui
   assert.ok(buildJob.includes('>> "$GITHUB_ENV"'));
   assert.ok(!buildJob.includes('BUILD_EVIDENCE_DIR=%s'));
   assert.ok(builder.includes('${EVIDENCE_DIR:?EVIDENCE_DIR is required}'));
+});
+
+test('credential-free build validates all actual scanned OCI archives before publisher artifact upload', () => {
+  const buildStart = workflow.indexOf('  build-and-scan:\n');
+  const publishStart = workflow.indexOf('  publish-candidate-images:\n', buildStart);
+  assert.ok(buildStart >= 0 && publishStart > buildStart);
+  const buildJob = workflow.slice(buildStart, publishStart);
+  const buildStep = buildJob.indexOf('      - name: Build six pinned images and run unsuppressed scans\n');
+  const handoffStep = buildJob.indexOf('      - name: Validate all six scanned OCI handoffs before publisher artifact upload\n');
+  const diagnosticsStep = buildJob.indexOf('      - name: Print only allowlisted Buildx diagnostic summaries\n');
+  const evidenceUpload = buildJob.indexOf('      - name: Upload redacted build, SBOM, scan and provenance evidence\n');
+  const archivesUpload = buildJob.indexOf('      - name: Upload exact scanned OCI archives for the separately approved publisher\n');
+  assert.ok(buildStep >= 0 && handoffStep > buildStep && diagnosticsStep > handoffStep,
+    'actual handoff validation immediately follows the build-and-scan step');
+  assert.ok(evidenceUpload > handoffStep && archivesUpload > evidenceUpload);
+
+  const validation = buildJob.slice(handoffStep, diagnosticsStep);
+  assert.match(validation, /id: validate-oci-handoff/);
+  assert.match(validation, /if: steps\.build-scan\.outcome == 'success'/);
+  assert.match(validation, /set -euo pipefail[\s\S]*node workflow-tools\/scripts\/kyc-candidate-oci-handoff\.mjs \\\s+"\$EVIDENCE_DIR" \\\s+"\$IMAGE_ARCHIVE_DIR"/);
+  assert.match(validation, /failure_class=oci_handoff_validation_failed/);
+  assert.match(validation, /oci-handoff-validation-diagnostic\.txt/);
+  assert.doesNotMatch(validation, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\.|validated_scanned_oci_handoffs=6/);
+  assert.match(ociHandoff, /validated_scanned_oci_handoffs=6/,
+    'the success marker must come from the validator, not the workflow');
+
+  const uploadEvidenceStep = buildJob.slice(evidenceUpload, archivesUpload);
+  assert.match(uploadEvidenceStep, /if: always\(\)/);
+  assert.match(uploadEvidenceStep, /kyc-candidate-build-evidence/);
+  assert.match(uploadEvidenceStep, /retention-days: 14/);
+
+  const archiveUploadStep = buildJob.slice(archivesUpload);
+  assert.match(archiveUploadStep,
+    /if: steps\.build-scan\.outcome == 'success' && steps\.validate-oci-handoff\.outcome == 'success'/);
+  assert.match(archiveUploadStep, /kyc-candidate-six-image-oci-archives-/);
+  assert.match(archiveUploadStep, /if-no-files-found: error/);
+
+  assert.match(buildJob, /permissions:\n      contents: read/);
+  assert.doesNotMatch(buildJob, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\./);
+
+  const publisherJob = workflow.slice(publishStart);
+  assert.match(publisherJob, /github\.event_name == 'workflow_dispatch'/);
+  assert.match(publisherJob, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(publisherJob, /inputs\.publish_images == true/);
+  assert.match(publisherJob, /environment:\n      name: kyc-candidate-image/);
+  assert.match(publisherJob, /permissions:\n      contents: read\n      id-token: write/);
+  assert.doesNotMatch(workflow, /^  (deploy|deploy-production):/m,
+    'the candidate image workflow has no production deployment job');
 });
 
 test('the credential-free build records the exporter canary and builds release images as OCI archives', () => {
@@ -308,9 +363,18 @@ test('publisher validates downloaded archive evidence before Azure login and aga
   const publishJob = workflow.slice(workflow.indexOf('  publish-candidate-images:\n'));
   const handoffCheck = publishJob.indexOf('Verify the scanned OCI archives and evidence before Azure login');
   const azureLogin = publishJob.indexOf('uses: azure/login@');
-  assert.ok(handoffCheck >= 0 && azureLogin > handoffCheck);
+  const directAcrOAuth = publishJob.indexOf('Create a restricted Docker auth file through direct ACR OAuth exchange');
+  const publisherInvocation = publishJob.indexOf('bash workflow-tools/scripts/publish-kyc-candidate-images.sh');
+  assert.ok(handoffCheck >= 0 && azureLogin > handoffCheck && directAcrOAuth > azureLogin && publisherInvocation > directAcrOAuth);
   assert.match(publishJob.slice(handoffCheck, azureLogin), /kyc-candidate-oci-handoff\.mjs/);
   assert.match(publisher, /node "\$tools_dir\/scripts\/kyc-candidate-oci-handoff\.mjs" "\$evidence_dir" "\$archive_dir"/);
+  assert.match(publisher, /validated_root_sha="\$\(awk -F= '\$1 == "root_commit" \{print \$2\}' "\$source_file"\)"/);
+  assert.match(publisher, /source_tag_suffix="\$\{validated_root_sha:0:8\}"/);
+  assert.match(publisher, /kyc-candidate-local:\$\{key\}-\$\{run_id\}-\$\{run_attempt\}-\$\{source_tag_suffix\}/);
+  assert.match(publisher, /readonly_tag="kyc-\$\{run_id\}-\$\{run_attempt\}-\$\{key\}-\$\{source_tag_suffix\}"/);
+  assert.doesNotMatch(publisher, /readonly_tag=.*18b574e4/);
+  assert.match(ociHandoff, /sourceImageLocalTag\(expectedKey, localTagParts\[2\], localTagParts\[3\], expectedRootSha\)/);
+  assert.doesNotMatch(ociHandoff, /local_tag.*18b574e4/);
   assert.match(ociHandoff, /scan_summary_sha256/);
   assert.match(ociHandoff, /scan_input_identity_sha256/);
   assert.match(ociHandoff, /scanInputManifestDigest/);
@@ -350,10 +414,28 @@ test('candidate Bicep, permissions, workflow and stop gates are recorded in the 
   assert.match(runbook, new RegExp(ACR.replaceAll('.', '\\.')));
   assert.match(runbook, /Container Registry Repository Writer/);
   assert.match(runbook, /Container Registry Repository Reader/);
-  assert.match(runbook, /built-in `Reader` at the exact candidate ACR scope/);
+  assert.match(runbook, /built-in\s+`Reader` at the exact candidate ACR scope/);
   assert.match(runbook, /No registry-wide `AcrPush`/);
   assert.match(runbook, /PR #210 was approved and merged/);
   assert.match(runbook, /47008701805/);
+  assert.match(runbook, /#232 at `44c5de943af6ebbf9f525ec643c0677e85a390fe`/);
+  assert.match(runbook, /#229 at `c16e4a1a1a6b7cb132adb39b618b440418dec754`/);
+  assert.match(runbook, /47813318370/);
+  assert.match(runbook, /#231 at `4443d68e78064dcb03af64f622bb8503bcd8c52b`/);
+  assert.match(runbook, /47829922305/);
+  assert.match(runbook, /PR #230 remains open and draft at reviewed head `469603a49277a4e41196d45b0f818f307c6fe4a3`/);
+  assert.match(runbook, /image tag suffixes are derived from the full validated root SHA/i);
+  assert.match(runbook, /the integration branch corrects these regressions/i);
+  assert.match(runbook, /No c45 image was published or deployed/);
+  assert.match(runbook, /local OCI artifact digest/i);
+  assert.match(runbook, /publication ACR digest/i);
+  assert.match(runbook, /private workload ACR digest/i);
+  assert.match(runbook, /deployed workload revision/i);
+  assert.match(runbook, /LegacyRegistryPermissions/);
+  assert.match(runbook, /AbacRepositoryPermissions/);
+  assert.match(runbook, /189be753cfab23bab53b9c70101d772c9d1188a3ec24e378045194f9b5d2388b/);
+  assert.match(runbook, /2d8f3e59aebadfcd41936cfac6478459f36d2af339d8e91e81df43c52ee7371d/);
+  assert.match(runbook, /Bicep registry routing discrepancy and required correction/);
   assert.match(runbook, /47062208591/);
   assert.match(runbook, /47080551740/);
   assert.match(runbook, /47084314845/);

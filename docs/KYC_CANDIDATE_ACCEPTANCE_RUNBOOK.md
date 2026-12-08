@@ -1,27 +1,104 @@
 # KYC candidate image and acceptance runbook
 
-**Current decision (2026-12-04):** The six pinned candidate images were published to the candidate ACR and rescanned successfully in run [47291578371](https://github.com/scrolith-social/scrolith/actions/runs/47291578371). Candidate workload provisioning and authenticated KYC/profile-photo upload acceptance remain **NO-GO** until the remaining gates in the latest status section are satisfied. This candidate release does not deploy to production.
+**Current decision (2026-12-08): Candidate acceptance is NO-GO.** PRs #229, #231, and #232 are merged: #229 at `c16e4a1a1a6b7cb132adb39b618b440418dec754`, #231 at `4443d68e78064dcb03af64f622bb8503bcd8c52b` into candidate branch `codex/image-upload-persistence-20261201`, and #232 at `44c5de943af6ebbf9f525ec643c0677e85a390fe`. GitHub still reports that candidate branch at `4443d68e78064dcb03af64f622bb8503bcd8c52b`; the reviewed root `c45ae40c8f054abd35c8698f838056be9122663d` is its ancestor. This does not make the candidate source part of `main` or `backend/main`. The exact-head Backend PR Verification runs passed for #229 ([#47813318370](https://github.com/scrolith-social/scrolith/actions/runs/47813318370), source `cc1f50626f96d6380609a1e2925652cf0e6ae82e`) and #231 ([#47829922305](https://github.com/scrolith-social/scrolith/actions/runs/47829922305), source `c45ae40c8f054abd35c8698f838056be9122663d`).
 
-This runbook tracks candidate-only release status and keeps historical run results below.
+PR #230 remains open and draft at reviewed head `469603a49277a4e41196d45b0f818f307c6fe4a3`. Its exact-head six-image run [#47759466687](https://github.com/scrolith-social/scrolith/actions/runs/47759466687) built and scanned six OCI archives from the corrected c45 source; publisher was skipped. The one-shot migrator's LOW `DS-0026` exception is candidate-only and expires after 2027-03-04. No c45 image was published or deployed.
+
+PR #233 remains open and draft at `d826f9b7195ff3b7fa545925d440475eb0e325ab`. Its exact-head standard CI [#47857769026](https://github.com/scrolith-social/scrolith/actions/runs/47857769026) and secret/deployment policy CI [#47857768841](https://github.com/scrolith-social/scrolith/actions/runs/47857768841) passed. Six-image run [#47857768928](https://github.com/scrolith-social/scrolith/actions/runs/47857768928) built all images but failed its unsuppressed migrator scan on MEDIUM `CVE-2026-144291` (`glob` 7.2.3; fixed version 14.0.6) and LOW `DS-0026`; publisher was skipped. That run used root `18b574e454f6d48e4eb7c79656a87d822bef3c5b`, not c45, and does not validate the corrected application source. No finding was suppressed.
+
+This integration branch combines the exact PR #230 and #233 heads through normal ancestry-preserving merge commits. PR #230 was approved at its exact head; PR #233 had no approval. Those approvals and prior check results do not transfer to PR #234. PR #234 remains open and draft; `webskilldesign` is requested for fresh review of the current exact head, and no review has yet been submitted. Candidate provisioning and authenticated KYC/profile-photo acceptance remain **NO-GO** pending independent release-control review, migration-policy review, private-runner, cost, database, and owner-approval gates. No production deployment is part of this candidate process.
+
+The integration branch is `codex/kyc-release-controls-integrated-20261208`. Its first merge commit `67d86e594c1c27414bb9e9c18d1572608c6bad03` has parents `65f405b57249b0424c44c3c843f06806edb35111` and PR #230 head `469603a49277a4e41196d45b0f818f307c6fe4a3`. Its second merge commit `a7ea2db2a98b80ccac512611eb55e45a96f57012` has parents `67d86e594c1c27414bb9e9c18d1572608c6bad03` and PR #233 head `d826f9b7195ff3b7fa545925d440475eb0e325ab`. The integration retains both source heads and does not rewrite either history. The reviewed application root remains `c45ae40c8f054abd35c8698f838056be9122663d`, with frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`; the integration merges release-control changes only and does not advance `main` or modify either source PR.
+
+Local integrated validation on 2026-12-08 passed 105/105 `scripts/kyc-candidate-*.test.mjs` tests and compiled both candidate Bicep entry points with Bicep CLI 0.49.2. The first fresh exact-head GitHub validation for PR #234 ran on integration head `bd2675955747e6ce955d18a0a306d6f82ad4d277`; those results are recorded below. They are evidence for that immutable head and must not be attributed to a later source change.
+
+## Integrated PR exact-head validation - 2026-12-07 UTC
+
+The exact-head PR run [#47905189973](https://github.com/scrolith-social/scrolith/actions/runs/47905189973) completed successfully on PR #234 head `bd2675955747e6ce955d18a0a306d6f82ad4d277`. The prerequisite check confirmed PR #210 was merged with independent approval on its final head. The image job checked out application root `c45ae40c8f054abd35c8698f838056be9122663d`, initialized frontend gitlink/commit `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`, used `linux/amd64` and no-cache builds, and generated OCI archives, SBOMs, provenance, and redacted scan reports for all six images. Trivy `0.76.2` used the refreshed database downloaded at `2026-12-07T19:56:13Z`; its database `UpdatedAt` value was `2026-12-07T13:03:22.937857818Z`.
+
+The six-image job passed the repository's unsuppressed scan policy. Five images reported zero vulnerabilities, zero misconfigurations, and zero secrets. The one-shot migrator reported zero vulnerabilities, one visible LOW `DS-0026` misconfiguration, and zero secrets. The policy records this exact one-shot finding as the candidate-only accepted exception, review/expiry `2027-03-04`; no scan finding was suppressed. This is not a zero-finding result for the migrator.
+
+| Image | OCI archive SHA-256 | OCI index digest | `linux/amd64` manifest digest | SBOM SHA-256 | Redacted scan SHA-256 | Findings (vuln / misconfig / secret) |
+|---|---|---|---|---|---|---|
+| API | `e09e96c5a5dae056273edb3497ff05f11b0ac7c73ed00469c1cb0037f7048242` | `sha256:1ac7400bdf73203cd1593ed388cb09da774a3ca837435e5f9507c4ebb336c989` | `sha256:4c6ea3e2fc8a17357c7c640c563187f1176c43aaf86af91458468e48b005d3c4` | `43d9626157ae559360751ba968cf5b6e14a231ace0a317a2802298927ccbdda9` | `408f0493270e6df8781c5d37d0297a206d061ad7b1c954f478ce944987d64c3f` | 0 / 0 / 0 |
+| Migrator | `e3faca9f1aca751f7e58d0a94f9218b9ed73cc3081ec3508a54276bcdcc0b561` | `sha256:1743b555391dddbbc60dfc56f6ee02037b3120ed1a15843614ccc985bf69bd20` | `sha256:333f2d36a5be6d917b7e1db97e1be38654963630f1da626a7e906a9ab0dd4df3` | `c83a945e120d6849d7b0cc8e136eb7cafbcc1c3b133da4434e63852a2a576306` | `109cf692923f7322d6c55e520dd57aeee108796bbc3f0acf15b1c21ebb905fc1` | 0 / 1 LOW DS-0026 / 0 |
+| Frontend | `5dc9c923d888a55346ee98b7eab3fcb0472187e72888a442ff87308c6e120c9a` | `sha256:99f0e2a2651f0002653e2bdef377173d35e1d4d6ba9bc915b68321a553b69a48` | `sha256:9ac7b7bc498993884880bf305a1c11641a0fb0737206ebadd442c6bb01fb95c1` | `10925a74248b916bcd75fe55f8ad7449de127dba87d278e55310a8d18dfeeb16` | `d92a56f55019f80f1d70b0323f67b5279369c0a387f82c6b8639de04908e4aaf` | 0 / 0 / 0 |
+| ClamAV | `7046d999b3abdf76f8ad43244c7ec9431b5d2818cc89dff8b28265382399e00b` | `sha256:f9ec3917af7a9b018c1259c91887cc64d68e8943d591e3b4a03027f5faca61a3` | `sha256:d20708a15e416e4cc15c00c6724cf1658a6668b0e9d8790b6fec14ecf3d6477a` | `8239f621aef0badb81b2858daec911240837918e6757ba86235190e1f18cecf1` | `55b1dfb7637697e1f86f95d2bf0621aa84e51b98c769c6d98b4219b5c290e782` | 0 / 0 / 0 |
+| ClamAV TLS bridge | `1568c9de4bd748b00e5d6d89b04c9852c0c83ad6495afd562dd01dee7f059e9d` | `sha256:31f3e6a641debc2dae12eb87810e6be2aac7a6f95642237d64bc7883e474320a` | `sha256:fa076a221b52d957ec38bc1ad033e91ed28b0a8b390a49579d9b325712094afa` | `bf2e2ea11d1482305f17221de29d1ca033e15c2d888f8ffaf7c03aa51662507e` | `e452aea4b588103f6b7a07e7e02d77b642c20838a40db01efb2fcfee99964254` | 0 / 0 / 0 |
+| Redis | `0650ba9beca8f1a9d1334a2e270e30f91d696a5dd2d62452f7f412f2158da74b` | `sha256:a533e47b7aa3289257b2bb85dae37b60c54317e4d35d711ba9fcdd0025b3d09a` | `sha256:1dd50138447e77864df32e0644a1cd86d749546d3ddd12ffb35277507d71235f` | `88ff13d373e3a8d89d8bdbc856196dc74fa69d9b51f2f57cf8c7a04635df5484` | `7884d89c33b81497eb184307488c4ce4a3a36f72c1699aa96fba8be2cb7a646f` | 0 / 0 / 0 |
+
+The redacted reports, source-image provenance summaries, Buildx metadata, SBOMs, smoke results, and scan inputs are retained in evidence artifact [16098806816](https://github.com/scrolith-social/scrolith/actions/runs/47905189973/artifacts/16098806816) (artifact SHA-256 `92e2f452664dd657d92df88cd8eb908531013ff1c400267354f56fa5f1990720`). Buildx comparison diagnostics are in [artifact 16096629070](https://github.com/scrolith-social/scrolith/actions/runs/47905189973/artifacts/16096629070). Exact scanned OCI archives are in [artifact 16097852114](https://github.com/scrolith-social/scrolith/actions/runs/47905189973/artifacts/16097852114), archive SHA-256 `12718283206dbfe5ee57dafe21befdc596087917e210ffc0b9649df454976b20`; this 614,798,028-byte artifact expires `2026-12-08T20:00:33Z`. These are local OCI build artifacts; no publication-registry or workload-registry digest was created.
+
+Redis container smoke reported PING and health passed, running as UID:GID `999:1000`. ClamAV container smoke reported healthy, healthcheck exit 0, clean synthetic sample accepted, and EICAR signature detected. The smoke artifact did not run localhost address-family probes, and these container checks do not prove API-to-scanner mTLS or authenticated upload acceptance.
+
+Other exact-head checks on `bd2675955747e6ce955d18a0a306d6f82ad4d277` passed: [CI - Inject Secrets and Deploy #47905189735](https://github.com/scrolith-social/scrolith/actions/runs/47905189735) (production deploy skipped) and [CI #47905190128](https://github.com/scrolith-social/scrolith/actions/runs/47905190128) (frontend build/tests passed; Cypress E2E and deployment steps skipped by workflow configuration). The six-image publisher job was skipped for the pull-request event. No image was pushed/imported, no workload was deployed, and no Azure or production setting was changed. The successful code-bearing head remains PR #234's exact build-and-scan evidence; subsequent documentation-only changes require their own exact-head checks.
+
+Read-only Azure metadata was rechecked on 2026-12-08 in subscription `d256e51d-950a-4141-9209-462302844a14`, tenant `3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5`. The publication ACR remains Basic / `AbacRepositoryPermissions`, admin user disabled, public access enabled, and has exact-scope conditioned Repository Writer and Reader assignments plus exact-registry Reader metadata access. The separate workload ACR remains Basic / `LegacyRegistryPermissions`, admin user disabled, public access enabled, with existing `AcrPull` and registry-wide `AcrPush` assignments. Both registries report no private endpoints; the candidate resource-group private DNS inventory has no `privatelink.azurecr.io` zone. Read-only ARM queries show the API, frontend, and scanner still use the earlier workload-registry digests listed below. No c45 image is published. No Azure resource, role assignment, database, or setting was changed.
+
+This runbook tracks candidate-only release status. Entries marked with older dates below are historical snapshots and do not supersede this current status.
+
+## Source and digest evidence (snapshot 2026-12-07; historical)
+
+The immutable application source approved for the candidate integration is root `c45ae40c8f054abd35c8698f838056be9122663d`; its candidate integration merge is `4443d68e78064dcb03af64f622bb8503bcd8c52b`. The frontend gitlink is `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. The root remains descended from established candidate source `18b574e454f6d48e4eb7c79656a87d822bef3c5b` and required historical ancestor `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`.
+
+PR #233 corrects the source-tag defect: image tag suffixes are derived from the full validated root SHA, and the handoff validator and publisher reject evidence with an old or mismatched source suffix before registry authentication.
+
+The six-image evidence in run [#47759466687](https://github.com/scrolith-social/scrolith/actions/runs/47759466687) is for source root `c45ae40c8f054abd35c8698f838056be9122663d` and frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Trivy 0.76.2 used the refreshed database downloaded at `2026-12-07T05:52:58Z` (database `UpdatedAt` `2026-12-07T01:06:13Z`). All six `linux/amd64` OCI images built and completed unsuppressed vulnerability, misconfiguration, and secret scanning. All reported zero vulnerabilities and zero secrets; five had zero misconfigurations and the one-shot migrator had only LOW `DS-0026`, explicitly visible under the candidate-only exception with review/expiry date 2027-03-04. The publisher job was skipped. The OCI index and platform-manifest digests in the PR #230 record identify local build artifacts only. They are not ACR digests and are not deployed revisions.
+
+There are four distinct image identifiers in this release process:
+
+1. **Local OCI artifact digest:** generated by the credential-free build and scan; this is the only c45 image evidence currently available.
+2. **Publication ACR digest:** returned by the protected publisher after a registry push; no c45 publication digest exists because publication was skipped.
+3. **Private workload ACR digest:** a separate immutable reference used by the existing candidate apps and job; the existing references below are older artifacts.
+4. **Deployed workload revision:** an ACA revision pinning an image digest; a digest in an OCI report or registry does not prove deployment.
+
+The older source root `18b574e454f6d48e4eb7c79656a87d822bef3c5b` was published to the workload registry by run [#47291578371](https://github.com/scrolith-social/scrolith/actions/runs/47291578371). Those historic digests and revisions must not be presented as c45 artifacts.
+
+## Read-only Azure registry reconciliation — 2026-12-07
+
+Read-only Azure CLI inspection used subscription `d256e51d-950a-4141-9209-462302844a14`, tenant `3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5`. No Azure resource or role assignment was changed.
+
+| Registry | Resource group | SKU/mode | Public access | Private endpoints | Relevant state |
+|---|---|---|---|---|---|
+| `scrolithkycpr179cand20261203` (publication) | `rg-scrolith-kyc-pr179-candidate-20261127` | Basic / `AbacRepositoryPermissions` | Enabled | None | Repository-scoped publisher and pull-reader assignments are at this exact registry scope. |
+| `scrolithkyccand20261126` (existing workload) | `rg-scrolith-kyc-private-candidate-20261126` | Basic / `LegacyRegistryPermissions` | Enabled | None | Existing deployments still reference this registry. It has a registry-scoped legacy `AcrPush` assignment and `AcrPull` assignments. |
+
+The publication ACR has repository-conditioned **Container Registry Repository Writer** v2.0 for principal `02506bba-1855-46e7-b0c1-211f786afd53` (`id-kyc-pr179-acr-build-accept`), condition SHA-256 `189be753cfab23bab53b9c70101d772c9d1188a3ec24e378045194f9b5d2388b`, restricted to `scrolith/kyc-api`, `scrolith/kyc-migrator`, `scrolith/kyc-frontend-candidate`, `scrolith/clamav`, `scrolith/clamav-tls-bridge`, and `scrolith/kyc-redis`. The same identity has built-in `Reader` at the exact registry scope for control-plane metadata. Principal `3a197359-d05d-41dc-ad08-e58252335c44` (`id-kyc-pr179-acr-pull-accept`) has repository-conditioned **Container Registry Repository Reader** v2.0, condition SHA-256 `2d8f3e59aebadfcd41936cfac6478459f36d2af339d8e91e81df43c52ee7371d`, over those six repositories. The conditions and exact scopes were read back from Azure; their full condition text is intentionally not duplicated here.
+
+The workload ACR has a registry-scoped legacy `AcrPush` assignment for service principal `scrolith-kyc-candidate-image-gha` (principal `89538443-e22f-4b91-9e7d-f4c346da4c2c`) and registry-scoped `AcrPull` assignments for principals `e85568df-66a0-452c-a673-ddb50f856a1d` and `3a197359-d05d-41dc-ad08-e58252335c44`. This legacy writer is broader than repository scope and must not be reused to transfer new images without a separately reviewed least-privilege design. The two registries have no private endpoints, and the candidate resource group has no `privatelink.azurecr.io` private DNS zone. Therefore “private workload” ingress does not make ACR network access private.
+
+The currently ready candidate workload revisions still use old workload-registry references:
+
+| Workload | Ready revision | Existing image digest(s) |
+|---|---|---|
+| `ca-kyc-pr179-api-cand` (external ingress) | `ca-kyc-pr179-api-cand--oc05yr3` | API `sha256:2b3e6a901a5ca53e53c21271fc378e56c9932f6effbce7d565accb80f6aef127`; Redis sidecar `sha256:55fc72dfca46bc26abc8130453e88422d7bc070ac06cc8c6ae019d9fcab9ba40` |
+| `ca-kyc-pr179-frontend-cand` (external ingress) | `ca-kyc-pr179-frontend-cand--f64yts2` | Frontend `sha256:aa8acc1aeb180599af51eef43802044252661f3d0c9b019b4502714400e84fdc` |
+| `ca-kyc-pr179-scanner-cand` (internal ingress) | `ca-kyc-pr179-scanner-cand--8l8j2cn` | ClamAV `sha256:8c72491b4a3613f4f18c987db12588fa63b5c07427faf828ffdece2f4a0c5474`; bridge `sha256:940ce503de1b03647bdfc47658efdd38356f6eca91248f938e691b3fa51d49a3` |
+| `job-kyc-pr179-migrator-cand` (manual job) | Succeeded | Migrator `sha256:58a5cce9d846fd7aae8e9300711c0531f2e7bae8ef4898d5f11c99f06222ee92` |
+
+The publication ACR control-plane configuration and assignments are readable, but `az acr repository list` failed with “authentication required.” No ACR token or data-plane login was attempted. Accordingly, Azure data-plane inventory cannot confirm whether any repositories or older artifacts exist in the publication ACR. The evidence establishes only that run #477594 skipped publication and that the listed currently deployed workloads reference the separate workload ACR.
+
+### Bicep registry routing discrepancy and required correction
+
+Historical Bicep revision `fb92781df9708a4d00055a032aef828a73c58dbf` preserved the two-registry model: the workload pull registry was `scrolithkyccand20261126` in `rg-scrolith-kyc-private-candidate-20261126`, with an explicit cross-resource-group scope acknowledgment. PR #230 at its reviewed head instead set the publication ACR as the workload image source and omitted both PostgreSQL CA mounts. The integration branch corrects these regressions without changing PR #230: repository-conditioned Reader/Writer/metadata role modules remain scoped to publication ACR `scrolithkycpr179cand20261203`; all six workload image references use the existing workload ACR `scrolithkyccand20261126`; and Bicep references the already-existing workload pull identity rather than creating or granting a new role. Workload deployment is separately gated by `USE_VERIFIED_KYC_WORKLOAD_ACR_PULL`. The database CA URI parameters and mounts are restored for API and migrator at `/mnt/kyc-postgres-ca/ca-bundle.pem`.
+
+The two-registry separation does not itself complete the image transfer. The publication ACR is Basic / `AbacRepositoryPermissions`; the workload ACR is Basic / `LegacyRegistryPermissions`, public network access is enabled, and neither registry has a private endpoint. A c45 publication digest is not a workload-registry digest. Any transfer must be a separately reviewed and approved operation that verifies source and destination digests, platform manifests, SBOM and provenance linkage, and immutable workload references. Do not use the existing registry-wide `AcrPush`. The observed workload ACR `AcrPush` principal is `89538443-e22f-4b91-9e7d-f4c346da4c2c` (`scrolith-kyc-candidate-image-gha`); no reference to that principal was found in the checked-in workflows/scripts/templates, which does not rule out external consumers. The owner must identify any operational dependency before any role cleanup is proposed. No ACR settings or assignments were changed.
+
+The API and migrator receive separate versioned CA-bundle Key Vault references and mount the raw PEM at `/mnt/kyc-postgres-ca/ca-bundle.pem`. The versioned `DATABASE_URL` payloads must use strict hostname verification and reference that mounted CA (for example, `sslmode=verify-full` and the corresponding `sslrootcert` path); do not expose or log those payloads. The deployment validator checks that each CA URI is versioned and belongs to its component vault. A successful Bicep compile/static contract is not a substitute for the separate previously recorded PostgreSQL TLS positive and negative client tests or candidate runtime connectivity checks.
+
+**Release stop:** do not publish, import, deploy, or alter ACR permissions until the integration branch has fresh exact-head CI and independent approval, the migrator scan has an accepted disposition for every finding, and the owner reviews a digest-preserving transfer path. No c45 images have been published to either registry or deployed. Existing candidate ingress is external for API and frontend, constrained by candidate browser-subnet IP restrictions; no authenticated KYC acceptance is established by this inventory.
 
 ## Scope and immutable source
 
-The current candidate acceptance source is pinned to:
+The merged candidate workflow currently on `main` retains its earlier root pin `18b574e454f6d48e4eb7c79656a87d822bef3c5b` and frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. PR #230 proposes the newer reviewed candidate source root `c45ae40c8f054abd35c8698f838056be9122663d` with that same frontend gitlink. The exact c45 OCI evidence is from run #47759466687; it is not evidence that the merged `main` workflow has been advanced to c45 or that those artifacts were published.
 
-- Root/API/migrator/scanner source: `18b574e454f6d48e4eb7c79656a87d822bef3c5b` (PR #201 patched Mongoose dependency; fresh review pending)
-- Frontend `geezle` submodule: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`
-- Registry: `scrolithkycpr179cand20261203.azurecr.io`
-- Registry resource ID: `/subscriptions/d256e51d-950a-4141-9209-462302844a14/resourceGroups/rg-scrolith-kyc-pr179-candidate-20261127/providers/Microsoft.ContainerRegistry/registries/scrolithkycpr179cand20261203`
+- Application root/API/migrator/scanner source: `c45ae40c8f054abd35c8698f838056be9122663d`.
+- Candidate integration tip: `4443d68e78064dcb03af64f622bb8503bcd8c52b`.
+- Frontend source checkout pin: `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`.
+- Publication registry: `scrolithkycpr179cand20261203.azurecr.io`.
+- Existing workload registry: `scrolithkyccand20261126.azurecr.io` in `rg-scrolith-kyc-private-candidate-20261126`.
 
-The pinned source descends from the previous release pin
-`eee4fa18f3a84d554aadea5ac0b2073f0dd51efb` and includes the ClamAV IPv4
-health-check correction plus the Mongoose security update. The latest PR #201
-independent approval applies to the earlier head
-`978bf012d959d0ac0a410ece8a8197029c14dc63`; the current source commit
-`18b574e454f6d48e4eb7c79656a87d822bef3c5b` requires fresh independent review. The workflow fetches complete
-root history and the image builder checks this ancestry, then verifies the
-exact root SHA and frontend gitlink before any build. All six images
-are built for `linux/amd64` with `--pull --no-cache --provenance=mode=max` and
+The corrected c45 source descends from Redis fix `cc1f50626f96d6380609a1e2925652cf0e6ae82e`, previous candidate root `18b574e454f6d48e4eb7c79656a87d822bef3c5b`, and required ancestor `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`. The candidate application integration tip `4443d68e78064dcb03af64f622bb8503bcd8c52b` merges the Redis and migrator fixes. The six-image workflow, builder, OCI evidence, publisher, and Bicep proposal must all bind to the exact c45 root and frontend pin; all current image tag suffixes are derived from the SHA in validated source evidence. The historic 18b and eee SHAs remain only for ancestry and historical-release evidence. Historical backend/main history is not merged into the candidate application source. All six images are built for `linux/amd64` with `--pull --no-cache --provenance=mode=max` and
 exported as OCI layout archives (`--output type=oci,dest=...`), not loaded with
 `--load`. The evidence records source commits, root parents, effective
 Dockerfile and context hashes, Buildx metadata, archive SHA-256, OCI index,
@@ -456,7 +533,7 @@ without suppressions. A remote-scan failure blocks
 success; any candidate image already pushed remains in the isolated ACR for
 operator review because the publisher has no delete permission.
 
-## Verified candidate inventory and required access
+## Candidate inventory snapshot — 2026-12-03 (historical)
 
 The read-only resource-group inventory was refreshed on 2026-12-03 for subscription
 `d256e51d-950a-4141-9209-462302844a14`, tenant
@@ -470,14 +547,19 @@ The read-only resource-group inventory was refreshed on 2026-12-03 for subscript
 | PostgreSQL | `scrolithkycpg179sea27`, PostgreSQL 17, private, Ready, no HA |
 | Blob | `scrolithkycpr179b27`, Standard LRS, private/default-deny |
 | ACR | `scrolithkycpr179cand20261203`, Southeast Asia, Basic, admin user disabled, `AbacRepositoryPermissions`; repository contents were not read in this check |
-| Candidate API/frontend/scanner apps and private browser runner | Not present at time of inspection |
+| Candidate API/frontend/scanner apps and private browser runner | Apps and runner were not present in this dated snapshot; later app revisions are listed in the 2026-12-07 registry reconciliation above. |
 
-Recheck this inventory and the ACR mode immediately before any separately
-approved what-if or provisioning. The existing candidate API hostname
+This is a historical 2026-12-03 inventory, not current deployment state. The
+2026-12-07 read-only inventory above found API and frontend apps with external
+ingress and an internal scanner. It did not verify an approved private browser
+runner or a safe authenticated acceptance path. Do not issue a signup URL or
+claim acceptance until a private runner and the required health and access
+checks are verified.
+
+In the 2026-12-03 snapshot, the API FQDN
 `ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io`
-does not currently resolve to a deployed candidate app. Do not issue a signup
-URL before the API and frontend are healthy and reachable from an approved
-private runner.
+did not resolve to a deployed candidate app. That historical DNS result was
+not rechecked on 2026-12-07 and must not be read as current DNS evidence.
 
 The existing publisher UAMI is
 `id-kyc-pr179-acr-build-accept` (client ID
@@ -490,16 +572,17 @@ the `kyc-candidate-image` environment. The existing pull UAMI is
 were not retrieved for this change. The workflow compares them to the exact
 source pins before login.
 
-The last observed ABAC assignments allow only
-`scrolith/kyc-frontend-candidate`. The Bicep proposal updates the existing
-candidate pull `Container Registry Repository Reader` assignment and publisher
-`Container Registry Repository Writer` assignment, condition version 2.0, to
-the six repositories listed above. Writer has no delete permission. It also
-proposes built-in `Reader` at the exact candidate ACR scope for the publisher,
-so its preflight can read registry metadata and scoped role assignments before
-requesting an ACR token. That role has `*/read` control-plane actions and no
-dataActions; it is not a repository data reader. These are proposed changes,
-not applied changes. The proposal is gated by
+The 2026-12-03 snapshot recorded assignments limited to
+`scrolith/kyc-frontend-candidate`. The 2026-12-07 read-only role-assignment
+inspection above supersedes that snapshot: the publication registry now has
+the six-repository, condition-version-2.0 Reader and Writer assignments listed
+there. The writer has no delete permission. The publisher also has built-in
+`Reader` at the exact candidate ACR scope for control-plane metadata; it has
+`*/read` control-plane actions and no data actions, and is not a repository
+data reader. Do not apply a second copy of these assignments or infer that
+their presence proves image publication or workload access.
+
+The earlier Bicep proposal was gated by
 `configureCandidateAcrRepositoryAccess=true` and the explicit acknowledgment
 `UPDATE_KYC_CANDIDATE_ACR_ABAC`. Do not apply it without independent review and
 owner authorization. No registry-wide `AcrPush`, admin user, or delete role is
@@ -757,13 +840,17 @@ The published digests are candidate-only and must be supplied to the deployment 
 
 PR #201 remains draft at root head `18b574e454f6d48e4eb7c79656a87d822bef3c5b`. `webskilldesign` approved that exact source head. The approval is source review only; it does not approve workload deployment or production release. The exact-head checks have since completed successfully: Backend PR Verification [47246274519](https://github.com/scrolith-social/scrolith/actions/runs/47246274519), Backend API Production Release build/scan [47246274532](https://github.com/scrolith-social/scrolith/actions/runs/47246274532), Prisma Drift [47246274558](https://github.com/scrolith-social/scrolith/actions/runs/47246274558), Inspector Validation [47246274537](https://github.com/scrolith-social/scrolith/actions/runs/47246274537), and Integration Tests [47246274638](https://github.com/scrolith-social/scrolith/actions/runs/47246274638). The PR-event production-release publisher and deployer jobs were skipped. The PR remains draft until the authenticated candidate acceptance below passes.
 
-### Live candidate inventory
+### Candidate inventory snapshot — 2026-12-04 (historical)
+
+The following section is a dated 2026-12-04 snapshot. The 2026-12-07 inventory
+near the top of this runbook supersedes its app, registry, and role-assignment
+status.
 
 A read-only Azure check on 2026-12-04 confirmed the candidate resource group, environment, PostgreSQL server, private Blob account, candidate registry, three private Key Vaults, and candidate managed identities are present. The acceptance database `scrolith_kyc_acceptance_test` and private Blob container `kyc-acceptance-20261201` exist. The three vaults have RBAC authorization enabled, public network access disabled, purge protection enabled, and 90-day soft-delete retention.
 
 The six-repository ACR Reader and Writer conditions (condition version 2.0) already include the API, migrator, frontend, ClamAV, TLS bridge, and Redis repositories. The publisher also has built-in Reader scoped to this one registry for control-plane metadata. These assignments are present; the candidate release does not need to broaden them.
 
-No candidate Container Apps or Container Apps jobs are deployed. No VM, Bastion host, or virtual-network gateway was found in the subscription, so there is no current private browser runner or owner access path. The authenticated KYC upload/reload, profile-photo upload/reload, scanner-outage, and candidate mTLS acceptance cases have not been run.
+At the time of this 2026-12-04 snapshot, no candidate Container Apps or Container Apps jobs were deployed. The authenticated KYC upload/reload, profile-photo upload/reload, scanner-outage, and candidate mTLS acceptance cases had not been run. The later 2026-12-07 inventory found candidate apps, but does not establish that a private browser runner or authenticated acceptance path is available; those remain unverified.
 
 The signed-in Cloud Shell principal was denied `Microsoft.KeyVault/vaults/secrets/readMetadata/action` on the candidate vaults. No secret names, versioned URIs, or values were read. Do not grant broader secret-value access simply to discover references. Before workload deployment, the owner must provide or provision the nine required versioned references through the approved secure process: API runtime database URL, JWT signing key, scanner client CA, client certificate and private key; scanner server certificate and private key plus scanner client CA; and migrator database URL. Secret values must remain out of chat, parameters, command arguments, logs, artifacts, and Git.
 
@@ -783,3 +870,19 @@ A read-only subscription-scope what-if against main commit `bec200ee234645b87f95
 4. Record the incremental 24-hour and full-month cost, spending cap, shutdown deadline, and cleanup operator for the deployed workloads and runner.
 5. Compile and review a fresh full-workload what-if using the six exact digests, exact source pins, actual versioned Key Vault URIs, and the candidate-only deployment acknowledgment.
 6. Deploy only after that exact what-if is reviewed; then execute the synthetic authenticated acceptance plan. No production change is part of this gate.
+
+## Candidate Redis readiness backport and source pin - 2026-12-07
+
+PR #229 proposes the exact Redis correction from merged PR #228 on top of candidate source `18b574e454f6d48e4eb7c79656a87d822bef3c5b`, producing root `cc1f50626f96d6380609a1e2925652cf0e6ae82e`. It is a descendant of both the established candidate root and required ancestor `eee4fa18f3a84d554aadea5ac0b2073f0dd51efb`. Its `geezle` gitlink remains `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Only distributedRateLimitStore.ts and its startup test are in the source backport.
+
+The source backport PR is draft and awaiting exact-head CI and independent review. A separate draft release-control PR updates the six-image workflow, build/provenance and publisher validators, candidate Bicep source allowlists, contract tests, and this runbook to the new exact source. The repository does not delete branches automatically on PR merge; retain the source branch/ref through the build and scan so the pinned commit remains fetchable. The unchanged frontend-only workflow continues to use the established frontend source pin because this backport does not change frontend source.
+
+Local source validation: focused Redis startup suite **13/13 passed**; production TypeScript build passed; npm audit --omit=dev --audit-level=high reported zero vulnerabilities; Prisma validation passed; git diff --check passed. Full database-backed Jest/integration validation did not run: the local database guard refused to proceed without an explicitly configured disposable database, and the Docker daemon probe did not respond. No container or database was started or modified. Exact-head GitHub CI remains required.
+
+Run #47741252520 built all six images for `cc1f50626f96d6380609a1e2925652cf0e6ae82e`. API, frontend, ClamAV, TLS bridge, and Redis each had zero vulnerability, misconfiguration, and secret findings. The migrator scan found MEDIUM `CVE-2026-144291` in `glob@7.2.3` (fixed `14.0.6`) and LOW `DS-0026` (no `HEALTHCHECK`), so the gate failed and publication was skipped. Trivy was 0.76.2; its DB `UpdatedAt` was `2026-12-07T01:06:13Z`. The successful baseline run #47291578371 used the same `glob@7.2.3` according to its SBOM, but its older Trivy DB `UpdatedAt` was `2026-12-05T13:13:38Z` and reported no vulnerability. The only source diff from `18b574e454f6d48e4eb7c79656a87d822bef3c5b` to `cc1f50626f96d6380609a1e2925652cf0e6ae82e` is the Redis readiness implementation and its test; the glob finding was newly detected with the refreshed advisory data, not introduced by that Redis change. The previously published candidate digests above correspond to source `18b574e454f6d48e4eb7c79656a87d822bef3c5b` only. Candidate deployment and KYC acceptance remain separately gated.
+
+## Minimal migrator dependency follow-up — 2026-12-07
+
+Draft PR #231 now proposes source `c45ae40c8f054abd35c8698f838056be9122663d`, whose parent is the initial minimal-migrator proposal `e6b34d1d74eac9238b27702e149bca4abe82e523`. The migrator installs a dedicated locked Prisma CLI tree instead of inheriting the builder's Jest development dependencies. The root `.dockerignore` now re-includes only the migrator directory and its two package manifests, fixing the evidenced `COPY` failure without sending other deploy files into the build context. The standalone install audit reports zero vulnerabilities and its lock contains no `glob`; Prisma CLI schema validation passed locally. The migrator remains a one-shot container with the existing visible, time-bounded `DS-0026` disposition; no healthcheck or scanner suppression was added.
+
+Run [#47750225299](https://github.com/scrolith-social/scrolith/actions/runs/47750225299) failed on source `e6b34d1d74eac9238b27702e149bca4abe82e523` because the Docker context omitted those manifests. Its other five images had zero vulnerability, misconfiguration, and secret findings. PR #230 pins `c45ae40c8f054abd35c8698f838056be9122663d`; exact-source OCI provenance, SBOM generation, and unsuppressed scans for all six images passed in [#47752590251](https://github.com/scrolith-social/scrolith/actions/runs/47752590251). The report contains zero vulnerabilities and secrets for all six; only the one-shot migrator's LOW `DS-0026` remains, with its visible time-bounded disposition. The publisher was skipped. No candidate image from c45 has been published.

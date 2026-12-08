@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const ROOT_SHA = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
+export const ROOT_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
 export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
 export const EXPECTED_BUILD_SOURCES = Object.freeze({
@@ -26,6 +26,16 @@ export const expectedImages = Object.freeze([
   ['clamav-tls-bridge', 'scrolith/clamav-tls-bridge'], ['redis', 'scrolith/kyc-redis'],
 ]);
 
+const SOURCE_SHA_PATTERN = /^[a-f0-9]{40}$/;
+
+export function sourceImageLocalTag(key, runId, runAttempt, sourceSha) {
+  if (!expectedImages.some(([expectedKey]) => expectedKey === key) ||
+      !/^[1-9][0-9]*$/.test(String(runId)) ||
+      !/^[1-9][0-9]*$/.test(String(runAttempt)) ||
+      !SOURCE_SHA_PATTERN.test(sourceSha)) fail();
+  return `kyc-candidate-local:${key}-${runId}-${runAttempt}-${sourceSha.slice(0, 8)}`;
+}
+
 function fail() { throw new Error('candidate image handoff evidence is invalid'); }
 
 async function sha256File(path) {
@@ -44,7 +54,9 @@ function parseKeyValues(text) {
   for (const line of text.trim().split(/\r?\n/)) {
     const index = line.indexOf('=');
     if (index < 1) fail();
-    values.set(line.slice(0, index), line.slice(index + 1));
+    const key = line.slice(0, index);
+    if (values.has(key)) fail();
+    values.set(key, line.slice(index + 1));
   }
   return values;
 }
@@ -111,13 +123,16 @@ async function validateFindingsPolicy(evidenceDir, expectedKey, summary) {
   }
 }
 
-async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expectedRepository) {
+async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expectedRepository, expectedRootSha) {
   if (fields.length !== columns.length) fail();
   const row = Object.fromEntries(columns.map((column, index) => [column, fields[index]]));
   if (row.key !== expectedKey || row.repository !== expectedRepository) fail();
   const expectedBuildSource = EXPECTED_BUILD_SOURCES[expectedKey];
   if (!expectedBuildSource || row.source_image !== expectedBuildSource.row) fail();
-  if (!new RegExp(`^kyc-candidate-local:${expectedKey}-[0-9]+-[0-9]+-18b574e4$`).test(row.local_tag)) fail();
+  const localTagParts = /^kyc-candidate-local:([a-z0-9-]+)-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{8})$/.exec(row.local_tag);
+  if (!localTagParts || localTagParts[1] !== expectedKey ||
+      localTagParts[4] !== expectedRootSha.slice(0, 8) ||
+      sourceImageLocalTag(expectedKey, localTagParts[2], localTagParts[3], expectedRootSha) !== row.local_tag) fail();
   if (row.archive_file !== `${expectedKey}.tar`) fail();
   for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256']) assertSha256(row[field]);
   for (const field of ['index_digest', 'platform_manifest_digest', 'config_digest']) assertSha256(row[field], true);
@@ -142,7 +157,7 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (scanStatus.get('scanner_exit_code') !== '0' || scanStatus.has('findings_or_scanner_failure')) fail();
 
   const provenance = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-source-image-provenance.json`), 'utf8'));
-  if (provenance?.source?.rootCommit !== ROOT_SHA || provenance?.source?.frontendGitlink !== FRONTEND_SHA ||
+  if (provenance?.source?.rootCommit !== expectedRootSha || provenance?.source?.frontendGitlink !== FRONTEND_SHA ||
       provenance?.build?.sourceImage !== expectedBuildSource.provenance ||
       provenance?.artifact?.ociArchiveSha256 !== row.archive_sha256 ||
       provenance?.artifact?.ociIndexDigest !== row.index_digest ||
@@ -156,15 +171,26 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (descriptorDigest !== undefined && ![row.index_digest, row.platform_manifest_digest].includes(descriptorDigest)) fail();
 }
 
-export async function validateHandoff(evidenceDir, archiveDir) {
+async function validateHandoffForRoot(evidenceDir, archiveDir, expectedRootSha) {
+  if (!SOURCE_SHA_PATTERN.test(expectedRootSha)) fail();
   const source = parseKeyValues(await readFile(resolve(evidenceDir, 'source-verification.txt'), 'utf8'));
-  if (source.get('root_commit') !== ROOT_SHA || source.get('frontend_gitlink') !== FRONTEND_SHA) fail();
+  if (source.get('root_commit') !== expectedRootSha || source.get('frontend_gitlink') !== FRONTEND_SHA) fail();
   const lines = (await readFile(resolve(evidenceDir, 'local-images.tsv'), 'utf8')).trimEnd().split(/\r?\n/);
   if (lines.shift() !== columns.join('\t') || lines.length !== expectedImages.length) fail();
   for (let index = 0; index < expectedImages.length; index += 1) {
-    await validateRow(lines[index].split('\t'), archiveDir, evidenceDir, ...expectedImages[index]);
+    await validateRow(lines[index].split('\t'), archiveDir, evidenceDir, ...expectedImages[index], expectedRootSha);
   }
   return { validatedImages: expectedImages.length };
+}
+
+// Test seam for proving tags are bound to a reviewed source other than this
+// branch's pinned production CLI source. The CLI below always uses ROOT_SHA.
+export async function validateHandoffForExpectedSource(evidenceDir, archiveDir, expectedRootSha) {
+  return validateHandoffForRoot(evidenceDir, archiveDir, expectedRootSha);
+}
+
+export async function validateHandoff(evidenceDir, archiveDir) {
+  return validateHandoffForRoot(evidenceDir, archiveDir, ROOT_SHA);
 }
 
 async function main(args) {

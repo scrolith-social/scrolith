@@ -12,6 +12,12 @@ param deployWorkloads bool = false
 @description('Required workload-deployment acknowledgment string.')
 param workloadApproval string = ''
 
+@description('Exact acknowledgment to use the already-verified pull identity and its existing AcrPull grant on the separate workload ACR. This does not create or change ACR roles.')
+param workloadAcrPullAccessApproval string = ''
+
+@description('Exact non-secret acknowledgment that both protected database URLs use sslmode=verify-full with sslrootcert pointing to the mounted candidate CA bundle.')
+param postgresTlsVerificationApproval string = ''
+
 @description('Verified default domain of the existing internal candidate ACA environment; checked against the pinned frontend source.')
 @allowed([
   'greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
@@ -56,10 +62,10 @@ param frontendImageDigestHex string = ''
 ])
 param frontendSourceCommit string = ''
 
-@description('Exact PR #201 root commit used to build the API, migrator, ClamAV, and TLS bridge images.')
+@description('Exact reviewed candidate root commit used to build the API, migrator, ClamAV, and TLS bridge images.')
 @allowed([
   ''
-  '18b574e454f6d48e4eb7c79656a87d822bef3c5b'
+  'c45ae40c8f054abd35c8698f838056be9122663d'
 ])
 param rootSourceCommit string = ''
 
@@ -74,6 +80,9 @@ param redisImageDigestHex string = ''
 
 @description('Versioned Key Vault secret URI for the candidate runtime DATABASE_URL. Secret must point only to the candidate acceptance database.')
 param runtimeDatabaseUrlSecretUri string = ''
+
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the API container.')
+param apiPostgresCaBundleSecretUri string = ''
 
 @description('Versioned Key Vault secret URI for a candidate-only JWT signing key.')
 param jwtSecretUri string = ''
@@ -99,13 +108,18 @@ param scannerClientAuthoritySecretUri string = ''
 @description('Versioned Key Vault secret URI for the candidate migrator DATABASE_URL.')
 param migratorDatabaseUrlSecretUri string = ''
 
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the migrator job.')
+param migratorPostgresCaBundleSecretUri string = ''
+
 var candidateResourceGroupName = 'rg-scrolith-kyc-pr179-candidate-20261127'
 var candidateEnvironmentName = 'cae-kyc-pr179-cand-20261127'
 var candidateVnetName = 'vnet-kyc-pr179-cand-20261127'
 var candidateStorageAccountName = 'scrolithkycpr179b27'
 var candidatePostgresServerName = 'scrolithkycpg179sea27'
-var candidateAcrName = 'scrolithkycpr179cand20261203'
-var candidateAcrResourceGroupName = candidateResourceGroupName
+var candidatePublicationAcrName = 'scrolithkycpr179cand20261203'
+var candidatePublicationAcrResourceGroupName = candidateResourceGroupName
+var candidateWorkloadAcrName = 'scrolithkyccand20261126'
+var candidateWorkloadAcrResourceGroupName = 'rg-scrolith-kyc-private-candidate-20261126'
 var location = 'southeastasia'
 var apiAppName = 'ca-kyc-pr179-api-cand'
 var frontendAppName = 'ca-kyc-pr179-frontend-cand'
@@ -114,27 +128,28 @@ var migratorJobName = 'job-kyc-pr179-migrator-cand'
 var apiIdentityName = 'id-kyc-pr179-api-accept'
 var scannerIdentityName = 'id-kyc-pr179-scanner-accept'
 var migratorIdentityName = 'id-kyc-pr179-migrator-accept'
-var acrReaderIdentityName = 'id-kyc-pr179-acr-pull-accept'
+var workloadAcrPullIdentityName = 'id-kyc-pr179-acr-pull-accept'
 var candidateDatabaseName = 'scrolith_kyc_acceptance_test'
 var candidateBlobContainerName = 'kyc-acceptance-20261201'
-var frontendImage = '${acrLoginServer}/scrolith/kyc-frontend-candidate@sha256:${frontendImageDigestHex}'
+var frontendImage = '${workloadAcrLoginServer}/scrolith/kyc-frontend-candidate@sha256:${frontendImageDigestHex}'
 var expectedFrontendSourceCommit = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
-var expectedRootSourceCommit = '18b574e454f6d48e4eb7c79656a87d822bef3c5b'
-var acrLoginServer = 'scrolithkycpr179cand20261203.azurecr.io'
-var apiImage = '${acrLoginServer}/scrolith/kyc-api@sha256:${apiImageDigestHex}'
-var migratorImage = '${acrLoginServer}/scrolith/kyc-migrator@sha256:${migratorImageDigestHex}'
-var clamAvImage = '${acrLoginServer}/scrolith/clamav@sha256:${clamAvImageDigestHex}'
-var scannerBridgeImage = '${acrLoginServer}/scrolith/clamav-tls-bridge@sha256:${scannerBridgeImageDigestHex}'
-var redisImage = '${acrLoginServer}/scrolith/kyc-redis@sha256:${redisImageDigestHex}'
+var expectedRootSourceCommit = 'c45ae40c8f054abd35c8698f838056be9122663d'
+var apiImage = '${workloadAcrLoginServer}/scrolith/kyc-api@sha256:${apiImageDigestHex}'
+var migratorImage = '${workloadAcrLoginServer}/scrolith/kyc-migrator@sha256:${migratorImageDigestHex}'
+var clamAvImage = '${workloadAcrLoginServer}/scrolith/clamav@sha256:${clamAvImageDigestHex}'
+var scannerBridgeImage = '${workloadAcrLoginServer}/scrolith/clamav-tls-bridge@sha256:${scannerBridgeImageDigestHex}'
+var redisImage = '${workloadAcrLoginServer}/scrolith/kyc-redis@sha256:${redisImageDigestHex}'
 var expectedCandidateEnvironmentDomain = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
 var frontendOrigin = 'https://${frontendAppName}.${candidateEnvironmentDomain}'
 var apiOrigin = 'https://${apiAppName}.${candidateEnvironmentDomain}'
 var candidateEnvironmentDomainMatchesFrontendPin = candidateEnvironmentDomain == expectedCandidateEnvironmentDomain
 var scannerTlsServerName = '${scannerAppName}.internal.${candidateEnvironmentDomain}'
 var workloadImageInputsPresent = length(apiImageDigestHex) == 64 && length(migratorImageDigestHex) == 64 && length(frontendImageDigestHex) == 64 && frontendSourceCommit == expectedFrontendSourceCommit && rootSourceCommit == expectedRootSourceCommit && length(clamAvImageDigestHex) == 64 && length(scannerBridgeImageDigestHex) == 64 && length(redisImageDigestHex) == 64
-var workloadSecretUrisPresent = startsWith(runtimeDatabaseUrlSecretUri, 'https://') && contains(runtimeDatabaseUrlSecretUri, '/secrets/') && startsWith(jwtSecretUri, 'https://') && contains(jwtSecretUri, '/secrets/') && startsWith(scannerClientCaSecretUri, 'https://') && contains(scannerClientCaSecretUri, '/secrets/') && startsWith(scannerClientCertificateSecretUri, 'https://') && contains(scannerClientCertificateSecretUri, '/secrets/') && startsWith(scannerClientPrivateKeySecretUri, 'https://') && contains(scannerClientPrivateKeySecretUri, '/secrets/') && startsWith(scannerServerCertificateSecretUri, 'https://') && contains(scannerServerCertificateSecretUri, '/secrets/') && startsWith(scannerServerPrivateKeySecretUri, 'https://') && contains(scannerServerPrivateKeySecretUri, '/secrets/') && startsWith(scannerClientAuthoritySecretUri, 'https://') && contains(scannerClientAuthoritySecretUri, '/secrets/') && startsWith(migratorDatabaseUrlSecretUri, 'https://') && contains(migratorDatabaseUrlSecretUri, '/secrets/')
+var workloadSecretUrisPresent = startsWith(runtimeDatabaseUrlSecretUri, 'https://') && contains(runtimeDatabaseUrlSecretUri, '/secrets/') && startsWith(apiPostgresCaBundleSecretUri, 'https://') && contains(apiPostgresCaBundleSecretUri, '/secrets/') && startsWith(jwtSecretUri, 'https://') && contains(jwtSecretUri, '/secrets/') && startsWith(scannerClientCaSecretUri, 'https://') && contains(scannerClientCaSecretUri, '/secrets/') && startsWith(scannerClientCertificateSecretUri, 'https://') && contains(scannerClientCertificateSecretUri, '/secrets/') && startsWith(scannerClientPrivateKeySecretUri, 'https://') && contains(scannerClientPrivateKeySecretUri, '/secrets/') && startsWith(scannerServerCertificateSecretUri, 'https://') && contains(scannerServerCertificateSecretUri, '/secrets/') && startsWith(scannerServerPrivateKeySecretUri, 'https://') && contains(scannerServerPrivateKeySecretUri, '/secrets/') && startsWith(scannerClientAuthoritySecretUri, 'https://') && contains(scannerClientAuthoritySecretUri, '/secrets/') && startsWith(migratorDatabaseUrlSecretUri, 'https://') && contains(migratorDatabaseUrlSecretUri, '/secrets/') && startsWith(migratorPostgresCaBundleSecretUri, 'https://') && contains(migratorPostgresCaBundleSecretUri, '/secrets/')
 var acrRepositoryAccessChangeEnabled = configureCandidateAcrRepositoryAccess && acrRepositoryAccessApproval == 'UPDATE_KYC_CANDIDATE_ACR_ABAC'
-var workloadDeploymentEnabled = deployWorkloads && workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS' && acrRepositoryAccessChangeEnabled && candidateEnvironmentDomainMatchesFrontendPin && workloadImageInputsPresent && workloadSecretUrisPresent
+var workloadAcrPullAccessApproved = workloadAcrPullAccessApproval == 'USE_VERIFIED_KYC_WORKLOAD_ACR_PULL'
+var postgresTlsVerificationApproved = postgresTlsVerificationApproval == 'VERIFY_FULL_CANDIDATE_POSTGRES_TLS'
+var workloadDeploymentEnabled = deployWorkloads && workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS' && workloadAcrPullAccessApproved && postgresTlsVerificationApproved && candidateEnvironmentDomainMatchesFrontendPin && workloadImageInputsPresent && workloadSecretUrisPresent
 var keyVaultSecretsUserRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
 var blobDataContributorRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
 
@@ -203,10 +218,20 @@ resource migratorIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023
   location: location
 }
 
-resource acrReaderIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
-  name: acrReaderIdentityName
-  location: location
+// Existing user-assigned identity already has AcrPull on the separate workload
+// registry. This template references it; it does not create or modify that grant.
+resource workloadAcrPullIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: workloadAcrPullIdentityName
 }
+
+// Read-only reference to the existing workload registry in its own resource
+// group. Publication role assignments below remain scoped to the publication ACR.
+resource candidateWorkloadAcr 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
+  name: candidateWorkloadAcrName
+  scope: resourceGroup(candidateWorkloadAcrResourceGroupName)
+}
+
+var workloadAcrLoginServer = candidateWorkloadAcr.properties.loginServer
 
 // Existing GitHub OIDC publisher. The candidate-only assignment is a proposal
 // and must receive independent review before any deployment applies it.
@@ -419,19 +444,19 @@ resource migratorVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-
 
 module candidateAcrReader 'kyc-candidate-acr-reader.bicep' = if (acrRepositoryAccessChangeEnabled) {
   name: 'kyc-candidate-acr-reader-six-repositories'
-  scope: resourceGroup(candidateAcrResourceGroupName)
+  scope: resourceGroup(candidatePublicationAcrResourceGroupName)
   params: {
-    registryName: candidateAcrName
-    principalId: acrReaderIdentity.properties.principalId
+    registryName: candidatePublicationAcrName
+    principalId: workloadAcrPullIdentity.properties.principalId
     roleAssignmentName: '5ac71366-017e-4d4b-8bd3-b9a139a2d651'
   }
 }
 
 module candidateAcrPublisherWriter 'kyc-candidate-acr-writer.bicep' = if (acrRepositoryAccessChangeEnabled) {
   name: 'kyc-candidate-acr-writer-six-repositories'
-  scope: resourceGroup(candidateAcrResourceGroupName)
+  scope: resourceGroup(candidatePublicationAcrResourceGroupName)
   params: {
-    registryName: candidateAcrName
+    registryName: candidatePublicationAcrName
     principalId: acrPublisherIdentity.properties.principalId
     roleAssignmentName: '072266c5-81ea-48df-a3c8-3796ab269c8e'
   }
@@ -442,9 +467,9 @@ module candidateAcrPublisherWriter 'kyc-candidate-acr-writer.bicep' = if (acrRep
 // Built-in Reader has no registry dataActions and is scoped to this registry.
 module candidateAcrPublisherMetadataReader 'kyc-candidate-acr-metadata-reader.bicep' = if (acrRepositoryAccessChangeEnabled) {
   name: 'kyc-candidate-acr-publisher-metadata-reader'
-  scope: resourceGroup(candidateAcrResourceGroupName)
+  scope: resourceGroup(candidatePublicationAcrResourceGroupName)
   params: {
-    registryName: candidateAcrName
+    registryName: candidatePublicationAcrName
     principalId: acrPublisherIdentity.properties.principalId
   }
 }
@@ -465,7 +490,6 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
     apiVaultDnsZoneGroup
     apiVaultSecretsUser
     candidateBlobContributor
-    candidateAcrReader
   ]
   name: apiAppName
   location: location
@@ -473,7 +497,7 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
     type: 'UserAssigned'
     userAssignedIdentities: {
       '${apiIdentity.id}': {}
-      '${acrReaderIdentity.id}': {}
+      '${workloadAcrPullIdentity.id}': {}
     }
   }
   properties: {
@@ -496,14 +520,19 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
       }
       registries: [
         {
-          server: acrLoginServer
-          identity: acrReaderIdentity.id
+          server: workloadAcrLoginServer
+          identity: workloadAcrPullIdentity.id
         }
       ]
       secrets: [
         {
           name: 'runtime-database-url'
           keyVaultUrl: runtimeDatabaseUrlSecretUri
+          identity: apiIdentity.id
+        }
+        {
+          name: 'postgres-ca-bundle'
+          keyVaultUrl: apiPostgresCaBundleSecretUri
           identity: apiIdentity.id
         }
         {
@@ -600,6 +629,12 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
             { name: 'CLAMAV_TIMEOUT_MS', value: '15000' }
             { name: 'CLAMAV_RETRIES', value: '1' }
           ]
+          volumeMounts: [
+            {
+              volumeName: 'postgres-ca-bundle'
+              mountPath: '/mnt/kyc-postgres-ca'
+            }
+          ]
         }
         {
           name: 'redis'
@@ -623,6 +658,18 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
           }
         }
       ]
+      volumes: [
+        {
+          name: 'postgres-ca-bundle'
+          storageType: 'Secret'
+          secrets: [
+            {
+              secretRef: 'postgres-ca-bundle'
+              path: 'ca-bundle.pem'
+            }
+          ]
+        }
+      ]
       scale: {
         minReplicas: 1
         maxReplicas: 1
@@ -632,13 +679,12 @@ resource candidateApi 'Microsoft.App/containerApps@2024-03-01' = if (workloadDep
 }
 
 resource candidateFrontend 'Microsoft.App/containerApps@2024-03-01' = if (workloadDeploymentEnabled) {
-  dependsOn: [candidateAcrReader]
   name: frontendAppName
   location: location
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: {
-      '${acrReaderIdentity.id}': {}
+      '${workloadAcrPullIdentity.id}': {}
     }
   }
   properties: {
@@ -663,8 +709,8 @@ resource candidateFrontend 'Microsoft.App/containerApps@2024-03-01' = if (worklo
       }
       registries: [
         {
-          server: acrLoginServer
-          identity: acrReaderIdentity.id
+          server: workloadAcrLoginServer
+          identity: workloadAcrPullIdentity.id
         }
       ]
     }
@@ -705,7 +751,6 @@ resource candidateScanner 'Microsoft.App/containerApps@2024-03-01' = if (workloa
   dependsOn: [
     scannerVaultDnsZoneGroup
     scannerVaultSecretsUser
-    candidateAcrReader
   ]
   name: scannerAppName
   location: location
@@ -713,7 +758,7 @@ resource candidateScanner 'Microsoft.App/containerApps@2024-03-01' = if (workloa
     type: 'UserAssigned'
     userAssignedIdentities: {
       '${scannerIdentity.id}': {}
-      '${acrReaderIdentity.id}': {}
+      '${workloadAcrPullIdentity.id}': {}
     }
   }
   properties: {
@@ -728,8 +773,8 @@ resource candidateScanner 'Microsoft.App/containerApps@2024-03-01' = if (workloa
       }
       registries: [
         {
-          server: acrLoginServer
-          identity: acrReaderIdentity.id
+          server: workloadAcrLoginServer
+          identity: workloadAcrPullIdentity.id
         }
       ]
       secrets: [
@@ -835,7 +880,6 @@ resource candidateMigratorJob 'Microsoft.App/jobs@2024-03-01' = if (workloadDepl
     candidateDatabase
     migratorVaultDnsZoneGroup
     migratorVaultSecretsUser
-    candidateAcrReader
   ]
   name: migratorJobName
   location: location
@@ -843,7 +887,7 @@ resource candidateMigratorJob 'Microsoft.App/jobs@2024-03-01' = if (workloadDepl
     type: 'UserAssigned'
     userAssignedIdentities: {
       '${migratorIdentity.id}': {}
-      '${acrReaderIdentity.id}': {}
+      '${workloadAcrPullIdentity.id}': {}
     }
   }
   properties: {
@@ -858,14 +902,19 @@ resource candidateMigratorJob 'Microsoft.App/jobs@2024-03-01' = if (workloadDepl
       }
       registries: [
         {
-          server: acrLoginServer
-          identity: acrReaderIdentity.id
+          server: workloadAcrLoginServer
+          identity: workloadAcrPullIdentity.id
         }
       ]
       secrets: [
         {
           name: 'migrator-database-url'
           keyVaultUrl: migratorDatabaseUrlSecretUri
+          identity: migratorIdentity.id
+        }
+        {
+          name: 'postgres-ca-bundle'
+          keyVaultUrl: migratorPostgresCaBundleSecretUri
           identity: migratorIdentity.id
         }
       ]
@@ -883,6 +932,24 @@ resource candidateMigratorJob 'Microsoft.App/jobs@2024-03-01' = if (workloadDepl
             { name: 'NODE_ENV', value: 'production' }
             { name: 'DATABASE_URL', secretRef: 'migrator-database-url' }
           ]
+          volumeMounts: [
+            {
+              volumeName: 'postgres-ca-bundle'
+              mountPath: '/mnt/kyc-postgres-ca'
+            }
+          ]
+        }
+      ]
+      volumes: [
+        {
+          name: 'postgres-ca-bundle'
+          storageType: 'Secret'
+          secrets: [
+            {
+              secretRef: 'postgres-ca-bundle'
+              path: 'ca-bundle.pem'
+            }
+          ]
         }
       ]
     }
@@ -899,6 +966,6 @@ output scannerTlsServerName string = scannerTlsServerName
 output apiIdentityClientId string = apiIdentity.properties.clientId
 output scannerIdentityClientId string = scannerIdentity.properties.clientId
 output migratorIdentityClientId string = migratorIdentity.properties.clientId
-output acrReaderIdentityClientId string = acrReaderIdentity.properties.clientId
+output acrReaderIdentityClientId string = workloadAcrPullIdentity.properties.clientId
 output workloadDeploymentRequested bool = deployWorkloads
 output workloadDeploymentEnabled bool = workloadDeploymentEnabled

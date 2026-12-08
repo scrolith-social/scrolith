@@ -6,18 +6,21 @@ import { validateCandidateParameters } from './validate-kyc-candidate-params.mjs
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const FE_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
-const ROOT_SOURCE_COMMIT = '18b574e454f6d48e4eb7c79656a87d822bef3c5b';
+const ROOT_SOURCE_COMMIT = 'c45ae40c8f054abd35c8698f838056be9122663d';
 const ACR_LOGIN_SERVER = 'scrolithkycpr179cand20261203.azurecr.io';
 const API_HOST = 'ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const ENVIRONMENT_DOMAIN = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const ACR_ROLE_ACK = 'UPDATE_KYC_CANDIDATE_ACR_ABAC';
+const WORKLOAD_ACR_PULL_ACK = 'USE_VERIFIED_KYC_WORKLOAD_ACR_PULL';
+const POSTGRES_TLS_ACK = 'VERIFY_FULL_CANDIDATE_POSTGRES_TLS';
 
 const completeWorkloadParameters = () => {
   const parameters = {
     deployWorkloads: { value: true },
     workloadApproval: { value: 'DEPLOY_KYC_CANDIDATE_WORKLOADS' },
-    configureCandidateAcrRepositoryAccess: { value: true },
-    acrRepositoryAccessApproval: { value: ACR_ROLE_ACK },
+    configureCandidateAcrRepositoryAccess: { value: false },
+    workloadAcrPullAccessApproval: { value: WORKLOAD_ACR_PULL_ACK },
+    postgresTlsVerificationApproval: { value: POSTGRES_TLS_ACK },
     candidateEnvironmentDomain: { value: ENVIRONMENT_DOMAIN },
     apiVaultName: { value: 'kv-kyc-api-acceptance' },
     scannerVaultName: { value: 'kv-kyc-scan-acceptance' },
@@ -29,7 +32,7 @@ const completeWorkloadParameters = () => {
     parameters[key] = { value: 'a'.repeat(64) };
   }
   const apiVaultSecrets = new Set([
-    'runtimeDatabaseUrlSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
+    'runtimeDatabaseUrlSecretUri', 'apiPostgresCaBundleSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
     'scannerClientCertificateSecretUri', 'scannerClientPrivateKeySecretUri'
   ]);
   const scannerVaultSecrets = new Set([
@@ -37,10 +40,10 @@ const completeWorkloadParameters = () => {
     'scannerClientAuthoritySecretUri'
   ]);
   for (const [index, key] of [
-    'runtimeDatabaseUrlSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
+    'runtimeDatabaseUrlSecretUri', 'apiPostgresCaBundleSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
     'scannerClientCertificateSecretUri', 'scannerClientPrivateKeySecretUri',
     'scannerServerCertificateSecretUri', 'scannerServerPrivateKeySecretUri',
-    'scannerClientAuthoritySecretUri', 'migratorDatabaseUrlSecretUri'
+    'scannerClientAuthoritySecretUri', 'migratorDatabaseUrlSecretUri', 'migratorPostgresCaBundleSecretUri'
   ].entries()) {
     const vaultName = apiVaultSecrets.has(key)
       ? 'kv-kyc-api-acceptance'
@@ -50,7 +53,7 @@ const completeWorkloadParameters = () => {
   return parameters;
 };
 
-test('deployment defaults to infrastructure-only and requires the exact PR #201 root/frontend sources and immutable digests', async () => {
+test('deployment defaults to infrastructure-only and requires the exact candidate root/frontend sources and immutable digests', async () => {
   const wrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   assert.match(wrapper, /targetScope = 'subscription'/);
@@ -58,9 +61,12 @@ test('deployment defaults to infrastructure-only and requires the exact PR #201 
   assert.match(wrapper, /param configureCandidateAcrRepositoryAccess bool = false/);
   assert.match(wrapper, new RegExp(`param candidateEnvironmentDomain string = '${ENVIRONMENT_DOMAIN.replaceAll('.', '\\.')}'`));
   assert.match(resources, /param configureCandidateAcrRepositoryAccess bool = false/);
+  assert.match(wrapper, /param workloadAcrPullAccessApproval string = ''/);
+  assert.match(wrapper, /param postgresTlsVerificationApproval string = ''/);
+  assert.match(wrapper, /postgresTlsVerificationApproval: postgresTlsVerificationApproval/);
   assert.match(wrapper, /rg-scrolith-kyc-pr179-candidate-20261127/);
   assert.match(wrapper, /scope: resourceGroup\(candidateResourceGroupName\)/);
-  assert.match(resources, /var frontendImage = '\$\{acrLoginServer\}\/scrolith\/kyc-frontend-candidate@sha256:\$\{frontendImageDigestHex\}'/);
+  assert.match(resources, /var frontendImage = '\$\{workloadAcrLoginServer\}\/scrolith\/kyc-frontend-candidate@sha256:\$\{frontendImageDigestHex\}'/);
   assert.match(resources, new RegExp(`expectedFrontendSourceCommit = '${FE_SOURCE_COMMIT}'`));
   assert.match(wrapper, new RegExp(`'${ROOT_SOURCE_COMMIT}'`));
   assert.match(resources, new RegExp(`expectedRootSourceCommit = '${ROOT_SOURCE_COMMIT}'`));
@@ -70,19 +76,23 @@ test('deployment defaults to infrastructure-only and requires the exact PR #201 
   assert.match(wrapper, /frontendSourceCommit: frontendSourceCommit/);
   assert.match(resources, /frontendSourceCommit == expectedFrontendSourceCommit/);
   assert.match(resources, /workloadApproval == 'DEPLOY_KYC_CANDIDATE_WORKLOADS'/);
-  assert.match(resources, /acrRepositoryAccessApproval == 'UPDATE_KYC_CANDIDATE_ACR_ABAC'/);
-  assert.match(resources, /&& acrRepositoryAccessChangeEnabled/);
+  assert.match(resources, /workloadAcrPullAccessApproval == 'USE_VERIFIED_KYC_WORKLOAD_ACR_PULL'/);
+  assert.match(resources, /&& workloadAcrPullAccessApproved/);
+  assert.match(resources, /postgresTlsVerificationApproval == 'VERIFY_FULL_CANDIDATE_POSTGRES_TLS'/);
+  assert.match(resources, /&& postgresTlsVerificationApproved/);
+  assert.doesNotMatch(resources.match(/var workloadDeploymentEnabled = [^\r\n]+/)?.[0] ?? '', /acrRepositoryAccessChangeEnabled/);
   assert.match(wrapper, /configureCandidateAcrRepositoryAccess: configureCandidateAcrRepositoryAccess/);
+  assert.match(wrapper, /workloadAcrPullAccessApproval: workloadAcrPullAccessApproval/);
   assert.match(wrapper, /candidateEnvironmentDomain: candidateEnvironmentDomain/);
   assert.match(resources, /output workloadDeploymentEnabled bool = workloadDeploymentEnabled/);
 });
 
-test('candidate API hostname matches the exact frontend-baked private API host and pinned frontend gitlink', async () => {
+test('candidate API hostname is recorded as historical evidence and Bicep pins its environment domain', async () => {
   const gitlink = execFileSync('git', ['ls-tree', ROOT_SOURCE_COMMIT, 'geezle'], { encoding: 'utf8' }).trim();
   assert.match(gitlink, new RegExp(`^160000 commit ${FE_SOURCE_COMMIT}\\s+geezle$`));
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   const frontend = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
-  assert.ok(frontend.includes(API_HOST));
+  assert.ok(frontend.includes(API_HOST)); // Historical hostname is retained with its dated DNS caveat.
   assert.match(resources, new RegExp(`expectedCandidateEnvironmentDomain = '${ENVIRONMENT_DOMAIN.replaceAll('.', '\\.')}'`));
   assert.match(resources, /candidateEnvironmentDomain == expectedCandidateEnvironmentDomain/);
   assert.match(resources, /frontendOrigin = 'https:\/\/\$\{frontendAppName\}\.\$\{candidateEnvironmentDomain\}'/);
@@ -124,9 +134,12 @@ test('identities and data roles are separated and scoped to the candidate vaults
   assert.match(resources, /scope: scannerVault[\s\S]*principalId: scannerIdentity\.properties\.principalId/);
   assert.match(resources, /scope: migratorVault[\s\S]*principalId: migratorIdentity\.properties\.principalId/);
   assert.match(resources, /scope: candidateBlobContainer[\s\S]*principalId: apiIdentity\.properties\.principalId/);
-  assert.match(resources, /candidateAcrName = 'scrolithkycpr179cand20261203'/);
-  assert.match(resources, /candidateAcrResourceGroupName = candidateResourceGroupName/);
-  assert.match(resources, /acrLoginServer = 'scrolithkycpr179cand20261203\.azurecr\.io'/);
+  assert.match(resources, /candidatePublicationAcrName = 'scrolithkycpr179cand20261203'/);
+  assert.match(resources, /candidatePublicationAcrResourceGroupName = candidateResourceGroupName/);
+  assert.match(resources, /candidateWorkloadAcrName = 'scrolithkyccand20261126'/);
+  assert.match(resources, /candidateWorkloadAcrResourceGroupName = 'rg-scrolith-kyc-private-candidate-20261126'/);
+  assert.match(resources, /candidateWorkloadAcr 'Microsoft\.ContainerRegistry\/registries@[\d-]+' existing =/);
+  assert.match(resources, /var workloadAcrLoginServer = candidateWorkloadAcr\.properties\.loginServer/);
   assert.match(resources, /module candidateAcrReader 'kyc-candidate-acr-reader\.bicep' = if \(acrRepositoryAccessChangeEnabled\)/);
   assert.match(resources, /module candidateAcrPublisherWriter 'kyc-candidate-acr-writer\.bicep'/);
   assert.match(acrReaderModule, /Microsoft\.ContainerRegistry\/registries/);
@@ -149,10 +162,51 @@ test('identities and data roles are separated and scoped to the candidate vaults
   assert.match(acrWriterModule, /content\/write/);
   assert.match(acrWriterModule, /metadata\/write/);
   assert.doesNotMatch(acrWriterModule, /content\/delete|metadata\/delete|Repository Contributor/);
-  assert.doesNotMatch(resources, /roleDefinitionName:\s*'Acr(?:Pull|Push)'|scrolithprodsea2026|scrolithkyccand20261126/);
+  assert.doesNotMatch(resources, /roleDefinitionName:\s*'Acr(?:Pull|Push)'|scrolithprodsea2026/);
+  assert.doesNotMatch(resources, /scope: resourceGroup\(candidateWorkloadAcrResourceGroupName\)[\s\S]{0,300}roleAssignments/);
   assert.doesNotMatch(resources, /module candidateAcr(?:Reader|PublisherWriter) '.*' = \{/);
   assert.match(resources, /publicNetworkAccess: 'Disabled'/);
   assert.match(resources, /publicAccess: 'None'/);
+});
+
+test('all six workload image references use the existing workload ACR while ABAC role changes stay on publication ACR', async () => {
+  const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
+  assert.match(resources, /candidatePublicationAcrName = 'scrolithkycpr179cand20261203'/);
+  assert.match(resources, /candidatePublicationAcrResourceGroupName = candidateResourceGroupName/);
+  assert.match(resources, /candidateWorkloadAcrName = 'scrolithkyccand20261126'/);
+  assert.match(resources, /candidateWorkloadAcrResourceGroupName = 'rg-scrolith-kyc-private-candidate-20261126'/);
+  assert.match(resources, /resource candidateWorkloadAcr '[^']+' existing = \{\s+name: candidateWorkloadAcrName\s+scope: resourceGroup\(candidateWorkloadAcrResourceGroupName\)/);
+  assert.match(resources, /var workloadAcrLoginServer = candidateWorkloadAcr\.properties\.loginServer/);
+  for (const repository of [
+    'scrolith/kyc-api', 'scrolith/kyc-migrator', 'scrolith/kyc-frontend-candidate',
+    'scrolith/clamav', 'scrolith/clamav-tls-bridge', 'scrolith/kyc-redis'
+  ]) {
+    assert.ok(resources.includes('${workloadAcrLoginServer}/' + repository + '@sha256:'), `${repository} must deploy from workload ACR`);
+  }
+  const publicationRoleModules = resources.slice(resources.indexOf("module candidateAcrReader"), resources.indexOf("resource candidateApi"));
+  assert.equal((publicationRoleModules.match(/scope: resourceGroup\(candidatePublicationAcrResourceGroupName\)/g) || []).length, 3);
+  assert.doesNotMatch(publicationRoleModules, /candidateWorkloadAcrResourceGroupName|candidateWorkloadAcrName/);
+  assert.match(resources, /resource workloadAcrPullIdentity '[^']+' existing =/);
+  assert.doesNotMatch(resources, /resource workloadAcrPullIdentity '[^']+' =/);
+  assert.match(resources, /workloadAcrPullAccessApproval == 'USE_VERIFIED_KYC_WORKLOAD_ACR_PULL'/);
+  assert.doesNotMatch(resources.match(/var workloadDeploymentEnabled = [^\r\n]+/)?.[0] ?? '', /acrRepositoryAccessChangeEnabled/);
+  assert.doesNotMatch(resources, /roleDefinitionName:\s*'Acr(?:Pull|Push)'/);
+});
+
+test('API and migrator retain versioned PostgreSQL CA secret references and CA-bundle mounts', async () => {
+  const wrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
+  const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
+  assert.match(wrapper, /param apiPostgresCaBundleSecretUri string = ''/);
+  assert.match(wrapper, /param migratorPostgresCaBundleSecretUri string = ''/);
+  assert.match(wrapper, /apiPostgresCaBundleSecretUri: apiPostgresCaBundleSecretUri/);
+  assert.match(wrapper, /migratorPostgresCaBundleSecretUri: migratorPostgresCaBundleSecretUri/);
+  assert.match(resources, /name: 'postgres-ca-bundle'\s+keyVaultUrl: apiPostgresCaBundleSecretUri\s+identity: apiIdentity\.id/);
+  assert.match(resources, /name: 'postgres-ca-bundle'\s+keyVaultUrl: migratorPostgresCaBundleSecretUri\s+identity: migratorIdentity\.id/);
+  assert.equal((resources.match(/mountPath: '\/mnt\/kyc-postgres-ca'/g) || []).length, 2);
+  assert.equal((resources.match(/secretRef: 'postgres-ca-bundle'\s+path: 'ca-bundle\.pem'/g) || []).length, 2);
+  const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
+  assert.match(runbook, /sslmode=verify-full/);
+  assert.match(runbook, /sslrootcert/);
 });
 
 test('migrator job is manual and all workload images use immutable digest references', async () => {
@@ -206,20 +260,42 @@ test('parameter validation requires six immutable digests, exact root/frontend s
   assert.throws(() => validateCandidateParameters({ parameters }), /lowercase SHA-256 image digest is required for frontendImageDigestHex/);
   parameters.frontendImageDigestHex.value = 'b'.repeat(64);
   delete parameters.frontendSourceCommit;
-  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 frontend pin/);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed candidate frontend pin/);
   parameters.frontendSourceCommit = { value: FE_SOURCE_COMMIT };
   parameters.frontendSourceCommit.value = '0'.repeat(40);
-  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 frontend pin/);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed candidate frontend pin/);
   parameters.frontendSourceCommit.value = FE_SOURCE_COMMIT;
   parameters.candidateEnvironmentDomain.value = 'wrong.example';
   assert.throws(() => validateCandidateParameters({ parameters }), /verified frontend API host pin/);
   parameters.candidateEnvironmentDomain.value = ENVIRONMENT_DOMAIN;
   parameters.rootSourceCommit.value = '0'.repeat(40);
-  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed PR #201 root pin/);
+  assert.throws(() => validateCandidateParameters({ parameters }), /reviewed candidate root pin/);
   parameters.rootSourceCommit.value = ROOT_SOURCE_COMMIT;
   parameters.runtimeDatabaseUrlSecretUri.value = 'https://kv-kyc-acceptance.vault.azure.net/secrets/db';
   assert.throws(() => validateCandidateParameters({ parameters }), /versioned Azure Key Vault secret URI/);
   parameters.runtimeDatabaseUrlSecretUri.value = 'https://kv-kyc-scan-acceptance.vault.azure.net/secrets/db/version-1';
+  assert.throws(() => validateCandidateParameters({ parameters }), /configured component vault/);
+});
+
+test('workload deployment requires the existing workload ACR pull acknowledgment but not publication role changes', () => {
+  const parameters = completeWorkloadParameters();
+  assert.equal(parameters.configureCandidateAcrRepositoryAccess.value, false);
+  assert.deepEqual(validateCandidateParameters({ parameters }), { workloadDeploymentReady: true });
+  delete parameters.workloadAcrPullAccessApproval;
+  assert.throws(() => validateCandidateParameters({ parameters }), /existing workload ACR pull-access acknowledgment/);
+  parameters.workloadAcrPullAccessApproval = { value: WORKLOAD_ACR_PULL_ACK };
+  delete parameters.postgresTlsVerificationApproval;
+  assert.throws(() => validateCandidateParameters({ parameters }), /strict candidate PostgreSQL TLS verification acknowledgment/);
+});
+
+test('CA references must be versioned and remain in their corresponding API or migrator vault', () => {
+  const parameters = completeWorkloadParameters();
+  parameters.apiPostgresCaBundleSecretUri.value = 'https://kv-kyc-api-acceptance.vault.azure.net/secrets/ca';
+  assert.throws(() => validateCandidateParameters({ parameters }), /versioned Azure Key Vault secret URI/);
+  parameters.apiPostgresCaBundleSecretUri.value = 'https://kv-kyc-scan-acceptance.vault.azure.net/secrets/ca/version-1';
+  assert.throws(() => validateCandidateParameters({ parameters }), /configured component vault/);
+  parameters.apiPostgresCaBundleSecretUri.value = 'https://kv-kyc-api-acceptance.vault.azure.net/secrets/ca/version-1';
+  parameters.migratorPostgresCaBundleSecretUri.value = 'https://kv-kyc-api-acceptance.vault.azure.net/secrets/ca/version-1';
   assert.throws(() => validateCandidateParameters({ parameters }), /configured component vault/);
 });
 
@@ -236,12 +312,16 @@ test('parameter validation rejects secret-like unknown inputs without echoing th
 test('runbook states actual source retention behavior and does not claim acceptance passed', async () => {
   const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
   assert.match(runbook, /ca-kyc-pr179-api-cand/);
-  assert.match(runbook, /Candidate API\/frontend\/scanner apps and private browser runner \| Not present at time of inspection/);
+  assert.match(runbook, /Candidate inventory snapshot — 2026-12-03 \(historical\)/);
+  assert.match(runbook, /Candidate inventory snapshot — 2026-12-04 \(historical\)/);
+  assert.match(runbook, /2026-12-07 read-only inventory above found API and frontend apps/);
   assert.match(runbook, /scanner accepts the validated bytes[\s\S]*before creating a KYC document row or writing any Blob/i);
   assert.match(runbook, /No authenticated candidate acceptance has passed/);
   assert.match(runbook, /NO-GO/);
   assert.match(runbook, new RegExp(ROOT_SOURCE_COMMIT));
   assert.match(runbook, new RegExp(FE_SOURCE_COMMIT));
   assert.match(runbook, new RegExp(ACR_LOGIN_SERVER.replaceAll('.', '\\.')));
-  assert.doesNotMatch(runbook, /scrolithkyccand20261126|rg-scrolith-kyc-private-candidate-20261126/);
+  assert.match(runbook, /scrolithkyccand20261126/);
+  assert.match(runbook, /az acr repository list[\s\S]{0,120}authentication required/i);
+  assert.match(runbook, /No c45 image was published or deployed/);
 });

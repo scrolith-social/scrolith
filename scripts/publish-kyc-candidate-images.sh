@@ -2,7 +2,7 @@
 set -euo pipefail
 set +x
 
-readonly expected_root_sha='18b574e454f6d48e4eb7c79656a87d822bef3c5b'
+readonly expected_root_sha='c45ae40c8f054abd35c8698f838056be9122663d'
 readonly expected_frontend_sha='4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
 readonly registry='scrolithkycpr179cand20261203.azurecr.io'
 readonly evidence_dir="${BUILD_EVIDENCE_DIR:?BUILD_EVIDENCE_DIR is required}"
@@ -38,8 +38,13 @@ source_file="$evidence_dir/source-verification.txt"
 images_file="$evidence_dir/local-images.tsv"
 test -s "$source_file"
 test -s "$images_file"
-test "$(awk -F= '$1 == "root_commit" {print $2}' "$source_file")" = "$expected_root_sha"
+test "$(awk -F= '$1 == "root_commit" {count++} END {print count+0}' "$source_file")" -eq 1
+test "$(awk -F= '$1 == "frontend_gitlink" {count++} END {print count+0}' "$source_file")" -eq 1
+readonly validated_root_sha="$(awk -F= '$1 == "root_commit" {print $2}' "$source_file")"
+test "$validated_root_sha" = "$expected_root_sha"
+[[ "$validated_root_sha" =~ ^[0-9a-f]{40}$ ]]
 test "$(awk -F= '$1 == "frontend_gitlink" {print $2}' "$source_file")" = "$expected_frontend_sha"
+readonly source_tag_suffix="${validated_root_sha:0:8}"
 
 expected_rows=$'api\tscrolith/kyc-api\n'
 expected_rows+=$'migrator\tscrolith/kyc-migrator\n'
@@ -92,7 +97,7 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
     redis:redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446) ;;
     *) echo "Build artifact contained an unapproved base image for $key; publishing is blocked." >&2; exit 1 ;;
   esac
-  [[ "$local_tag" =~ ^kyc-candidate-local:[a-z0-9-]+$ ]]
+  [[ "$local_tag" == "kyc-candidate-local:${key}-${run_id}-${run_attempt}-${source_tag_suffix}" ]]
   [[ "$archive_file" == "$key.tar" ]]
   archive="$archive_dir/$archive_file"
   test -s "$archive"
@@ -133,10 +138,10 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
     failures=1
     continue
   fi
-  if ! jq -e --arg archive "$archive_sha256" --arg index "$index_digest" \
+  if ! jq -e --arg root "$validated_root_sha" --arg frontend "$expected_frontend_sha" \
+    --arg archive "$archive_sha256" --arg index "$index_digest" \
     --arg platform "$platform_manifest_digest" --arg config "$config_digest" \
-    '.source.rootCommit == "18b574e454f6d48e4eb7c79656a87d822bef3c5b" and
-     .source.frontendGitlink == "4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e" and
+    '.source.rootCommit == $root and .source.frontendGitlink == $frontend and
      .artifact.ociArchiveSha256 == $archive and .artifact.ociIndexDigest == $index and
      .artifact.platformManifestDigest == $platform and .artifact.configDigest == $config' \
     "$evidence_dir/${key}-source-image-provenance.json" >/dev/null; then
@@ -145,7 +150,7 @@ while IFS=$'\t' read -r key repository local_tag archive_sha256 index_digest pla
     continue
   fi
 
-  readonly_tag="kyc-${run_id}-${run_attempt}-${key}-18b574e4"
+  readonly_tag="kyc-${run_id}-${run_attempt}-${key}-${source_tag_suffix}"
   image_tag="$registry/$repository:$readonly_tag"
   image_log="$private_dir/${key}-push.log"
   manifest_file="$private_dir/${key}-manifest.json"
