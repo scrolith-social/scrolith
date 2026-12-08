@@ -1,0 +1,167 @@
+name: Backend Candidate Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate pinned backend candidate on disposable services
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: scrolith_test
+          POSTGRES_PASSWORD: local_test_password
+          POSTGRES_DB: scrolith_test
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U scrolith_test -d scrolith_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      NODE_ENV: test
+      APP_RUNTIME: test
+      DISABLE_BACKGROUND_WORKERS: 'true'
+      DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/scrolith_test?schema=public
+      TEST_DB_KIND: local-postgres
+      TEST_DB_PROJECT: local-only
+      TEST_DB_INSTANCE: local-postgres-test
+      TEST_DB_NAME: scrolith_test
+      TEST_DB_PORT: '55432'
+      REDIS_URL: redis://127.0.0.1:56379/0
+      REDIS_TEST_MODE: local
+      REDIS_RATE_LIMIT_FAIL_CLOSED: 'true'
+    steps:
+      - name: Checkout release-control source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact candidate integration source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify candidate source lineage and submodule pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=test-dependencies/candidate-integration
+          test "$(git -C "$source" rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          git -C "$source" merge-base --is-ancestor eee4fa18f3a84d554aadea5ac0b2073f0dd51efb HEAD
+          git -C "$source" merge-base --is-ancestor c45ae40c8f054abd35c8698f838056be9122663d HEAD
+          test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test -f "$source/geezle-backend/package.json"
+          test -f "$source/geezle-backend/package-lock.json"
+          test -f "$source/geezle-backend/deploy/migrator/package.json"
+          test -f "$source/geezle-backend/deploy/migrator/package-lock.json"
+
+      - name: Set up source-compatible Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.5'
+          check-latest: false
+
+      - name: Check disposable PostgreSQL and Redis health
+        run: |
+          pg_isready --host 127.0.0.1 --port 55432 --username scrolith_test --dbname scrolith_test
+          redis-cli -h 127.0.0.1 -p 56379 ping | grep -Fx PONG
+
+      - name: Install exact backend dependencies
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        env:
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Audit backend production dependency closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/backend-production-audit.json"
+          stderr="$RUNNER_TEMP/backend-production-audit.stderr"
+          trap 'rm -f "$report" "$stderr"' EXIT
+          npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend >"$report" 2>"$stderr" || true
+          node scripts/check-npm-audit-report.mjs "$report" production
+
+      - name: Audit backend full dependency tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/backend-full-audit.json"
+          stderr="$RUNNER_TEMP/backend-full-audit.stderr"
+          trap 'rm -f "$report" "$stderr"' EXIT
+          npm audit --package-lock-only --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend >"$report" 2>"$stderr" || true
+          node scripts/check-npm-audit-report.mjs "$report" full
+
+      - name: Audit standalone migrator dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/migrator-audit.json"
+          stderr="$RUNNER_TEMP/migrator-audit.stderr"
+          trap 'rm -f "$report" "$stderr"' EXIT
+          npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend/deploy/migrator >"$report" 2>"$stderr" || true
+          node scripts/check-npm-audit-report.mjs "$report" production
+
+      - name: Validate Prisma schema
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: npx prisma validate
+
+      - name: Apply migrations to the disposable database
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: npm run test:db:prepare
+
+      - name: Seed synthetic backend test fixtures
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: npm run test:db:seed
+
+      - name: Run complete Jest suite and require a nonempty complete summary
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/backend-jest.log"
+          trap 'rm -f "$report"' EXIT
+          npm run test:full 2>&1 | tee "$report"
+          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$report" jest
+
+      - name: Run backend node:test suite and require executed tests
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/backend-node-tests.log"
+          trap 'rm -f "$report"' EXIT
+          npm run test:node 2>&1 | tee "$report"
+          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$report" node
+
+      - name: Compile production backend TypeScript
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: npm run build:prod
+
+      - name: Validate required runner contract tests
+        run: node --test scripts/ci-quality-workflows.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs

@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   resolveTestDependencyFile,
@@ -33,6 +33,12 @@ const rbac = readFileSync(
   resolveTestDependencyFile(backendRoot, 'src/services/rbac.service.ts', 'RBAC service'),
   'utf8'
 );
+const rolePolicyPath = resolveTestDependencyFile(
+  backendRoot,
+  'src/utils/security/isProductionRuntime.ts',
+  'authoritative role policy'
+);
+const { isAuthoritativeAdminRole } = await import(pathToFileURL(rolePolicyPath).href);
 
 test('EnterpriseAvatar retries and prefers eager loading', () => {
   assert.match(avatar, /loading = 'eager'/);
@@ -58,10 +64,17 @@ test('Messaging participant normalization keeps profilePhotoFileId', () => {
   assert.match(messaging, /avatarUrl/);
 });
 
-test('Admin middleware accepts SUPER_ADMIN and staff Owner', () => {
-  assert.match(adminMw, /super_admin/);
-  assert.match(adminMw, /includes\('admin'\)/);
-  assert.match(adminMw, /roleName === 'owner'/);
+test('Admin middleware delegates to the authoritative exact-role policy', () => {
+  for (const role of ['admin', 'superadmin', 'super_admin', 'platform_admin', 'platformadmin', 'owner']) {
+    assert.equal(isAuthoritativeAdminRole(role), true, `${role} should be an accepted authoritative role`);
+  }
+  for (const role of ['', 'not_admin', 'administratorish', 'super-admin-extra', 'owner2', null, undefined]) {
+    assert.equal(isAuthoritativeAdminRole(role), false, `${String(role)} must not match by substring`);
+  }
+  assert.match(adminMw, /isAuthoritativeAdminRole\(user\.role\)/);
+  assert.match(adminMw, /isAuthoritativeAdminRole\(staff\.role\?\.name\)/);
+  assert.doesNotMatch(adminMw, /includes\(['"]admin['"]\)/);
+  assert.doesNotMatch(adminMw, /roleName\s*===\s*['"]owner['"]/);
 });
 
 test('Messaging backend selects profilePhotoFileId', () => {

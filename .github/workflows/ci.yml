@@ -2,25 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [ main, master ]
-
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
       - 'geezle-backend/docs/**'
-
   workflow_dispatch:
     inputs:
-      run_e2e:
-        description: 'Run Cypress against the configured backend'
-        required: true
-        default: false
-        type: boolean
-
       deploy_production:
-        description: 'Explicitly authorize production frontend deployment'
+        description: Explicitly authorize production frontend deployment
         required: true
         default: false
         type: boolean
@@ -29,215 +21,185 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build and validate frontend
+  validate:
+    name: Frontend checks (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
-
-    env:
-      BACKEND_URL: ${{ secrets.BACKEND_URL }}
-
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.23.0', '26.14.0']
+    permissions:
+      contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Use Node.js
-        uses: actions/setup-node@v4
+      - name: Checkout frontend source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Checkout pinned backend and mobile test sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
 
-      - name: Build frontend
+      - name: Verify the pinned cross-repository test sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C test-dependencies/candidate-integration rev-parse HEAD)" = "4443d68e78064dcb03af64f622bb8503bcd8c52b"
+          git -C test-dependencies/candidate-integration merge-base --is-ancestor c45ae40c8f054abd35c8698f838056be9122663d HEAD
+          test "$(git -C test-dependencies/candidate-integration rev-parse HEAD:geezle)" = "4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e"
+          test "$(git -C test-dependencies/candidate-integration/geezle rev-parse HEAD)" = "4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e"
+          test -f test-dependencies/candidate-integration/geezle-backend/package.json
+          test -f test-dependencies/candidate-integration/mobile/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: false
+
+      - name: Install locked dependencies
+        env:
+          CYPRESS_INSTALL_BINARY: '0'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Run required frontend certification unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cert-unit.tap"
+          trap 'rm -f "$report"' EXIT
+          npm run test:cert:unit 2>&1 | tee "$report"
+          node scripts/require-test-summary.mjs "$report" node
+
+      - name: Run required frontend and cross-source unit tests
         shell: bash
         env:
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
-          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          SCROLITH_TEST_BACKEND_ROOT: ${{ github.workspace }}/test-dependencies/candidate-integration/geezle-backend
+          SCROLITH_TEST_MOBILE_ROOT: ${{ github.workspace }}/test-dependencies/candidate-integration/mobile
         run: |
           set -euo pipefail
+          report="$RUNNER_TEMP/mobile-unit.tap"
+          trap 'rm -f "$report"' EXIT
+          npm run test:mobile:unit 2>&1 | tee "$report"
+          node scripts/require-test-summary.mjs "$report" node
 
-          # Ordinary CI builds must not require a live production backend.
-          # Use a deliberately inert target when no backend URL is configured.
-          #
-          # An explicitly authorized production deployment must fail closed
-          # rather than produce a deployable build using the inert target.
-          if [ -z "$VITE_BACKEND_URL" ] && [ -z "$BACKEND_URL" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "${DEPLOY_PRODUCTION:-false}" = "true" ]; then
-              echo "::error::BACKEND_URL must be configured before an authorized production deployment."
-              exit 1
-            fi
-
-            export VITE_BACKEND_URL="https://backend.invalid"
-            export BACKEND_URL="https://backend.invalid"
-          else
-            export VITE_BACKEND_URL="${VITE_BACKEND_URL:-$BACKEND_URL}"
-            export BACKEND_URL="${BACKEND_URL:-$VITE_BACKEND_URL}"
-          fi
-
-          npm run build
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist
-          if-no-files-found: error
-
-      - name: Run frontend unit tests
-        shell: bash
+      - name: Build production frontend against inert backend URL
         env:
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
-        run: |
-          set -euo pipefail
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
+        run: npm run build
 
-          export VITE_BACKEND_URL="${VITE_BACKEND_URL:-https://backend.invalid}"
-          export BACKEND_URL="${BACKEND_URL:-https://backend.invalid}"
-
-          npm run test --if-present
-
-      - name: Validate requested E2E configuration
-        if: >-
-          ${{
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true
-          }}
+      - name: Enforce root dependency audit gates
         shell: bash
         run: |
           set -euo pipefail
+          prod_report="$RUNNER_TEMP/npm-audit-production.json"
+          prod_stderr="$RUNNER_TEMP/npm-audit-production.stderr"
+          full_report="$RUNNER_TEMP/npm-audit-full.json"
+          full_stderr="$RUNNER_TEMP/npm-audit-full.stderr"
+          trap 'rm -f "$prod_report" "$prod_stderr" "$full_report" "$full_stderr"' EXIT
+          rm -f "$prod_report" "$prod_stderr" "$full_report" "$full_stderr"
+          npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org >"$prod_report" 2>"$prod_stderr" || true
+          node scripts/check-npm-audit-report.mjs "$prod_report" production
+          npm audit --package-lock-only --json --registry=https://registry.npmjs.org >"$full_report" 2>"$full_stderr" || true
+          node scripts/check-npm-audit-report.mjs "$full_report" full
 
-          if [ -z "$BACKEND_URL" ]; then
-            echo "::error::BACKEND_URL must be configured when run_e2e=true."
-            exit 1
-          fi
-
-      - name: Run Cypress E2E
-        if: >-
-          ${{
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true &&
-            env.BACKEND_URL != ''
-          }}
-        shell: bash
-        env:
-          CYPRESS_apiUrl: ${{ env.BACKEND_URL }}
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
-        run: |
-          set -euo pipefail
-
-          npx cypress run --config baseUrl="$BACKEND_URL"
-
-      - name: Upload Cypress artifacts
-        if: >-
-          ${{
-            always() &&
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true &&
-            env.BACKEND_URL != ''
-          }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: cypress-artifacts
-          path: |
-            cypress/videos
-            cypress/screenshots
-            cypress/results
-            cypress/report
-          if-no-files-found: ignore
+      - name: Validate CI workflow and gate contracts
+        run: node --test scripts/ci-quality-workflows.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs
 
   deploy:
-    name: Deploy frontend to production (manual authorization required)
-    needs: build
+    name: Build and deploy frontend (manual production approval)
+    needs: validate
     runs-on: ubuntu-latest
-
     if: >-
-      ${{
-        github.event_name == 'workflow_dispatch' &&
-        github.ref == 'refs/heads/main' &&
-        inputs.deploy_production == true
-      }}
-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          inputs.deploy_production == true }}
     environment:
       name: production
-
-    env:
-      S3_BUCKET: ${{ secrets.S3_BUCKET }}
-      AWS_ACCESS_KEY_ID_VALUE: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY_VALUE: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION_VALUE: ${{ secrets.AWS_REGION }}
-      CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
-
+    permissions:
+      contents: read
     steps:
-      - name: Validate deployment configuration
+      - name: Checkout approved main source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Install locked dependencies
+        env:
+          CYPRESS_INSTALL_BINARY: '0'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Build frontend for production
         shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
         run: |
           set -euo pipefail
-
-          missing=0
-
-          if [ -z "$S3_BUCKET" ]; then
-            echo "::error::S3_BUCKET is not configured."
-            missing=1
-          fi
-
-          if [ -z "$AWS_ACCESS_KEY_ID_VALUE" ]; then
-            echo "::error::AWS_ACCESS_KEY_ID is not configured."
-            missing=1
-          fi
-
-          if [ -z "$AWS_SECRET_ACCESS_KEY_VALUE" ]; then
-            echo "::error::AWS_SECRET_ACCESS_KEY is not configured."
-            missing=1
-          fi
-
-          if [ -z "$AWS_REGION_VALUE" ]; then
-            echo "::error::AWS_REGION is not configured."
-            missing=1
-          fi
-
-          if [ "$missing" -ne 0 ]; then
+          if [ -z "$BACKEND_URL" ]; then
+            echo '::error::BACKEND_URL is required in the protected production environment.'
             exit 1
           fi
+          export VITE_BACKEND_URL="$BACKEND_URL"
+          npm run build
 
-          echo "Production frontend deployment configuration is present."
-
-      - name: Download frontend build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist
+      - name: Validate deployment configuration
+        shell: bash
+        env:
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID_VALUE: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY_VALUE: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION_VALUE: ${{ secrets.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          for name in S3_BUCKET AWS_ACCESS_KEY_ID_VALUE AWS_SECRET_ACCESS_KEY_VALUE AWS_REGION_VALUE; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Required deployment configuration $name is not configured."
+              exit 1
+            fi
+          done
+          echo 'Production deployment configuration is present.'
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v2
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          aws-access-key-id: ${{ env.AWS_ACCESS_KEY_ID_VALUE }}
-          aws-secret-access-key: ${{ env.AWS_SECRET_ACCESS_KEY_VALUE }}
-          aws-region: ${{ env.AWS_REGION_VALUE }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
 
       - name: Sync frontend build to S3
         shell: bash
+        env:
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
         run: |
           set -euo pipefail
-
-          aws s3 sync \
-            dist \
-            "s3://$S3_BUCKET" \
-            --delete \
-            --acl public-read \
-            --cache-control "public, max-age=31536000, immutable"
-
-          # Ensure index.html is not aggressively cached.
-          aws s3 cp \
-            dist/index.html \
-            "s3://$S3_BUCKET/index.html" \
-            --cache-control "no-cache, no-store, must-revalidate" \
-            --acl public-read
+          aws s3 sync dist "s3://$S3_BUCKET" --delete --acl public-read --cache-control 'public, max-age=31536000, immutable'
+          aws s3 cp dist/index.html "s3://$S3_BUCKET/index.html" --cache-control 'no-cache, no-store, must-revalidate' --acl public-read
 
       - name: Invalidate CloudFront cache
-        if: ${{ env.CLOUDFRONT_DISTRIBUTION_ID != '' }}
         shell: bash
+        env:
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
         run: |
           set -euo pipefail
-
-          aws cloudfront create-invalidation \
-            --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
-            --paths "/*"
+          if [ -n "$CLOUDFRONT_DISTRIBUTION_ID" ]; then
+            aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths '/*'
+          else
+            echo 'CloudFront invalidation skipped because no distribution is configured.'
+          fi
