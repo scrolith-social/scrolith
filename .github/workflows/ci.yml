@@ -11,6 +11,11 @@ on:
       - 'geezle-backend/docs/**'
   workflow_dispatch:
     inputs:
+      run_isolated_browser:
+        description: Run the Cypress workflow against local synthetic fixtures only
+        required: true
+        default: false
+        type: boolean
       deploy_production:
         description: Explicitly authorize production frontend deployment
         required: true
@@ -91,11 +96,51 @@ jobs:
           npm run test:mobile:unit 2>&1 | tee "$report"
           node scripts/require-test-summary.mjs "$report" node
 
+      - name: Run required favicon asset unit test
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/assets-unit.tap"
+          trap 'rm -f "$report"' EXIT
+          npm run test:assets:unit 2>&1 | tee "$report"
+          node scripts/require-test-summary.mjs "$report" node
+
       - name: Build production frontend against inert backend URL
         env:
           VITE_BACKEND_URL: https://backend.invalid
           BACKEND_URL: https://backend.invalid
         run: npm run build
+
+      - name: Record nondeployable frontend build provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          const lockHash = createHash('sha256').update(readFileSync('package-lock.json')).digest('hex');
+          const source = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          writeFileSync('dist/ci-build-provenance.json', JSON.stringify({
+            sourceCommit: source,
+            packageLockSha256: lockHash,
+            nodeVersion: process.version,
+            workflowRun: process.env.GITHUB_RUN_ID,
+            backendUrlClass: 'inert-backend.invalid',
+            deploymentEligible: false,
+          }, null, 2) + '\n');
+          NODE
+
+      - name: Upload nondeployable frontend build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-dist-node-${{ matrix.node }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Validate CI workflow and gate contracts
+        run: node --test scripts/ci-quality-workflows.test.mjs scripts/ci-secrets-workflow-policy.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs scripts/isolated-cypress-proxy.test.mjs
 
       - name: Enforce root dependency audit gates
         shell: bash
@@ -106,14 +151,95 @@ jobs:
           full_report="$RUNNER_TEMP/npm-audit-full.json"
           full_stderr="$RUNNER_TEMP/npm-audit-full.stderr"
           trap 'rm -f "$prod_report" "$prod_stderr" "$full_report" "$full_stderr"' EXIT
-          rm -f "$prod_report" "$prod_stderr" "$full_report" "$full_stderr"
-          npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org >"$prod_report" 2>"$prod_stderr" || true
-          node scripts/check-npm-audit-report.mjs "$prod_report" production
-          npm audit --package-lock-only --json --registry=https://registry.npmjs.org >"$full_report" 2>"$full_stderr" || true
-          node scripts/check-npm-audit-report.mjs "$full_report" full
+          prod_exit=0
+          full_exit=0
+          if npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org >"$prod_report" 2>"$prod_stderr"; then
+            prod_exit=0
+          else
+            prod_exit=$?
+          fi
+          if npm audit --package-lock-only --json --registry=https://registry.npmjs.org >"$full_report" 2>"$full_stderr"; then
+            full_exit=0
+          else
+            full_exit=$?
+          fi
+          gate_failed=0
+          node scripts/check-npm-audit-report.mjs "$prod_report" production "$prod_exit" || gate_failed=1
+          node scripts/check-npm-audit-report.mjs "$full_report" full "$full_exit" || gate_failed=1
+          if [ "$gate_failed" -ne 0 ]; then
+            exit 1
+          fi
 
-      - name: Validate CI workflow and gate contracts
-        run: node --test scripts/ci-quality-workflows.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs
+  isolated-browser:
+    name: Local synthetic Cypress smoke
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          inputs.run_isolated_browser == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout approved main source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Install locked dependencies and Cypress binary
+        env:
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Build for loopback-only Cypress target
+        env:
+          VITE_BACKEND_URL: http://127.0.0.1:4173
+          BACKEND_URL: http://127.0.0.1:4173
+        run: npm run build
+
+      - name: Run the isolated local synthetic Cypress spec
+        shell: bash
+        env:
+          CYPRESS_apiUrl: http://127.0.0.1:4173/api
+        run: |
+          set -euo pipefail
+          preview_log="$RUNNER_TEMP/vite-preview.log"
+          proxy_log="$RUNNER_TEMP/local-cypress-proxy.log"
+          npm run preview -- --host 127.0.0.1 --port 4174 --strictPort >"$preview_log" 2>&1 &
+          preview_pid=$!
+          node scripts/isolated-cypress-proxy.mjs >"$proxy_log" 2>&1 &
+          proxy_pid=$!
+          cleanup() {
+            kill "$proxy_pid" "$preview_pid" 2>/dev/null || true
+            wait "$proxy_pid" "$preview_pid" 2>/dev/null || true
+            rm -f "$preview_log" "$proxy_log"
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ >/dev/null
+          npx cypress run --spec cypress/e2e/scrolitha_workflows.cy.ts \
+            --config-file cypress.config.ts \
+            --config baseUrl=http://127.0.0.1:4173
+
+      - name: Upload synthetic Cypress diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isolated-cypress-diagnostics-${{ github.run_id }}
+          path: |
+            cypress/screenshots
+            cypress/videos
+          if-no-files-found: ignore
+          retention-days: 3
 
   deploy:
     name: Build and deploy frontend (manual production approval)

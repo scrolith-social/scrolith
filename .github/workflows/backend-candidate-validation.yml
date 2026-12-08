@@ -16,7 +16,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: scrolith_test
           POSTGRES_PASSWORD: local_test_password
@@ -29,7 +29,7 @@ jobs:
           --health-timeout 3s
           --health-retries 30
       redis:
-        image: redis:7-alpine
+        image: redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 127.0.0.1:56379:6379
         options: >-
@@ -104,8 +104,13 @@ jobs:
           report="$RUNNER_TEMP/backend-production-audit.json"
           stderr="$RUNNER_TEMP/backend-production-audit.stderr"
           trap 'rm -f "$report" "$stderr"' EXIT
-          npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend >"$report" 2>"$stderr" || true
-          node scripts/check-npm-audit-report.mjs "$report" production
+          audit_exit=0
+          if npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend >"$report" 2>"$stderr"; then
+            audit_exit=0
+          else
+            audit_exit=$?
+          fi
+          node scripts/check-npm-audit-report.mjs "$report" production "$audit_exit"
 
       - name: Audit backend full dependency tree
         shell: bash
@@ -114,8 +119,13 @@ jobs:
           report="$RUNNER_TEMP/backend-full-audit.json"
           stderr="$RUNNER_TEMP/backend-full-audit.stderr"
           trap 'rm -f "$report" "$stderr"' EXIT
-          npm audit --package-lock-only --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend >"$report" 2>"$stderr" || true
-          node scripts/check-npm-audit-report.mjs "$report" full
+          audit_exit=0
+          if npm audit --package-lock-only --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend >"$report" 2>"$stderr"; then
+            audit_exit=0
+          else
+            audit_exit=$?
+          fi
+          node scripts/check-npm-audit-report.mjs "$report" full "$audit_exit"
 
       - name: Audit standalone migrator dependencies
         shell: bash
@@ -124,8 +134,13 @@ jobs:
           report="$RUNNER_TEMP/migrator-audit.json"
           stderr="$RUNNER_TEMP/migrator-audit.stderr"
           trap 'rm -f "$report" "$stderr"' EXIT
-          npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend/deploy/migrator >"$report" 2>"$stderr" || true
-          node scripts/check-npm-audit-report.mjs "$report" production
+          audit_exit=0
+          if npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org --prefix test-dependencies/candidate-integration/geezle-backend/deploy/migrator >"$report" 2>"$stderr"; then
+            audit_exit=0
+          else
+            audit_exit=$?
+          fi
+          node scripts/check-npm-audit-report.mjs "$report" production "$audit_exit"
 
       - name: Validate Prisma schema
         working-directory: test-dependencies/candidate-integration/geezle-backend
