@@ -41,21 +41,49 @@ test('composer draft meaningfulness ignores empty drafts', () => {
   assert.equal(isComposerDraftMeaningful({ topic: 'AI' }), true);
 });
 
-test('composer draft save/load/clear round-trip in sessionStorage when available', () => {
-  if (typeof globalThis.sessionStorage === 'undefined') {
-    // jsdom not available in node:test — exercise pure helpers only.
-    assert.equal(isComposerDraftMeaningful({ content: 'x' }), true);
-    return;
+test('composer draft save/load/clear round-trip through browser sessionStorage', () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const values = new Map<string, string>();
+  const sessionStorage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key)
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: { sessionStorage }
+  });
+
+  try {
+    const key = buildComposerDraftKey({ userId: 'u', surface: 'member-home', identityId: 'user' });
+    clearComposerDraft(key);
+    assert.equal(loadComposerDraft(key), null);
+    assert.equal(saveComposerDraft(key, { content: 'Draft body', visibility: 'public' }), true);
+    const loaded = loadComposerDraft(key);
+    assert.ok(loaded);
+    assert.equal(loaded?.content, 'Draft body');
+    clearComposerDraft(key);
+    assert.equal(loadComposerDraft(key), null);
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
   }
-  const key = buildComposerDraftKey({ userId: 'u', surface: 'member-home', identityId: 'user' });
-  clearComposerDraft(key);
-  assert.equal(loadComposerDraft(key), null);
-  saveComposerDraft(key, { content: 'Draft body', visibility: 'public' });
-  const loaded = loadComposerDraft(key);
-  assert.ok(loaded);
-  assert.equal(loaded?.content, 'Draft body');
-  clearComposerDraft(key);
-  assert.equal(loadComposerDraft(key), null);
+});
+
+test('composer draft helpers safely no-op without a browser window', () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: undefined });
+  try {
+    const key = buildComposerDraftKey({ userId: 'u', surface: 'member-home', identityId: 'user' });
+    assert.equal(saveComposerDraft(key, { content: 'Draft body' }), false);
+    assert.equal(loadComposerDraft(key), null);
+    assert.doesNotThrow(() => clearComposerDraft(key));
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 });
 
 test('attachment validation rejects empty and oversized images', () => {
