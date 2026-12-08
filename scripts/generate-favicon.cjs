@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const toIco = require('to-ico');
+const pngToIco = require('png-to-ico').default;
 
 (async () => {
   try {
@@ -14,7 +14,7 @@ const toIco = require('to-ico');
     }
 
     const pngBuffer = fs.readFileSync(sourcePng);
-    const icoBuffer = await toIco([pngBuffer]);
+    const icoBuffer = await pngToIco([pngBuffer]);
     fs.writeFileSync(outIco, icoBuffer);
     console.log('Generated', outIco);
   } catch (err) {
