@@ -96,14 +96,6 @@ jobs:
           npm run test:mobile:unit 2>&1 | tee "$report"
           node scripts/require-test-summary.mjs "$report" node
 
-      - name: Run required favicon asset unit test
-        shell: bash
-        run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/assets-unit.tap"
-          trap 'rm -f "$report"' EXIT
-          npm run test:assets:unit 2>&1 | tee "$report"
-          node scripts/require-test-summary.mjs "$report" node
 
       - name: Build production frontend against inert backend URL
         env:

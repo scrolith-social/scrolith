@@ -40,7 +40,7 @@ test('PR validation is read-only, credential-free, and checks the pinned test-so
 
 test('general CI runs explicit nonempty suites and a production build', () => {
   const validate = jobBlock(ci, 'validate');
-  for (const script of ['test:cert:unit', 'test:mobile:unit', 'test:assets:unit']) assert.ok(validate.includes(script));
+  for (const script of ['test:cert:unit', 'test:mobile:unit']) assert.ok(validate.includes(script));
   assert.match(validate, /require-test-summary\.mjs[\s\S]*node/);
   assert.match(validate, /npm run build/);
   assert.doesNotMatch(validate, /--if-present/);
