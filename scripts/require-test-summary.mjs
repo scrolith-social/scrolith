@@ -70,7 +70,7 @@ function validateGuardReport(bound) {
   if (!Array.isArray(results) || results.length !== expected.size || !report) return { error: 'suite-count' };
   if (countFields.some((field) => !safeCount(report[field]))) return { error: 'count-fields' };
   const seen = new Set();
-  let pendingTests = 0;
+  let guardedTests = 0;
   for (const result of results) {
     const path = String(result?.name || '').replaceAll('\\', '/');
     const match = [...expected].find((candidate) => path === candidate || path.endsWith(`/${candidate}`));
@@ -79,7 +79,11 @@ function validateGuardReport(bound) {
     seen.add(match);
     const contract = reviewedGuardSuites.get(match);
     const assertions = result.assertionResults;
-    if (result.status !== 'pending') {
+    // Jest marks a suite wrapped in describe.skip as "skipped", while the
+    // aggregate report counts those unexecuted assertions as pending. Accept
+    // only these two non-executed states for the exact source-bound suite and
+    // test identities below.
+    if (!['pending', 'skipped'].includes(result.status)) {
       return { error: 'suite-status', observedStatus: safeJestSuiteStatus(result.status) };
     }
     if (!Array.isArray(assertions)) return { error: 'assertion-list' };
@@ -89,24 +93,24 @@ function validateGuardReport(bound) {
       if (
         assertion?.title !== contract.tests[index]
       ) return { error: 'assertion-identity' };
-      if (assertion?.status !== 'pending') return { error: 'assertion-status' };
+      if (!['pending', 'skipped'].includes(assertion?.status)) return { error: 'assertion-status' };
       // These reviewed files use top-level test() declarations, not describe().
       // Keep their empty ancestor lists exact so a structurally different suite
       // cannot inherit the pending-test allowance.
       if (JSON.stringify(assertion?.ancestorTitles) !== '[]') return { error: 'assertion-ancestry' };
     }
-    pendingTests += assertions.length;
+    guardedTests += assertions.length;
   }
   if (
     seen.size !== expected.size ||
     report.numTotalTestSuites !== expected.size || report.numPassedTestSuites !== 0 ||
     report.numFailedTestSuites !== 0 || report.numPendingTestSuites !== expected.size ||
-    report.numTotalTests !== pendingTests || report.numPassedTests !== 0 ||
-    report.numFailedTests !== 0 || report.numPendingTests !== pendingTests ||
+    report.numTotalTests !== guardedTests || report.numPassedTests !== 0 ||
+    report.numFailedTests !== 0 || report.numPendingTests !== guardedTests ||
     report.numTodoTests !== 0
   ) return { error: 'summary-counts' };
-  if (pendingTests !== 12) return { error: 'pending-total' };
-  return { suites: expected.size, tests: pendingTests };
+  if (guardedTests !== 12) return { error: 'guarded-total' };
+  return { suites: expected.size, tests: guardedTests };
 }
 
 function validateJestCounts(summary, { allowPending = 0, allowPendingSuites = 0 } = {}) {
@@ -176,7 +180,7 @@ if (format === 'node') {
     const statusDetail = guard.observedStatus ? ` observed_status=${guard.observedStatus}` : '';
     fail(`guard baseline is invalid reason=${guard.error}${statusDetail}`);
   }
-  console.log(`jest_guard_disposition suites=${guard.suites} pending_tests=${guard.tests} approval_marker=unset decision=reviewed-guarded-skip`);
+  console.log(`jest_guard_disposition suites=${guard.suites} guarded_tests=${guard.tests} approval_marker=unset decision=reviewed-nonexecution`);
 } else {
   const output = await readFile(reportPath, 'utf8').catch(() => fail('captured Jest output is missing or unreadable'));
   const lines = output.split(/\r?\n/).filter((line) => line.startsWith('[jest] aggregate '));
@@ -212,5 +216,5 @@ if (format === 'node') {
   if (!validateJestCounts(summary, { allowPending: guardCounts.tests, allowPendingSuites: guardCounts.suites })) {
     fail('Jest aggregate counts are missing, inconsistent, empty, or contain unexpected failures/skips');
   }
-  console.log(`jest_test_summary tests=${summary.numTotalTests} passed=${summary.numPassedTests} suites=${summary.numTotalTestSuites} groups=${execution.groupsCompleted} reviewed_guard_skips=${guardCounts.tests} decision=pass`);
+  console.log(`jest_test_summary tests=${summary.numTotalTests} passed=${summary.numPassedTests} suites=${summary.numTotalTestSuites} groups=${execution.groupsCompleted} reviewed_guarded_tests=${guardCounts.tests} decision=pass`);
 }

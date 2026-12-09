@@ -143,7 +143,7 @@ test('Jest aggregate requires exact count accounting and complete unique group e
   assert.equal((await run('Jest produced no structured summary\n', 'jest')).status, 1);
 });
 
-test('Jest accepts only exact source-bound guarded suites and pending test identities', async () => {
+test('Jest accepts only exact source-bound guarded suites and test identities', async () => {
   const guard = guardReport();
   assert.equal((await run(guard, 'jest-guards')).status, 0);
 
@@ -206,4 +206,40 @@ test('Jest accepts only exact source-bound guarded suites and pending test ident
   badBound.jest.numPendingTestSuites = -1;
   assert.equal((await run(jestOutput(aggregate), 'jest', badBound)).status, 1, 'aggregate cannot trust an invalid bound guard report');
   assert.equal((await run(jestOutput(aggregate), 'jest')).status, 1, 'pending tests are never allowed without a bound guard report');
+});
+
+test('Jest guard accepts only the exact non-executed skipped status reported for guarded suites', async () => {
+  const guard = guardReport();
+  for (const result of guard.jest.testResults) result.status = 'skipped';
+  const accepted = await run(guard, 'jest-guards');
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /suites=2 guarded_tests=12 approval_marker=unset decision=reviewed-nonexecution/);
+
+  const skippedAssertions = structuredClone(guard);
+  for (const result of skippedAssertions.jest.testResults) {
+    result.status = 'skipped';
+    for (const assertion of result.assertionResults) assertion.status = 'skipped';
+  }
+  const acceptedSkippedAssertions = await run(skippedAssertions, 'jest-guards');
+  assert.equal(acceptedSkippedAssertions.status, 0, acceptedSkippedAssertions.stderr);
+
+  const aggregate = jestSummary({
+    numTotalTests: 16, numPassedTests: 4, numPendingTests: 12,
+    numTotalTestSuites: 4, numPassedTestSuites: 2, numPendingTestSuites: 2,
+  });
+  const acceptedAggregate = await run(jestOutput(aggregate), 'jest', skippedAssertions);
+  assert.equal(acceptedAggregate.status, 0, acceptedAggregate.stderr);
+  assert.match(acceptedAggregate.stdout, /reviewed_guarded_tests=12 decision=pass/);
+
+  const executedAssertion = structuredClone(guard);
+  executedAssertion.jest.testResults[0].assertionResults[0].status = 'passed';
+  assert.equal((await run(executedAssertion, 'jest-guards')).status, 1, 'a skipped suite cannot contain an executed assertion');
+
+  const reducedIdentitySet = structuredClone(guard);
+  reducedIdentitySet.jest.testResults[1].assertionResults.pop();
+  assert.equal((await run(reducedIdentitySet, 'jest-guards')).status, 1, 'the exact guarded test inventory is required');
+
+  const arbitrarySuite = structuredClone(guard);
+  arbitrarySuite.jest.testResults[0].name = '/runner/backend/src/__tests__/unreviewed.integration.test.ts';
+  assert.equal((await run(arbitrarySuite, 'jest-guards')).status, 1, 'a skip count cannot authorize another suite');
 });
