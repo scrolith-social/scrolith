@@ -341,6 +341,14 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   const windowsBuild = windows.match(/- name: Build unsigned NSIS and portable packages without publishing[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   assert.match(windowsBuild, /id: windows_build/);
   assert.match(windowsBuild, /\*> \$logPath/);
+  assert.match(windowsBuild, /catch \{\s+\$launchFailure = \$true\s+\}/);
+  assert.match(windowsBuild, /launchFailure = \$launchFailure/);
+  assert.match(windowsBuild, /phases = @\(\$phases\)[\s\S]*ConvertTo-Json -Depth 5\s+Set-Content -LiteralPath \$inputTempPath/,
+    'phase status is checkpointed after each command so a later summary error does not erase completed phase results');
+  assert.match(windowsBuild, /Move-Item -LiteralPath \$inputTempPath -Destination \$inputPath -Force/,
+    'diagnostic snapshots replace the prior valid status atomically');
+  assert.ok(windowsBuild.indexOf('Set-Content -LiteralPath $inputTempPath') < windowsBuild.indexOf("$summaryPath = Join-Path"),
+    'private phase input is persisted before summary generation begins');
   assert.match(windowsBuild, /windows-build-diagnostic-summary\.mjs/);
   assert.match(windowsBuild, /--fallback \$inputPath \$summaryPath/);
   assert.match(windowsBuild, /diagnostic summary and status-only fallback are unavailable/);
@@ -353,9 +361,12 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
     'successful redaction occurs before the build failure is returned');
   const windowsDiagnosticsFinalize = windows.match(/- name: Ensure sanitized Windows diagnostic summary exists[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   assert.match(windowsDiagnosticsFinalize, /if: always\(\) && steps\.windows_build\.outcome != 'skipped'/);
+  assert.match(windowsDiagnosticsFinalize, /--fallback \$inputPath \$summaryPath/,
+    'the finalizer retains safe phase exit status when the primary summary cannot be generated');
+  assert.match(windowsDiagnosticsFinalize, /diagnosticStatus -eq 'fallback_unclassified'/);
   assert.match(windowsDiagnosticsFinalize, /--fallback-source \$env:VALIDATION_HEAD_SHA \$summaryPath/);
-  assert.doesNotMatch(windowsDiagnosticsFinalize, /windows-build-diagnostic-input\.json/,
-    'the finalizer fallback does not depend on the possibly malformed private input file');
+  assert.ok(windowsDiagnosticsFinalize.indexOf('--fallback $inputPath $summaryPath') < windowsDiagnosticsFinalize.indexOf('--fallback-source'),
+    'the finalizer uses source-only fallback only after private phase status cannot be validated');
   assert.match(windowsDiagnosticsFinalize, /Properties\.Name -contains 'logPath'/,
     'a generated summary with private log paths is rejected before artifact upload');
   assert.match(windowsDiagnosticsFinalize, /status-only fallback source or phase structure is invalid/);
@@ -374,6 +385,7 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(windowsDiagnostics, /fallbackWindowsBuildSummary/);
   assert.match(windowsDiagnostics, /fallbackWindowsBuildSummaryForSource/);
   assert.match(windowsDiagnostics, /fallback_unclassified/);
+  assert.match(windowsDiagnostics, /process-launch-failure/);
 
   const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
   assert.match(android, /uses: actions\/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6\.3\.0/);

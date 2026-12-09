@@ -54,6 +54,37 @@ test('Windows build diagnostics reject arbitrary phases and unbound source input
   await assert.rejects(summarizeWindowsBuild({ ...base, phases: [...base.phases.slice(0, 2), { name: 'arbitrary', exitCode: 1, logPath: 'unused' }] }), /invalid phase identity/);
 });
 
+test('Windows build diagnostics report a process launch failure without exposing exception details', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'windows-build-launch-failure-'));
+  try {
+    const privateMarker = 'password=private-value token=private-token';
+    const logPath = join(directory, 'private.log');
+    await writeFile(logPath, `process launch failed ${privateMarker}\n`);
+    const input = {
+      schemaVersion: 1,
+      sourceSha: 'b'.repeat(40),
+      phases: [
+        { name: 'native-rebuild', exitCode: null, launchFailure: true, logPath },
+        { name: 'nsis-package', exitCode: null, launchFailure: false, logPath },
+        { name: 'portable-package', exitCode: null, launchFailure: false, logPath },
+      ],
+    };
+    const summary = await summarizeWindowsBuild(input);
+    assert.equal(summary.overall, 'failed');
+    assert.deepEqual(summary.phases, [
+      { name: 'native-rebuild', status: 'failed', exitCode: null, classifications: ['process-launch-failure'] },
+      { name: 'nsis-package', status: 'not-run', exitCode: null, classifications: ['not-run'] },
+      { name: 'portable-package', status: 'not-run', exitCode: null, classifications: ['not-run'] },
+    ]);
+    const fallback = fallbackWindowsBuildSummary(input);
+    assert.deepEqual(fallback.phases, summary.phases);
+    assert.doesNotMatch(JSON.stringify({ summary, fallback }), /private-value|private-token|password=|private\.log/);
+    await assert.rejects(summarizeWindowsBuild({ ...input, phases: [{ ...input.phases[0], launchFailure: 'yes' }, ...input.phases.slice(1)] }), /invalid phase launch status/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('Windows build diagnostics do not infer a cause from a failed command name alone', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'windows-build-unknown-test-'));
   try {

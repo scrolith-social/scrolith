@@ -995,34 +995,43 @@ jobs:
           $iconPath = '${{ steps.validation-icon.outputs.icon_path }}'
           $logDirectory = Join-Path $env:RUNNER_TEMP 'windows-build-private'
           New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-          $phases = [Collections.Generic.List[object]]::new()
+          $phaseNames = @('native-rebuild', 'nsis-package', 'portable-package')
+          $phases = @($phaseNames | ForEach-Object {
+            [ordered]@{ name = $_; exitCode = $null; launchFailure = $false; logPath = (Join-Path $logDirectory "$_.log") }
+          })
           $failed = $false
-          foreach ($phase in @('native-rebuild', 'nsis-package', 'portable-package')) {
-            $logPath = Join-Path $logDirectory "$phase.log"
-            if ($failed) {
-              $phases.Add([ordered]@{ name = $phase; exitCode = $null; logPath = $logPath })
-              continue
-            }
-            if ($phase -eq 'native-rebuild') {
-              & .\node_modules\.bin\electron-rebuild.cmd --force --sequential --types prod,optional --version 45.6.1 *> $logPath
-            } elseif ($phase -eq 'nsis-package') {
-              npm run desktop:dist:nsis -- --publish never "-c.win.icon=$iconPath" *> $logPath
-            } else {
-              npm run desktop:dist:portable -- --publish never "-c.win.icon=$iconPath" *> $logPath
-            }
-            $phaseExitCode = $LASTEXITCODE
-            $phases.Add([ordered]@{ name = $phase; exitCode = $phaseExitCode; logPath = $logPath })
-            if ($phaseExitCode -ne 0) { $failed = $true }
-          }
           $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
+          foreach ($phaseIndex in 0..($phaseNames.Count - 1)) {
+            $phase = $phaseNames[$phaseIndex]
+            $logPath = Join-Path $logDirectory "$phase.log"
+            $phaseExitCode = $null
+            $launchFailure = $false
+            if (-not $failed) {
+              try {
+                if ($phase -eq 'native-rebuild') {
+                  & .\node_modules\.bin\electron-rebuild.cmd --force --sequential --types prod,optional --version 45.6.1 *> $logPath
+                } elseif ($phase -eq 'nsis-package') {
+                  npm run desktop:dist:nsis -- --publish never "-c.win.icon=$iconPath" *> $logPath
+                } else {
+                  npm run desktop:dist:portable -- --publish never "-c.win.icon=$iconPath" *> $logPath
+                }
+                $phaseExitCode = $LASTEXITCODE
+              } catch {
+                $launchFailure = $true
+              }
+            }
+            $phases[$phaseIndex] = [ordered]@{ name = $phase; exitCode = $phaseExitCode; launchFailure = $launchFailure; logPath = $logPath }
+            if ($launchFailure -or ($null -ne $phaseExitCode -and $phaseExitCode -ne 0)) { $failed = $true }
+            $inputTempPath = "$inputPath.tmp"
+            $inputJson = [ordered]@{ schemaVersion = 1; sourceSha = $env:VALIDATION_HEAD_SHA; phases = @($phases) } | ConvertTo-Json -Depth 5
+            Set-Content -LiteralPath $inputTempPath -Value $inputJson -Encoding utf8
+            Move-Item -LiteralPath $inputTempPath -Destination $inputPath -Force
+          }
           $summaryPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-summary.json'
           $summaryReady = $false
-          $inputReady = $false
+          $inputReady = Test-Path -LiteralPath $inputPath -PathType Leaf
           $summaryFallback = $false
           try {
-            [ordered]@{ schemaVersion = 1; sourceSha = $env:VALIDATION_HEAD_SHA; phases = @($phases) } |
-              ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inputPath -Encoding utf8
-            $inputReady = $true
             node .\scripts\windows-build-diagnostic-summary.mjs $inputPath $summaryPath
             $summaryExitCode = $LASTEXITCODE
             $summaryReady = ($summaryExitCode -eq 0) -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)
@@ -1031,12 +1040,22 @@ jobs:
           }
 
           if (-not $summaryReady) {
-            if ($inputReady) {
+            if (Test-Path -LiteralPath $inputPath -PathType Leaf) {
               node .\scripts\windows-build-diagnostic-summary.mjs --fallback $inputPath $summaryPath
-              $fallbackExitCode = $LASTEXITCODE
-              $summaryFallback = ($fallbackExitCode -eq 0) -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)
+              $fallbackInputExitCode = $LASTEXITCODE
+              if ($fallbackInputExitCode -eq 0 -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+                try {
+                  $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+                  $summaryReady = $summary.sourceSha -eq $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -and
+                    $summary.phases.Count -eq 3 -and $summary.diagnosticStatus -eq 'fallback_unclassified' -and
+                    -not ($summary.phases | Where-Object { $_.PSObject.Properties.Name -contains 'logPath' })
+                  $summaryFallback = $summaryReady
+                } catch {
+                  $summaryReady = $false
+                  $summaryFallback = $false
+                }
+              }
             }
-            $summaryReady = $summaryFallback
           }
 
           if (-not $summaryReady) {
@@ -1049,6 +1068,7 @@ jobs:
 
           Remove-Item -LiteralPath $logDirectory -Recurse -Force
           if ($inputReady) { Remove-Item -LiteralPath $inputPath -Force }
+          if (Test-Path -LiteralPath "$inputPath.tmp" -PathType Leaf) { Remove-Item -LiteralPath "$inputPath.tmp" -Force }
           if ($failed) { throw 'One or more unsigned Windows packaging phases failed; see the sanitized diagnostic artifact.' }
 
       - name: Ensure sanitized Windows diagnostic summary exists
@@ -1059,6 +1079,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $summaryPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-summary.json'
+          $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
           $summaryReady = $false
           if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
             try {
@@ -1075,14 +1096,32 @@ jobs:
             if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
               Remove-Item -LiteralPath $summaryPath -Force
             }
-            node .\scripts\windows-build-diagnostic-summary.mjs --fallback-source $env:VALIDATION_HEAD_SHA $summaryPath
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
-              throw 'Safe Windows status-only fallback failed; private logs remain on the ephemeral runner.'
+            if (Test-Path -LiteralPath $inputPath -PathType Leaf) {
+              node .\scripts\windows-build-diagnostic-summary.mjs --fallback $inputPath $summaryPath
+              if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+                try {
+                  $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+                  $summaryReady = $summary.sourceSha -eq $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -and
+                    $summary.phases.Count -eq 3 -and $summary.diagnosticStatus -eq 'fallback_unclassified' -and
+                    -not ($summary.phases | Where-Object { $_.PSObject.Properties.Name -contains 'logPath' })
+                } catch {
+                  $summaryReady = $false
+                }
+              }
             }
-            $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-            if ($summary.sourceSha -ne $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -or $summary.phases.Count -ne 3 -or
-                -not ($summary.diagnosticStatus -eq 'fallback_unclassified')) {
-              throw 'Windows status-only fallback source or phase structure is invalid.'
+            if (-not $summaryReady) {
+              if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
+                Remove-Item -LiteralPath $summaryPath -Force
+              }
+              node .\scripts\windows-build-diagnostic-summary.mjs --fallback-source $env:VALIDATION_HEAD_SHA $summaryPath
+              if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+                throw 'Safe Windows status-only fallback failed; private logs remain on the ephemeral runner.'
+              }
+              $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+              if ($summary.sourceSha -ne $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -or $summary.phases.Count -ne 3 -or
+                  -not ($summary.diagnosticStatus -eq 'fallback_unclassified')) {
+                throw 'Windows status-only fallback source or phase structure is invalid.'
+              }
             }
           }
           $diagnosticStatus = 'classified'

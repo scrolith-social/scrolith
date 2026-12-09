@@ -25,6 +25,7 @@ function validateInput(input) {
   for (const phase of input.phases) {
     if (!allowedPhases.has(phase.name) || seen.has(phase.name)) throw new Error('invalid phase identity');
     if (phase.exitCode !== null && (!Number.isInteger(phase.exitCode) || phase.exitCode < 0 || phase.exitCode > 255)) throw new Error('invalid phase exit code');
+    if (phase.launchFailure !== undefined && typeof phase.launchFailure !== 'boolean') throw new Error('invalid phase launch status');
     if (typeof phase.logPath !== 'string' || phase.logPath.length === 0) throw new Error('invalid private log path');
     seen.add(phase.name);
   }
@@ -43,7 +44,13 @@ export async function summarizeWindowsBuild(input) {
   const phases = [];
   for (const phase of validated.phases) {
     const log = await readFile(phase.logPath, 'utf8').catch(() => '');
-    phases.push({ name: phase.name, status: phase.exitCode === null ? 'not-run' : phase.exitCode === 0 ? 'passed' : 'failed', exitCode: phase.exitCode, classifications: safeClassifications(log, phase.exitCode) });
+    const launchFailure = phase.launchFailure === true;
+    phases.push({
+      name: phase.name,
+      status: launchFailure ? 'failed' : phase.exitCode === null ? 'not-run' : phase.exitCode === 0 ? 'passed' : 'failed',
+      exitCode: phase.exitCode,
+      classifications: launchFailure ? ['process-launch-failure'] : safeClassifications(log, phase.exitCode),
+    });
   }
   return {
     schemaVersion: 1,
@@ -62,9 +69,9 @@ export function fallbackWindowsBuildSummary(input) {
     diagnosticStatus: 'fallback_unclassified',
     phases: validated.phases.map((phase) => ({
       name: phase.name,
-      status: phase.exitCode === null ? 'not-run' : phase.exitCode === 0 ? 'passed' : 'failed',
+      status: phase.launchFailure === true ? 'failed' : phase.exitCode === null ? 'not-run' : phase.exitCode === 0 ? 'passed' : 'failed',
       exitCode: phase.exitCode,
-      classifications: phase.exitCode === null ? ['not-run'] : phase.exitCode === 0 ? [] : ['unclassified'],
+      classifications: phase.launchFailure === true ? ['process-launch-failure'] : phase.exitCode === null ? ['not-run'] : phase.exitCode === 0 ? [] : ['unclassified'],
     })),
   };
 }
