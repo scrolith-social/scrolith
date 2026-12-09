@@ -73,13 +73,25 @@ function safeTestId(rawName) {
 }
 
 function classifyCypressFailure(tagName, failureAttributes) {
-  if (tagName === 'error') return 'exception';
-  const signature = `${failureAttributes.type ?? ''} ${failureAttributes.message ?? ''}`;
+  const type = failureAttributes.type ?? '';
+  const message = failureAttributes.message ?? '';
+  const signature = `${type} ${message}`;
   if (/timeout|timed out|retrying after\s+\d+\s*ms/i.test(signature)) return 'timeout';
   if (/network|socket|ECONN(?:REFUSED|RESET|TIMEOUT)|ERR_(?:NETWORK|CONNECTION)|failed to fetch|connection refused|could not connect/i.test(signature)) return 'network';
-  if (/assert|expect|chai/i.test(failureAttributes.type ?? '') || /\bexpected\b|assertion failed|should have/i.test(failureAttributes.message ?? '')) return 'assertion';
-  if (/exception|error/i.test(failureAttributes.type ?? '') || /uncaught|unhandled exception/i.test(failureAttributes.message ?? '')) return 'exception';
+  if (/assert|expect|chai/i.test(type) || /\bexpected\b|assertion failed|should have/i.test(message)) return 'assertion';
+  if (/\bTypeError\b/i.test(type)) return 'type-error';
+  if (/\bReferenceError\b/i.test(type)) return 'reference-error';
+  if (/\bCypressError\b/i.test(type)) return 'cypress-error';
+  if (/\bcy\.(?:visit|get|contains|click|wait|request|intercept|selectFile)\s*\(/i.test(message)) return 'cypress-command';
+  if (tagName === 'error' || /exception|error/i.test(type) || /uncaught|unhandled exception/i.test(message)) return 'exception';
   return 'test-failure';
+}
+
+function safeFailureLocation(value) {
+  const match = value.match(/((?:src|cypress)[/\\][A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)*\.(?:ts|tsx|js|jsx)):(\d+)(?::\d+)?/i);
+  if (!match) return null;
+  const path = match[1].replaceAll('\\', '/');
+  return `${path}:${match[2]}`;
 }
 
 function parseJUnitReport(xml) {
@@ -102,10 +114,12 @@ function parseJUnitReport(xml) {
     const failureTag = body.match(/<(failure|error)\b([^>]*)/);
     const failed = Boolean(failureTag);
     const skipped = /<skipped\b/.test(body);
+    const failureAttributes = failed ? attributes(failureTag[2]) : {};
     const kind = failed
-      ? classifyCypressFailure(failureTag[1], attributes(failureTag[2]))
+      ? classifyCypressFailure(failureTag[1], failureAttributes)
       : skipped ? 'skipped' : null;
-    cases.push({ id, kind });
+    const location = failed ? safeFailureLocation(`${failureAttributes.message ?? ''} ${body}`) : null;
+    cases.push({ id, kind, location });
   }
   if (cases.length !== declaredTests || cases.length === 0) throw new Error('JUnit case count does not match its declaration');
   const actualFailures = cases.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').length;
@@ -173,7 +187,7 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
     failed: tests.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').length,
     pending: tests.filter((testCase) => testCase.kind === 'skipped').length,
     reportStatus,
-    failedTests: tests.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').map((testCase) => ({ id: testCase.id, kind: testCase.kind })),
+    failedTests: tests.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').map((testCase) => ({ id: testCase.id, kind: testCase.kind, location: testCase.location })),
   };
   const cypressClassification = !state.cypressStarted
     ? 'cypress-not-started'
@@ -183,7 +197,7 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
         ? 'ready'
         : 'cypress-tests-failed';
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     workingDirectoryMatchesWorkspace: state.workingDirectoryMatchesWorkspace === true,
     preview,
     proxy: {

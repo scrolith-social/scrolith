@@ -114,7 +114,7 @@ test('requires live preview, local proxy, positive executed Cypress tests, and e
     const failed = await createCypressDiagnosticSummary({ state: goodState({ cypressExitCode: 1 }), cypressJUnitReports: reports });
     assert.equal(failed.decision, 'fail');
     assert.equal(failed.cypress.classification, 'cypress-tests-failed');
-    assert.deepEqual(failed.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: 'assertion' }]);
+    assert.deepEqual(failed.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: 'assertion', location: null }]);
   });
 });
 
@@ -130,7 +130,7 @@ test('summary contains only allowlisted diagnostic fields and excludes raw logs'
     assert.doesNotMatch(serialized, /private-test-marker|password=|bearer=|not-for-output|synthetic failure text|synthetic-secret|synthetic-token/i);
     assert.equal(summary.proxy.classification, 'proxy-upstream-unreachable');
     assert.equal(summary.cypress.passed, 12);
-    assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: 'assertion' }]);
+    assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: 'assertion', location: null }]);
   });
 });
 
@@ -139,7 +139,7 @@ test('JUnit failure messages produce only fixed diagnostic categories', async ()
     ['AssertionError', 'Expected synthetic state to be valid password=private-value', 'assertion'],
     ['CypressError', 'Timed out retrying after 4000ms authorization=private-value', 'timeout'],
     ['CypressError', 'Request failed with ECONNREFUSED token=private-value', 'network'],
-    ['TypeError', 'Private synthetic exception detail', 'exception'],
+    ['TypeError', 'Private synthetic exception detail', 'type-error'],
     ['OtherFailure', 'Unclassified synthetic detail', 'test-failure'],
   ];
   for (const [failureType, failureMessage, expectedKind] of cases) {
@@ -148,11 +148,30 @@ test('JUnit failure messages produce only fixed diagnostic categories', async ()
         state: goodState({ cypressExitCode: 1 }),
         cypressJUnitReports: reports,
       });
-      assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: expectedKind }]);
+      assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: expectedKind, location: null }]);
       const serialized = JSON.stringify(summary);
       assert.doesNotMatch(serialized, /private-value|private synthetic failure detail|Unclassified synthetic detail|authorization=|token=/i);
     });
   }
+});
+
+test('failure summaries retain only an allowlisted source path and line', async () => {
+  await withJUnitReports({
+    failed: [composerTitles[0]],
+    failureType: 'ReferenceError',
+    failureMessage: 'Private token=synthetic-value at src/components/ComposerShell.tsx:42:7',
+  }, async (reports) => {
+    const summary = await createCypressDiagnosticSummary({
+      state: goodState({ cypressExitCode: 1 }),
+      cypressJUnitReports: reports,
+    });
+    assert.deepEqual(summary.cypress.failedTests, [{
+      id: 'composer.save-reload-discard',
+      kind: 'reference-error',
+      location: 'src/components/ComposerShell.tsx:42',
+    }]);
+    assert.doesNotMatch(JSON.stringify(summary), /synthetic-value|Private token/);
+  });
 });
 
 test('missing, malformed, incomplete, skipped, and unrecognized private reports fail closed', async () => {

@@ -308,10 +308,12 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(cypressStep, /cypress-diagnostic-summary\.mjs[\s\S]*"\$cypress_junit_dir"/);
   assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'), 'raw logs are deleted only after redaction');
   assert.ok(cypressStep.indexOf('redaction_succeeded=true') < cypressStep.indexOf('rm -f "$cypress_junit_dir"/*.xml'), 'private JUnit reports are deleted only after validated redaction');
-  assert.match(cypressStep, /schemaVersion!==2/);
+  assert.match(cypressStep, /schemaVersion!==3/);
   assert.match(cypressStep, /reportStatus/);
   assert.match(cypressStep, /Array\.isArray\(s\.cypress\.failedTests\)/);
   assert.match(cypressStep, /validIds\.has\(t\.id\)/);
+  assert.match(cypressStep, /t\.location!==null/);
+  assert.match(cypressStep, /type-error.*reference-error.*cypress-error.*cypress-command/);
   assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
   assert.ok(!/cat "?\$?(?:preview|proxy|cypress)_log|tee.*(?:preview|proxy|cypress)_log/.test(cypressStep));
   const cypressUpload = remoteValidation.match(/- name: Upload sanitized Cypress startup and test summary only[\s\S]*?(?=\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
@@ -389,6 +391,7 @@ test('Cypress startup diagnostics use actual child exit status and retain only s
   assert.match(diagnostic, /readCypressJUnitReports/);
   assert.match(diagnostic, /cypress-report-invalid/);
   assert.match(diagnostic, /failedTests/);
+  assert.match(diagnostic, /safeFailureLocation/);
   assert.doesNotMatch(cypressStep, /cat .*\.log|tee .*\.log|upload-artifact[\s\S]*preview\.log/);
 });
 
