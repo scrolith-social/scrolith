@@ -1133,6 +1133,7 @@ jobs:
         run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
       - name: Install exact backend dependencies
+        id: backend_dependencies
         working-directory: test-dependencies/candidate-integration/geezle-backend
         env:
           npm_config_engine_strict: 'true'
@@ -1146,6 +1147,7 @@ jobs:
         run: npx prisma generate
 
       - name: Add the pinned admin authorization and Profile suites to the disposable runtime-role harness
+        id: runtime_role_harness_overlay
         shell: bash
         env:
           CI: 'true'
@@ -1175,6 +1177,7 @@ jobs:
         run: node scripts/test-populated-auth-session-upgrade.mjs
 
       - name: Capture exact guarded runtime-role suite disposition
+        if: ${{ always() && !cancelled() && steps.backend_dependencies.outcome == 'success' && steps.runtime_role_harness_overlay.outcome == 'success' }}
         shell: bash
         working-directory: test-dependencies/candidate-integration/geezle-backend
         run: |
@@ -1197,6 +1200,8 @@ jobs:
           rm -f "$guard_report"
 
       - name: Validate Prisma schema and prepare disposable database
+        id: database_prepare
+        if: ${{ always() && !cancelled() && steps.backend_dependencies.outcome == 'success' && steps.runtime_role_harness_overlay.outcome == 'success' }}
         shell: bash
         working-directory: test-dependencies/candidate-integration/geezle-backend
         run: |
@@ -1206,6 +1211,7 @@ jobs:
           npm run test:db:seed
 
       - name: Run full backend Jest, Node, and production build checks
+        if: ${{ always() && !cancelled() && steps.database_prepare.outcome == 'success' }}
         shell: bash
         working-directory: test-dependencies/candidate-integration/geezle-backend
         run: |
@@ -1270,6 +1276,7 @@ jobs:
           NODE
 
       - name: Run disposable PostgreSQL 17 runtime-role and migration harness
+        if: ${{ always() && !cancelled() && steps.database_prepare.outcome == 'success' }}
         shell: bash
         working-directory: test-dependencies/candidate-integration/geezle-backend
         env:

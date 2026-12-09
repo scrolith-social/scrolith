@@ -397,9 +397,16 @@ test('Cypress startup diagnostics use actual child exit status and retain only s
 
 test('admin authorization, Profile, and financial-history HTTP suites execute under the disposable role harness', async () => {
   const backendDisposable = jobBlock(remoteValidation, 'backend-disposable-validation');
+  const installStep = backendDisposable.match(/- name: Install exact backend dependencies[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   const overlayStep = backendDisposable.match(/- name: Add the pinned admin authorization and Profile suites to the disposable runtime-role harness[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   const roleStep = backendDisposable.match(/- name: Run populated migration, admin authorization, Profile, and financial-history HTTP tests on disposable PostgreSQL[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  const guardDispositionStep = backendDisposable.match(/- name: Capture exact guarded runtime-role suite disposition[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  const databasePrepareStep = backendDisposable.match(/- name: Validate Prisma schema and prepare disposable database[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  const fullValidationStep = backendDisposable.match(/- name: Run full backend Jest, Node, and production build checks[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  const pg17RoleStep = backendDisposable.match(/- name: Run disposable PostgreSQL 17 runtime-role and migration harness[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(installStep, /id: backend_dependencies/);
   assert.match(overlayStep, /node scripts\/extend-candidate-runtime-role-harness\.mjs/);
+  assert.match(overlayStep, /id: runtime_role_harness_overlay/);
   assert.match(overlayStep, /candidate-integration/);
   assert.match(overlayStep, /candidate-runtime-role-harness-overlay\.json/);
   assert.ok(backendDisposable.indexOf('extend-candidate-runtime-role-harness.mjs') < backendDisposable.indexOf('node scripts/test-populated-auth-session-upgrade.mjs'));
@@ -408,6 +415,13 @@ test('admin authorization, Profile, and financial-history HTTP suites execute un
   assert.match(roleStep, /ALLOW_DEV_ADMIN_BYPASS: 'false'/);
   assert.match(roleStep, /SCROLITH_MONEY_MOVEMENT_ENABLED: 'false'/);
   assert.match(backendDisposable, /candidate-runtime-role-harness-overlay\.json/);
+  assert.match(guardDispositionStep, /if:\s*\$\{\{\s*always\(\)\s*&&\s*!cancelled\(\)[\s\S]*steps\.backend_dependencies\.outcome == 'success'[\s\S]*steps\.runtime_role_harness_overlay\.outcome == 'success'[\s\S]*\}\}/);
+  assert.match(databasePrepareStep, /id: database_prepare/);
+  assert.match(databasePrepareStep, /if:\s*\$\{\{\s*always\(\)\s*&&\s*!cancelled\(\)[\s\S]*steps\.backend_dependencies\.outcome == 'success'[\s\S]*steps\.runtime_role_harness_overlay\.outcome == 'success'[\s\S]*\}\}/);
+  assert.match(fullValidationStep, /if:\s*\$\{\{\s*always\(\)\s*&&\s*!cancelled\(\)[\s\S]*steps\.database_prepare\.outcome == 'success'[\s\S]*\}\}/);
+  assert.match(pg17RoleStep, /if:\s*\$\{\{\s*always\(\)\s*&&\s*!cancelled\(\)[\s\S]*steps\.database_prepare\.outcome == 'success'[\s\S]*\}\}/);
+  assert.match(fullValidationStep, /npm run test:full[\s\S]*npm run test:node[\s\S]*npm run build:prod/);
+  assert.match(pg17RoleStep, /SCROLITH_RUN_PRODUCTION_ROLE_PG17: '1'[\s\S]*node --test scripts\/production-role-postgres17\.test\.mjs/);
   const helper = await load('./extend-candidate-runtime-role-harness.mjs');
   assert.match(helper, /EXPECTED_CANDIDATE_INTEGRATION_SHA/);
   assert.match(helper, /EXPECTED_CANDIDATE_FRONTEND_SHA/);
