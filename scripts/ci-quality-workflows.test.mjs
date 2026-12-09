@@ -333,6 +333,11 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.ok(/Get-AuthenticodeSignature[\s\S]*NotSigned/.test(windows));
   assert.ok(/windows-desktop-build-manifest\.json/.test(windows));
   assert.ok(!/signingCertificate|CSC_LINK|CSC_KEY_PASSWORD|secrets\./i.test(windows));
+  const windowsDiagnosticInit = windows.match(/- name: Initialize safe Windows diagnostic state[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(windowsDiagnosticInit, /source SHA is invalid/);
+  assert.match(windowsDiagnosticInit, /windows-build-private/);
+  assert.match(windowsDiagnosticInit, /native-rebuild.*nsis-package.*portable-package/);
+  assert.match(windowsDiagnosticInit, /exitCode = \$null/);
   const windowsBuild = windows.match(/- name: Build unsigned NSIS and portable packages without publishing[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   assert.match(windowsBuild, /id: windows_build/);
   assert.match(windowsBuild, /\*> \$logPath/);
@@ -346,6 +351,12 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
     'private build logs are removed only after the safe summary is generated');
   assert.ok(windowsBuild.indexOf('Remove-Item -LiteralPath $logDirectory') < windowsBuild.indexOf('if ($failed) { throw'),
     'successful redaction occurs before the build failure is returned');
+  const windowsDiagnosticsFinalize = windows.match(/- name: Ensure sanitized Windows diagnostic summary exists[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(windowsDiagnosticsFinalize, /if: always\(\) && steps\.windows_build\.outcome != 'skipped'/);
+  assert.match(windowsDiagnosticsFinalize, /--fallback \$inputPath \$summaryPath/);
+  assert.match(windowsDiagnosticsFinalize, /summary source or phase count is invalid/);
+  assert.match(windowsDiagnosticsFinalize, /contains a private log path/);
+  assert.ok(windows.indexOf('Ensure sanitized Windows diagnostic summary exists') < windows.indexOf('Upload sanitized Windows build diagnostics only'));
   const windowsDiagnosticsUpload = windows.match(/- name: Upload sanitized Windows build diagnostics only[\s\S]*?(?=\n      - name:|\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
   assert.match(windowsDiagnosticsUpload, /if: always\(\) && steps\.windows_build\.outcome != 'skipped'/);
   assert.match(windowsDiagnosticsUpload, /windows-build-diagnostic-summary\.json/);

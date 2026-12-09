@@ -962,6 +962,25 @@ jobs:
           node ./scripts/windows-validation-icon.mjs validate $iconPath
           "icon_path=$iconPath" >> $env:GITHUB_OUTPUT
 
+      - name: Initialize safe Windows diagnostic state
+        id: windows_diagnostic_state
+        shell: pwsh
+        env:
+          VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VALIDATION_HEAD_SHA -notmatch '^[a-fA-F0-9]{40}$') {
+            throw 'Windows diagnostic source SHA is invalid.'
+          }
+          $logDirectory = Join-Path $env:RUNNER_TEMP 'windows-build-private'
+          New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+          $phases = @('native-rebuild', 'nsis-package', 'portable-package') | ForEach-Object {
+            [ordered]@{ name = $_; exitCode = $null; logPath = (Join-Path $logDirectory "$_.log") }
+          }
+          $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
+          [ordered]@{ schemaVersion = 1; sourceSha = $env:VALIDATION_HEAD_SHA; phases = @($phases) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inputPath -Encoding utf8
+
       - name: Build unsigned NSIS and portable packages without publishing
         id: windows_build
         shell: pwsh
@@ -1031,6 +1050,35 @@ jobs:
           Remove-Item -LiteralPath $logDirectory -Recurse -Force
           if ($inputReady) { Remove-Item -LiteralPath $inputPath -Force }
           if ($failed) { throw 'One or more unsigned Windows packaging phases failed; see the sanitized diagnostic artifact.' }
+
+      - name: Ensure sanitized Windows diagnostic summary exists
+        if: always() && steps.windows_build.outcome != 'skipped'
+        shell: pwsh
+        env:
+          VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
+          $summaryPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-summary.json'
+          if (-not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+            if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) {
+              throw 'Safe Windows diagnostic state is unavailable; private logs remain on the ephemeral runner.'
+            }
+            node .\scripts\windows-build-diagnostic-summary.mjs --fallback $inputPath $summaryPath
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+              throw 'Safe Windows diagnostic fallback failed; private logs remain on the ephemeral runner.'
+            }
+          }
+          $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+          if ($summary.sourceSha -ne $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -or $summary.phases.Count -ne 3) {
+            throw 'Windows diagnostic summary source or phase count is invalid.'
+          }
+          if ($summary.phases | Where-Object { $_.PSObject.Properties.Name -contains 'logPath' }) {
+            throw 'Windows diagnostic summary contains a private log path.'
+          }
+          $diagnosticStatus = 'classified'
+          if ($summary.PSObject.Properties.Name -contains 'diagnosticStatus') { $diagnosticStatus = $summary.diagnosticStatus }
+          Write-Output "windows_diagnostic_summary=available source=$($summary.sourceSha) phases=$($summary.phases.Count) status=$diagnosticStatus"
 
       - name: Upload sanitized Windows build diagnostics only
         if: always() && steps.windows_build.outcome != 'skipped'
