@@ -793,8 +793,10 @@ jobs:
           preview_log="$RUNNER_TEMP/vite-preview.log"
           proxy_log="$RUNNER_TEMP/local-cypress-proxy.log"
           cypress_log="$RUNNER_TEMP/cypress-private.log"
+          cypress_junit_dir="$RUNNER_TEMP/cypress-junit-private"
           state_file="$RUNNER_TEMP/cypress-state.json"
           summary_file="$RUNNER_TEMP/cypress-diagnostic-summary.json"
+          mkdir -m 700 "$cypress_junit_dir"
           redaction_succeeded=false
           preview_port_was_free=true
           proxy_port_was_free=true
@@ -853,7 +855,9 @@ jobs:
             cypress_started=true
             if npx cypress run --spec 'cypress/e2e/scrolitha_workflows.cy.ts,cypress/e2e/composer_drafts.cy.ts' \
               --config-file cypress.config.ts \
-              --config baseUrl=http://127.0.0.1:4173 >"$cypress_log" 2>&1; then
+              --config baseUrl=http://127.0.0.1:4173 \
+              --reporter junit \
+              --reporter-options "mochaFile=$cypress_junit_dir/cypress-[hash].xml,toConsole=false" >"$cypress_log" 2>&1; then
               cypress_exit_code=0
             else
               cypress_exit_code=$?
@@ -874,12 +878,14 @@ jobs:
           printf '{"workingDirectoryMatchesWorkspace":%s,"previewExitCode":%s,"previewHttpStatus":"%s","previewAlive":%s,"distIndexPresent":%s,"previewConfigPresent":%s,"previewPortWasFree":%s,"readinessMs":%s,"proxyExitCode":%s,"proxyHttpStatus":"%s","proxyAlive":%s,"cypressStarted":%s,"cypressExitCode":%s}\n' \
             "$workdir_matches" "$preview_exit_code" "$preview_status" "$preview_alive" "$dist_index_present" "$preview_config_present" "$preview_port_was_free" "$((60 - (deadline - SECONDS)))" "$proxy_exit_code" "$proxy_status" "$proxy_alive" "$cypress_started" "$cypress_exit_code" > "$state_file"
           set +e
-          node scripts/cypress-diagnostic-summary.mjs "$state_file" "$preview_log" "$proxy_log" "$cypress_log" "$summary_file"
+          node scripts/cypress-diagnostic-summary.mjs "$state_file" "$preview_log" "$proxy_log" "$cypress_junit_dir" "$summary_file"
           summary_exit=$?
           set -e
-          if [[ -s "$summary_file" ]] && node -e 'const s=require(process.argv[1]); if (s.schemaVersion!==1 || !["pass","fail"].includes(s.decision) || !s.preview?.classification || !s.proxy?.classification || !s.cypress?.classification) process.exit(1)' "$summary_file"; then
+          if [[ -s "$summary_file" ]] && node -e 'const s=require(process.argv[1]); const validIds=new Set(["scrolitha.open-widget","scrolitha.create-gig","scrolitha.upload-file","scrolitha.generate-brief","scrolitha.history","scrolitha.admin-tab","scrolitha.admin-policy","scrolitha.admin-confirmed-action","scrolitha.admin-scope-denial","scrolitha.admin-audit-analytics","composer.save-reload-discard","composer.account-isolation","composer.invalid-draft-rejection"]); const validKinds=new Set(["assertion","exception","timeout","network","test-failure"]); const counts=[s.cypress?.passed,s.cypress?.failed,s.cypress?.pending]; const expected=s.cypress?.reportStatus==="complete"?13:0; if (s.schemaVersion!==2 || !["pass","fail"].includes(s.decision) || !s.preview?.classification || !s.proxy?.classification || !s.cypress?.classification || !["complete","invalid","not-started"].includes(s.cypress.reportStatus) || !Array.isArray(s.cypress.failedTests) || s.cypress.failedTests.some(t=>!validIds.has(t.id)||!validKinds.has(t.kind)) || counts.some(n=>!Number.isSafeInteger(n)||n<0) || counts.reduce((a,n)=>a+n,0)!==expected) process.exit(1)' "$summary_file"; then
             redaction_succeeded=true
             rm -f "$preview_log" "$proxy_log" "$cypress_log"
+            rm -f "$cypress_junit_dir"/*.xml
+            rmdir "$cypress_junit_dir"
             echo 'cypress_diagnostic_redaction=pass'
           else
             echo 'cypress_diagnostic_redaction=fail; raw logs remain private in runner temp until disposal' >&2

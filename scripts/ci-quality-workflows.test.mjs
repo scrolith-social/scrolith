@@ -304,7 +304,14 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
     'a failing Cypress process must not exit the shell before sanitized diagnostics are written');
   assert.ok(cypressStep.indexOf('if npx cypress run') < cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs'));
   assert.ok(/scrolitha_workflows\.cy\.ts,cypress\/e2e\/composer_drafts\.cy\.ts/.test(cypressStep), 'the current and new browser specs both run');
-  assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'), 'post-redaction raw log deletion occurs after summary generation');
+  assert.match(cypressStep, /--reporter junit[\s\S]*--reporter-options "mochaFile=\$cypress_junit_dir\/cypress-\[hash\]\.xml,toConsole=false"/);
+  assert.match(cypressStep, /cypress-diagnostic-summary\.mjs[\s\S]*"\$cypress_junit_dir"/);
+  assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'), 'raw logs are deleted only after redaction');
+  assert.ok(cypressStep.indexOf('redaction_succeeded=true') < cypressStep.indexOf('rm -f "$cypress_junit_dir"/*.xml'), 'private JUnit reports are deleted only after validated redaction');
+  assert.match(cypressStep, /schemaVersion!==2/);
+  assert.match(cypressStep, /reportStatus/);
+  assert.match(cypressStep, /Array\.isArray\(s\.cypress\.failedTests\)/);
+  assert.match(cypressStep, /validIds\.has\(t\.id\)/);
   assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
   assert.ok(!/cat "?\$?(?:preview|proxy|cypress)_log|tee.*(?:preview|proxy|cypress)_log/.test(cypressStep));
   const cypressUpload = remoteValidation.match(/- name: Upload sanitized Cypress startup and test summary only[\s\S]*?(?=\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
@@ -370,6 +377,8 @@ test('Cypress startup diagnostics use actual child exit status and retain only s
   assert.match(cypressStep, /wait "\$proxy_pid" \|\| proxy_exit_code=\$\?/);
   assert.doesNotMatch(cypressStep, /preview_exit_code=1|proxy_exit_code=1/);
   assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'));
+  assert.ok(cypressStep.indexOf('redaction_succeeded=true') < cypressStep.indexOf('rm -f "$cypress_junit_dir"/*.xml'));
+  assert.match(cypressStep, /--reporter junit/);
   assert.match(cypressStep, /if npx cypress run[\s\S]*?else\s+cypress_exit_code=\$\?[\s\S]*?fi/,
     'the shell must capture a nonzero Cypress exit and still create the redacted summary');
   assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
@@ -377,6 +386,9 @@ test('Cypress startup diagnostics use actual child exit status and retain only s
   assert.match(diagnostic, /preview-startup-failure/);
   assert.match(diagnostic, /exitCode !== 0 && httpStatus !== 200/);
   assert.match(diagnostic, /proxy-process-exit/);
+  assert.match(diagnostic, /readCypressJUnitReports/);
+  assert.match(diagnostic, /cypress-report-invalid/);
+  assert.match(diagnostic, /failedTests/);
   assert.doesNotMatch(cypressStep, /cat .*\.log|tee .*\.log|upload-artifact[\s\S]*preview\.log/);
 });
 

@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6,7 +7,23 @@ const allowedClasses = new Set([
   'ready', 'missing-dist-index', 'missing-preview-config', 'port-in-use',
   'vite-config-load-failure', 'dependency-resolution-failure', 'premature-process-exit',
   'preview-startup-failure', 'proxy-upstream-unreachable', 'proxy-process-exit', 'readiness-timeout',
-  'unexpected-working-directory', 'cypress-not-started', 'cypress-tests-failed',
+  'unexpected-working-directory', 'cypress-not-started', 'cypress-tests-failed', 'cypress-report-invalid',
+]);
+
+const knownCypressTests = new Map([
+  ['1) opens Ask Scrolitha widget on member_home', 'scrolitha.open-widget'],
+  ['2) create gig via Scrolitha chat + execute', 'scrolitha.create-gig'],
+  ['3) upload file via Scrolitha flow', 'scrolitha.upload-file'],
+  ['4) generate project brief quick action', 'scrolitha.generate-brief'],
+  ['5) reads Scrolitha history', 'scrolitha.history'],
+  ['6) admin can open Scrolitha module tab', 'scrolitha.admin-tab'],
+  ['7) admin updates Scrolitha policies', 'scrolitha.admin-policy'],
+  ['8) admin approves application via Scrolitha with confirmation', 'scrolitha.admin-confirmed-action'],
+  ['9) permission denied for admin tool from non-admin user', 'scrolitha.admin-scope-denial'],
+  ['10) admin audit and analytics load from Scrolitha tab', 'scrolitha.admin-audit-analytics'],
+  ['saves on close, restores after a full page reload, and deletes the draft on discard', 'composer.save-reload-discard'],
+  ['does not restore another account’s session draft', 'composer.account-isolation'],
+  ['ignores malformed, stale-version, and empty stored values', 'composer.invalid-draft-rejection'],
 ]);
 
 export function normalizeHttpStatus(value) {
@@ -30,14 +47,95 @@ export function classifyPreview({ log = '', exitCode = null, httpStatus = 0, ali
   return { exitCode, httpStatus, alive, distIndexPresent, configPresent, portWasFree, readinessMs, classification };
 }
 
-function parseCounts(log) {
-  const passing = [...log.matchAll(/\b(\d+)\s+passing\b/gi)].map((match) => Number(match[1])).at(-1);
-  const failing = [...log.matchAll(/\b(\d+)\s+failing\b/gi)].map((match) => Number(match[1])).at(-1) ?? 0;
-  const pending = [...log.matchAll(/\b(\d+)\s+pending\b/gi)].map((match) => Number(match[1])).at(-1) ?? 0;
-  return { passed: Number.isSafeInteger(passing) ? passing : 0, failed: failing, pending };
+function decodeXmlAttribute(value) {
+  return value.replace(/&(?:amp|lt|gt|quot|apos);/g, (entity) => ({
+    '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'",
+  })[entity]);
 }
 
-export async function createCypressDiagnosticSummary({ state, previewLog = '', proxyLog = '', cypressLog = '' }) {
+function attributes(source) {
+  const result = {};
+  const pattern = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  for (const match of source.matchAll(pattern)) {
+    if (Object.hasOwn(result, match[1])) throw new Error('duplicate JUnit attribute');
+    result[match[1]] = decodeXmlAttribute(match[2] ?? match[3] ?? '');
+  }
+  if (source.replace(pattern, '').replace(/\s+/g, '').length !== 0) throw new Error('invalid JUnit attributes');
+  return result;
+}
+
+function safeTestId(rawName) {
+  const name = rawName.replace(/\s+/g, ' ').trim();
+  for (const [knownTitle, id] of knownCypressTests) {
+    if (name === knownTitle || name.endsWith(` ${knownTitle}`)) return id;
+  }
+  return null;
+}
+
+function parseJUnitReport(xml) {
+  if (Buffer.byteLength(xml, 'utf8') > 2_000_000 || /<!DOCTYPE|<!ENTITY/i.test(xml)) {
+    throw new Error('JUnit report exceeds limits or contains declarations');
+  }
+  const root = xml.match(/<(testsuite|testsuites)\b([^>]*)>/);
+  if (!root) throw new Error('JUnit report root is missing');
+  const rootAttributes = attributes(root[2]);
+  const declaredTests = Number(rootAttributes.tests);
+  if (!Number.isSafeInteger(declaredTests) || declaredTests < 0) throw new Error('JUnit test count is invalid');
+
+  const cases = [];
+  const casePattern = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase\s*>)/g;
+  for (const match of xml.matchAll(casePattern)) {
+    const attrs = attributes(match[1]);
+    const id = safeTestId(attrs.name ?? '');
+    if (!id) throw new Error('JUnit report contains an unrecognized test identity');
+    const body = match[2] ?? '';
+    const failureTag = body.match(/<(failure|error)\b([^>]*)/);
+    const failed = Boolean(failureTag);
+    const skipped = /<skipped\b/.test(body);
+    const kind = failed
+      ? failureTag[1] === 'error'
+        ? 'exception'
+        : /timeout/i.test(attributes(failureTag[2]).type ?? '')
+          ? 'timeout'
+          : /assert|expect|chai/i.test(attributes(failureTag[2]).type ?? '')
+            ? 'assertion'
+            : /network|socket|http/i.test(attributes(failureTag[2]).type ?? '')
+              ? 'network'
+              : 'test-failure'
+      : skipped ? 'skipped' : null;
+    cases.push({ id, kind });
+  }
+  if (cases.length !== declaredTests || cases.length === 0) throw new Error('JUnit case count does not match its declaration');
+  const actualFailures = cases.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').length;
+  const actualSkipped = cases.filter((testCase) => testCase.kind === 'skipped').length;
+  const declaredFailures = Number(rootAttributes.failures ?? 0) + Number(rootAttributes.errors ?? 0);
+  const declaredSkipped = Number(rootAttributes.skipped ?? 0);
+  if (declaredFailures !== actualFailures || declaredSkipped !== actualSkipped) throw new Error('JUnit outcome counts do not match test cases');
+  return cases;
+}
+
+export async function readCypressJUnitReports(reportDirectory) {
+  const files = (await readdir(reportDirectory, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && /^cypress-[a-f0-9]+\.xml$/i.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  if (files.length !== 2) throw new Error('expected one private JUnit report for each Cypress spec');
+  const groups = [];
+  for (const file of files) groups.push(parseJUnitReport(await readFile(resolve(reportDirectory, file), 'utf8')));
+  const expectedScrolitha = new Set([...knownCypressTests.values()].filter((id) => id.startsWith('scrolitha.')));
+  const expectedComposer = new Set([...knownCypressTests.values()].filter((id) => id.startsWith('composer.')));
+  const groupIds = groups.map((group) => new Set(group.map((testCase) => testCase.id)));
+  const expectedGroups = [expectedScrolitha, expectedComposer];
+  if (!expectedGroups.every((expected) => groupIds.some((actual) => actual.size === expected.size && [...expected].every((id) => actual.has(id))))) {
+    throw new Error('JUnit reports do not match the pinned spec groups');
+  }
+  const tests = groups.flat();
+  if (tests.length !== knownCypressTests.size) throw new Error('JUnit reports do not cover the expected Cypress tests');
+  if (new Set(tests.map((testCase) => testCase.id)).size !== tests.length) throw new Error('JUnit reports contain duplicate test identities');
+  return tests;
+}
+
+export async function createCypressDiagnosticSummary({ state, previewLog = '', proxyLog = '', cypressJUnitReports = null }) {
   const proxyHttpStatus = normalizeHttpStatus(state.proxyHttpStatus);
   const preview = classifyPreview({
     log: previewLog,
@@ -57,14 +155,33 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
       : proxyHttpStatus === 502
       ? 'proxy-upstream-unreachable'
       : 'readiness-timeout';
-  const cypress = parseCounts(cypressLog);
-  const cypressClassification = state.cypressStarted
-    ? cypress.passed > 0 && cypress.failed === 0 && cypress.pending === 0 && state.cypressExitCode === 0
-      ? 'ready'
-      : 'cypress-tests-failed'
-    : 'cypress-not-started';
+  let tests = [];
+  let reportStatus = 'not-started';
+  if (state.cypressStarted) {
+    try {
+      if (!cypressJUnitReports) throw new Error('private JUnit reports were not provided');
+      tests = await readCypressJUnitReports(cypressJUnitReports);
+      reportStatus = 'complete';
+    } catch {
+      reportStatus = 'invalid';
+    }
+  }
+  const cypress = {
+    passed: tests.filter((testCase) => testCase.kind === null).length,
+    failed: tests.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').length,
+    pending: tests.filter((testCase) => testCase.kind === 'skipped').length,
+    reportStatus,
+    failedTests: tests.filter((testCase) => testCase.kind !== null && testCase.kind !== 'skipped').map((testCase) => ({ id: testCase.id, kind: testCase.kind })),
+  };
+  const cypressClassification = !state.cypressStarted
+    ? 'cypress-not-started'
+    : reportStatus !== 'complete'
+      ? 'cypress-report-invalid'
+      : cypress.passed > 0 && cypress.failed === 0 && cypress.pending === 0 && state.cypressExitCode === 0
+        ? 'ready'
+        : 'cypress-tests-failed';
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     workingDirectoryMatchesWorkspace: state.workingDirectoryMatchesWorkspace === true,
     preview,
     proxy: {
@@ -79,6 +196,8 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
       passed: cypress.passed,
       failed: cypress.failed,
       pending: cypress.pending,
+      reportStatus: cypress.reportStatus,
+      failedTests: cypress.failedTests,
       classification: cypressClassification,
     },
     decision: state.workingDirectoryMatchesWorkspace === true && preview.classification === 'ready' && proxyClassification === 'ready' && cypressClassification === 'ready'
@@ -88,9 +207,9 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
 }
 
 async function main() {
-  const [statePath, previewPath, proxyPath, cypressPath, outputPath] = process.argv.slice(2);
-  if (!statePath || !previewPath || !proxyPath || !cypressPath || !outputPath) {
-    throw new Error('usage: cypress-diagnostic-summary.mjs <state.json> <preview.log> <proxy.log> <cypress.log> <summary.json>');
+  const [statePath, previewPath, proxyPath, junitDirectory, outputPath] = process.argv.slice(2);
+  if (!statePath || !previewPath || !proxyPath || !junitDirectory || !outputPath) {
+    throw new Error('usage: cypress-diagnostic-summary.mjs <state.json> <preview.log> <proxy.log> <junit-directory> <summary.json>');
   }
   const read = async (path) => readFile(path, 'utf8').catch(() => '');
   const state = JSON.parse(await readFile(statePath, 'utf8'));
@@ -98,10 +217,10 @@ async function main() {
     state,
     previewLog: await read(previewPath),
     proxyLog: await read(proxyPath),
-    cypressLog: await read(cypressPath),
+    cypressJUnitReports: junitDirectory,
   });
   await writeFile(resolve(outputPath), `${JSON.stringify(summary, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-  console.log(`cypress_diagnostics decision=${summary.decision} preview=${summary.preview.classification} proxy=${summary.proxy.classification} passed=${summary.cypress.passed} failed=${summary.cypress.failed} pending=${summary.cypress.pending}`);
+  console.log(`cypress_diagnostics decision=${summary.decision} preview=${summary.preview.classification} proxy=${summary.proxy.classification} report=${summary.cypress.reportStatus} passed=${summary.cypress.passed} failed=${summary.cypress.failed} pending=${summary.cypress.pending} failed_test_ids=${summary.cypress.failedTests.map((testCase) => `${testCase.id}:${testCase.kind}`).join(',') || 'none'}`);
   if (summary.decision !== 'pass') process.exitCode = 1;
 }
 
