@@ -72,6 +72,16 @@ function safeTestId(rawName) {
   return null;
 }
 
+function classifyCypressFailure(tagName, failureAttributes) {
+  if (tagName === 'error') return 'exception';
+  const signature = `${failureAttributes.type ?? ''} ${failureAttributes.message ?? ''}`;
+  if (/timeout|timed out|retrying after\s+\d+\s*ms/i.test(signature)) return 'timeout';
+  if (/network|socket|ECONN(?:REFUSED|RESET|TIMEOUT)|ERR_(?:NETWORK|CONNECTION)|failed to fetch|connection refused|could not connect/i.test(signature)) return 'network';
+  if (/assert|expect|chai/i.test(failureAttributes.type ?? '') || /\bexpected\b|assertion failed|should have/i.test(failureAttributes.message ?? '')) return 'assertion';
+  if (/exception|error/i.test(failureAttributes.type ?? '') || /uncaught|unhandled exception/i.test(failureAttributes.message ?? '')) return 'exception';
+  return 'test-failure';
+}
+
 function parseJUnitReport(xml) {
   if (Buffer.byteLength(xml, 'utf8') > 2_000_000 || /<!DOCTYPE|<!ENTITY/i.test(xml)) {
     throw new Error('JUnit report exceeds limits or contains declarations');
@@ -93,15 +103,7 @@ function parseJUnitReport(xml) {
     const failed = Boolean(failureTag);
     const skipped = /<skipped\b/.test(body);
     const kind = failed
-      ? failureTag[1] === 'error'
-        ? 'exception'
-        : /timeout/i.test(attributes(failureTag[2]).type ?? '')
-          ? 'timeout'
-          : /assert|expect|chai/i.test(attributes(failureTag[2]).type ?? '')
-            ? 'assertion'
-            : /network|socket|http/i.test(attributes(failureTag[2]).type ?? '')
-              ? 'network'
-              : 'test-failure'
+      ? classifyCypressFailure(failureTag[1], attributes(failureTag[2]))
       : skipped ? 'skipped' : null;
     cases.push({ id, kind });
   }

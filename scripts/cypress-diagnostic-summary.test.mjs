@@ -24,11 +24,11 @@ const composerTitles = [
 ];
 const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 
-async function withJUnitReports({ failed = [], skipped = [] } = {}, run) {
+async function withJUnitReports({ failed = [], skipped = [], failureType = 'AssertionError', failureMessage = 'synthetic failure text password=synthetic-secret bearer=synthetic-token' } = {}, run) {
   const directory = await mkdtemp(join(tmpdir(), 'cypress-junit-test-'));
   const writeReport = async (filename, titles) => {
     const cases = titles.map((title) => {
-      const state = failed.includes(title) ? '<failure type="AssertionError">synthetic failure text password=synthetic-secret bearer=synthetic-token</failure>'
+      const state = failed.includes(title) ? `<failure type="${xml(failureType)}" message="${xml(failureMessage)}">private synthetic failure detail</failure>`
         : skipped.includes(title) ? '<skipped/>' : '';
       return `<testcase classname="synthetic" name="${xml(title)}">${state}</testcase>`;
     }).join('');
@@ -132,6 +132,27 @@ test('summary contains only allowlisted diagnostic fields and excludes raw logs'
     assert.equal(summary.cypress.passed, 12);
     assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: 'assertion' }]);
   });
+});
+
+test('JUnit failure messages produce only fixed diagnostic categories', async () => {
+  const cases = [
+    ['AssertionError', 'Expected synthetic state to be valid password=private-value', 'assertion'],
+    ['CypressError', 'Timed out retrying after 4000ms authorization=private-value', 'timeout'],
+    ['CypressError', 'Request failed with ECONNREFUSED token=private-value', 'network'],
+    ['TypeError', 'Private synthetic exception detail', 'exception'],
+    ['OtherFailure', 'Unclassified synthetic detail', 'test-failure'],
+  ];
+  for (const [failureType, failureMessage, expectedKind] of cases) {
+    await withJUnitReports({ failed: [composerTitles[0]], failureType, failureMessage }, async (reports) => {
+      const summary = await createCypressDiagnosticSummary({
+        state: goodState({ cypressExitCode: 1 }),
+        cypressJUnitReports: reports,
+      });
+      assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: expectedKind }]);
+      const serialized = JSON.stringify(summary);
+      assert.doesNotMatch(serialized, /private-value|private synthetic failure detail|Unclassified synthetic detail|authorization=|token=/i);
+    });
+  }
 });
 
 test('missing, malformed, incomplete, skipped, and unrecognized private reports fail closed', async () => {
