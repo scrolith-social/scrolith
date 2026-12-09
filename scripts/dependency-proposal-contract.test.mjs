@@ -62,6 +62,10 @@ test('hosted validation includes strict install, dependency graph, unsigned pack
 });
 
 test('validation workflow is branch-limited, read-only, credential-free, and uses pinned actions', () => {
+  const contractJob = jobBlock('workflow-contracts');
+  const contractCheckout = contractJob.match(/- name: Checkout source without persisted credentials[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(contractCheckout, /fetch-depth:\s*0/);
+  assert.match(contractCheckout, /persist-credentials:\s*false/);
   assert.match(workflow, /push:[\s\S]*codex\/scrolith-dependency-remote-validation-20261209[\s\S]*codex\/scrolith-ci-quality-remote-validation-20261209/);
   assert.match(workflow, /pull_request:[\s\S]*codex\/scrolith-main-dependency-security-20261208[\s\S]*codex\/scrolith-ci-quality-gates-20261208/);
   assert.doesNotMatch(workflow, /workflow_dispatch|pull_request_target|schedule:/);
