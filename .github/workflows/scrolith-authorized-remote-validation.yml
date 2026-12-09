@@ -997,12 +997,39 @@ jobs:
           }
           $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
           $summaryPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-summary.json'
-          [ordered]@{ schemaVersion = 1; sourceSha = $env:VALIDATION_HEAD_SHA; phases = @($phases) } |
-            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inputPath -Encoding utf8
-          node .\scripts\windows-build-diagnostic-summary.mjs $inputPath $summaryPath
-          if ($LASTEXITCODE -ne 0) { throw 'Safe Windows build diagnostic generation failed; private logs remain on the ephemeral runner.' }
+          $summaryReady = $false
+          $inputReady = $false
+          $summaryFallback = $false
+          try {
+            [ordered]@{ schemaVersion = 1; sourceSha = $env:VALIDATION_HEAD_SHA; phases = @($phases) } |
+              ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inputPath -Encoding utf8
+            $inputReady = $true
+            node .\scripts\windows-build-diagnostic-summary.mjs $inputPath $summaryPath
+            $summaryExitCode = $LASTEXITCODE
+            $summaryReady = ($summaryExitCode -eq 0) -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)
+          } catch {
+            $summaryReady = $false
+          }
+
+          if (-not $summaryReady) {
+            if ($inputReady) {
+              node .\scripts\windows-build-diagnostic-summary.mjs --fallback $inputPath $summaryPath
+              $fallbackExitCode = $LASTEXITCODE
+              $summaryFallback = ($fallbackExitCode -eq 0) -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)
+            }
+            $summaryReady = $summaryFallback
+          }
+
+          if (-not $summaryReady) {
+            throw 'Safe Windows diagnostic summary and status-only fallback are unavailable; private logs remain on the ephemeral runner.'
+          }
+          if ($summaryFallback) {
+            if ($inputReady) { Remove-Item -LiteralPath $inputPath -Force }
+            throw 'Safe Windows diagnostic summary generation failed; the unclassified fallback is uploaded and private logs remain on the ephemeral runner.'
+          }
+
           Remove-Item -LiteralPath $logDirectory -Recurse -Force
-          Remove-Item -LiteralPath $inputPath -Force
+          if ($inputReady) { Remove-Item -LiteralPath $inputPath -Force }
           if ($failed) { throw 'One or more unsigned Windows packaging phases failed; see the sanitized diagnostic artifact.' }
 
       - name: Upload sanitized Windows build diagnostics only
@@ -1011,7 +1038,7 @@ jobs:
         with:
           name: sanitized-windows-build-diagnostics-${{ github.run_id }}
           path: ${{ runner.temp }}/windows-build-diagnostic-summary.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
       - name: Verify unsigned package outputs and run the packaged app against loopback only

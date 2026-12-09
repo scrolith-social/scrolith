@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { summarizeWindowsBuild } from './windows-build-diagnostic-summary.mjs';
+import { fallbackWindowsBuildSummary, summarizeWindowsBuild } from './windows-build-diagnostic-summary.mjs';
 
 test('Windows build diagnostics keep only fixed phase status and safe classifications', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'windows-build-log-test-'));
@@ -68,6 +70,61 @@ test('Windows build diagnostics do not infer a cause from a failed command name 
     });
     assert.deepEqual(summary.phases[1].classifications, ['unclassified']);
     assert.doesNotMatch(JSON.stringify(summary), /synthetic-unclassified-failure|private\.log/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('Windows diagnostic fallback preserves source-bound phase status without raw paths or inferred causes', () => {
+  const privateMarker = 'password=private-value token=private-token';
+  const summary = fallbackWindowsBuildSummary({
+    schemaVersion: 1,
+    sourceSha: 'C'.repeat(40),
+    phases: [
+      { name: 'native-rebuild', exitCode: 0, logPath: `C:\\private\\${privateMarker}.log` },
+      { name: 'nsis-package', exitCode: 1, logPath: `C:\\private\\${privateMarker}.log` },
+      { name: 'portable-package', exitCode: null, logPath: `C:\\private\\${privateMarker}.log` },
+    ],
+  });
+  assert.deepEqual(summary, {
+    schemaVersion: 1,
+    sourceSha: 'c'.repeat(40),
+    overall: 'failed',
+    diagnosticStatus: 'fallback_unclassified',
+    phases: [
+      { name: 'native-rebuild', status: 'passed', exitCode: 0, classifications: [] },
+      { name: 'nsis-package', status: 'failed', exitCode: 1, classifications: ['unclassified'] },
+      { name: 'portable-package', status: 'not-run', exitCode: null, classifications: ['not-run'] },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(summary), /private-value|private-token|C:\\\\private/);
+  assert.throws(() => fallbackWindowsBuildSummary({ schemaVersion: 1, sourceSha: 'invalid', phases: [] }), /invalid diagnostic input/);
+});
+
+test('Windows diagnostic fallback CLI writes only the validated unclassified summary', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'windows-build-fallback-cli-'));
+  try {
+    const inputPath = join(directory, 'input.json');
+    const outputPath = join(directory, 'summary.json');
+    const privateMarker = 'password=private-value';
+    await writeFile(inputPath, JSON.stringify({
+      schemaVersion: 1,
+      sourceSha: 'D'.repeat(40),
+      phases: [
+        { name: 'native-rebuild', exitCode: 0, logPath: join(directory, `${privateMarker}.log`) },
+        { name: 'nsis-package', exitCode: 1, logPath: join(directory, `${privateMarker}.log`) },
+        { name: 'portable-package', exitCode: null, logPath: join(directory, `${privateMarker}.log`) },
+      ],
+    }));
+    const stdout = execFileSync(process.execPath, [
+      fileURLToPath(new URL('./windows-build-diagnostic-summary.mjs', import.meta.url)),
+      '--fallback', inputPath, outputPath,
+    ], { encoding: 'utf8' });
+    const summary = JSON.parse(await readFile(outputPath, 'utf8'));
+    assert.equal(summary.diagnosticStatus, 'fallback_unclassified');
+    assert.equal(summary.sourceSha, 'd'.repeat(40));
+    assert.deepEqual(summary.phases.map((phase) => phase.classifications), [[], ['unclassified'], ['not-run']]);
+    assert.doesNotMatch(`${stdout}${JSON.stringify(summary)}`, /private-value|password=|\.log/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

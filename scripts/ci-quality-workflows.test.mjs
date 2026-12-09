@@ -337,6 +337,11 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(windowsBuild, /id: windows_build/);
   assert.match(windowsBuild, /\*> \$logPath/);
   assert.match(windowsBuild, /windows-build-diagnostic-summary\.mjs/);
+  assert.match(windowsBuild, /--fallback \$inputPath \$summaryPath/);
+  assert.match(windowsBuild, /diagnostic summary and status-only fallback are unavailable/);
+  assert.match(windowsBuild, /the unclassified fallback is uploaded and private logs remain on the ephemeral runner/);
+  assert.ok(windowsBuild.indexOf('if ($summaryFallback)') < windowsBuild.indexOf('Remove-Item -LiteralPath $logDirectory'),
+    'fallback diagnostics retain private raw logs until runner disposal');
   assert.ok(windowsBuild.indexOf('windows-build-diagnostic-summary.mjs') < windowsBuild.indexOf('Remove-Item -LiteralPath $logDirectory'),
     'private build logs are removed only after the safe summary is generated');
   assert.ok(windowsBuild.indexOf('Remove-Item -LiteralPath $logDirectory') < windowsBuild.indexOf('if ($failed) { throw'),
@@ -344,6 +349,7 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   const windowsDiagnosticsUpload = windows.match(/- name: Upload sanitized Windows build diagnostics only[\s\S]*?(?=\n      - name:|\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
   assert.match(windowsDiagnosticsUpload, /if: always\(\) && steps\.windows_build\.outcome != 'skipped'/);
   assert.match(windowsDiagnosticsUpload, /windows-build-diagnostic-summary\.json/);
+  assert.match(windowsDiagnosticsUpload, /if-no-files-found: error/);
   assert.match(windowsDiagnosticsUpload, /retention-days: 7/);
   assert.doesNotMatch(windowsDiagnosticsUpload, /windows-build-private|\.log/);
   const windowsDiagnostics = await load('./windows-build-diagnostic-summary.mjs');
@@ -351,6 +357,8 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(windowsDiagnostics, /allowedPhases/);
   assert.match(windowsDiagnostics, /safeClassifications/);
   assert.match(windowsDiagnostics, /unclassified/);
+  assert.match(windowsDiagnostics, /fallbackWindowsBuildSummary/);
+  assert.match(windowsDiagnostics, /fallback_unclassified/);
 
   const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
   assert.match(android, /uses: actions\/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6\.3\.0/);

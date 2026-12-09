@@ -53,17 +53,35 @@ export async function summarizeWindowsBuild(input) {
   };
 }
 
+export function fallbackWindowsBuildSummary(input) {
+  const validated = validateInput(input);
+  return {
+    schemaVersion: 1,
+    sourceSha: validated.sourceSha.toLowerCase(),
+    overall: 'failed',
+    diagnosticStatus: 'fallback_unclassified',
+    phases: validated.phases.map((phase) => ({
+      name: phase.name,
+      status: phase.exitCode === null ? 'not-run' : phase.exitCode === 0 ? 'passed' : 'failed',
+      exitCode: phase.exitCode,
+      classifications: phase.exitCode === null ? ['not-run'] : phase.exitCode === 0 ? [] : ['unclassified'],
+    })),
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [, , inputPath, outputPath] = process.argv;
+  const fallback = process.argv[2] === '--fallback';
+  const inputPath = process.argv[fallback ? 3 : 2];
+  const outputPath = process.argv[fallback ? 4 : 3];
   if (!inputPath || !outputPath) {
-    console.error('usage: windows-build-diagnostic-summary.mjs <private-input.json> <safe-output.json>');
+    console.error('usage: windows-build-diagnostic-summary.mjs [--fallback] <private-input.json> <safe-output.json>');
     process.exitCode = 2;
   } else {
     try {
       const input = JSON.parse(await readFile(inputPath, 'utf8'));
-      const summary = await summarizeWindowsBuild(input);
+      const summary = fallback ? fallbackWindowsBuildSummary(input) : await summarizeWindowsBuild(input);
       await writeFile(outputPath, `${JSON.stringify(summary, null, 2)}\n`, { flag: 'wx' });
-      console.log(`windows_build_diagnostic=pass source=${summary.sourceSha} overall=${summary.overall} phases=${summary.phases.length}`);
+      console.log(`windows_build_diagnostic=${fallback ? 'fallback' : 'pass'} source=${summary.sourceSha} overall=${summary.overall} phases=${summary.phases.length}`);
       for (const phase of summary.phases) {
         console.log(`windows_build_phase=${phase.name} status=${phase.status} exit_code=${phase.exitCode ?? 'not-run'} classification=${phase.classifications.join(',') || 'none'}`);
       }
