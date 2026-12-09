@@ -153,6 +153,17 @@ test('Jest accepts only exact source-bound guarded suites and pending test ident
   const alteredStatus = structuredClone(guard);
   alteredStatus.jest.testResults[0].assertionResults[0].status = 'passed';
   assert.equal((await run(alteredStatus, 'jest-guards')).status, 1, 'guarded suite execution cannot be misreported as an expected skip');
+  const unexpectedSuiteStatus = structuredClone(guard);
+  unexpectedSuiteStatus.jest.testResults[0].status = 'passed';
+  const safeSuiteStatus = await run(unexpectedSuiteStatus, 'jest-guards');
+  assert.equal(safeSuiteStatus.status, 1);
+  assert.match(safeSuiteStatus.stderr, /reason=suite-status observed_status=passed/);
+  const unrecognizedSuiteStatus = structuredClone(guard);
+  unrecognizedSuiteStatus.jest.testResults[0].status = 'synthetic-secret-marker';
+  const safeUnknownStatus = await run(unrecognizedSuiteStatus, 'jest-guards');
+  assert.equal(safeUnknownStatus.status, 1);
+  assert.match(safeUnknownStatus.stderr, /reason=suite-status observed_status=other/);
+  assert.doesNotMatch(`${safeUnknownStatus.stdout}${safeUnknownStatus.stderr}`, /synthetic-secret-marker/);
   const alteredSource = structuredClone(guard);
   alteredSource.source.rootSha = '0'.repeat(40);
   assert.equal((await run(alteredSource, 'jest-guards')).status, 1, 'guard baseline is bound to exact candidate SHA');

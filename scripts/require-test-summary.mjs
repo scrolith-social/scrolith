@@ -47,6 +47,12 @@ async function readJson(path, description) {
 }
 
 const safeCount = (value) => Number.isSafeInteger(value) && value >= 0;
+const allowedJestSuiteStatuses = new Set(['pending', 'passed', 'failed', 'skipped', 'todo', 'missing', 'other']);
+
+function safeJestSuiteStatus(value) {
+  if (typeof value !== 'string') return 'missing';
+  return allowedJestSuiteStatuses.has(value) ? value : 'other';
+}
 
 function validateGuardReport(bound) {
   if (bound?.schemaVersion !== 1) return { error: 'schema-version' };
@@ -73,7 +79,9 @@ function validateGuardReport(bound) {
     seen.add(match);
     const contract = reviewedGuardSuites.get(match);
     const assertions = result.assertionResults;
-    if (result.status !== 'pending') return { error: 'suite-status' };
+    if (result.status !== 'pending') {
+      return { error: 'suite-status', observedStatus: safeJestSuiteStatus(result.status) };
+    }
     if (!Array.isArray(assertions)) return { error: 'assertion-list' };
     if (assertions.length !== contract.tests.length) return { error: 'assertion-count' };
     for (let index = 0; index < contract.tests.length; index += 1) {
@@ -164,7 +172,10 @@ if (format === 'node') {
 } else if (format === 'jest-guards') {
   const bound = await readJson(reportPath, 'source-bound Jest guarded-suite report');
   const guard = validateGuardReport(bound);
-  if (guard.error) fail(`guard baseline is invalid reason=${guard.error}`);
+  if (guard.error) {
+    const statusDetail = guard.observedStatus ? ` observed_status=${guard.observedStatus}` : '';
+    fail(`guard baseline is invalid reason=${guard.error}${statusDetail}`);
+  }
   console.log(`jest_guard_disposition suites=${guard.suites} pending_tests=${guard.tests} approval_marker=unset decision=reviewed-guarded-skip`);
 } else {
   const output = await readFile(reportPath, 'utf8').catch(() => fail('captured Jest output is missing or unreadable'));

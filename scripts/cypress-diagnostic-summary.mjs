@@ -53,6 +53,10 @@ function decodeXmlAttribute(value) {
   })[entity]);
 }
 
+function decodeXmlText(value) {
+  return decodeXmlAttribute(value.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
 function attributes(source) {
   const result = {};
   const pattern = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
@@ -72,10 +76,10 @@ function safeTestId(rawName) {
   return null;
 }
 
-function classifyCypressFailure(tagName, failureAttributes) {
+function classifyCypressFailure(tagName, failureAttributes, safeBodyText = '') {
   const type = failureAttributes.type ?? '';
   const message = failureAttributes.message ?? '';
-  const signature = `${type} ${message}`;
+  const signature = `${type} ${message} ${safeBodyText}`;
   if (/timeout|timed out|retrying after\s+\d+\s*ms/i.test(signature)) return 'timeout';
   if (/network|socket|ECONN(?:REFUSED|RESET|TIMEOUT)|ERR_(?:NETWORK|CONNECTION)|failed to fetch|connection refused|could not connect/i.test(signature)) return 'network';
   if (/assert|expect|chai/i.test(type) || /\bexpected\b|assertion failed|should have/i.test(message)) return 'assertion';
@@ -91,10 +95,13 @@ function classifyCypressFailure(tagName, failureAttributes) {
 }
 
 function safeFailureLocation(value) {
-  const match = value.match(/((?:src|cypress)[/\\][A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)*\.(?:ts|tsx|js|jsx)):(\d+)(?::\d+)?/i);
-  if (!match) return null;
-  const path = match[1].replaceAll('\\', '/');
-  return `${path}:${match[2]}`;
+  const pattern = /((?:src|cypress)[/\\][A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)*\.(?:ts|tsx|js|jsx)):(\d+)(?::\d+)?/gi;
+  for (const match of value.matchAll(pattern)) {
+    const path = match[1].replaceAll('\\', '/');
+    if (!path.startsWith('src/') && !path.startsWith('cypress/e2e/')) continue;
+    return `${path}:${match[2]}`;
+  }
+  return null;
 }
 
 function parseJUnitReport(xml) {
@@ -118,10 +125,11 @@ function parseJUnitReport(xml) {
     const failed = Boolean(failureTag);
     const skipped = /<skipped\b/.test(body);
     const failureAttributes = failed ? attributes(failureTag[2]) : {};
+    const failureBodyText = failed ? decodeXmlText(body.replace(/^.*?<(?:failure|error)\b[^>]*>/s, '').replace(/<\/(?:failure|error)\s*>[\s\S]*$/i, '')) : '';
     const kind = failed
-      ? classifyCypressFailure(failureTag[1], failureAttributes)
+      ? classifyCypressFailure(failureTag[1], failureAttributes, failureBodyText)
       : skipped ? 'skipped' : null;
-    const location = failed ? safeFailureLocation(`${failureAttributes.message ?? ''} ${body}`) : null;
+    const location = failed ? safeFailureLocation(`${failureAttributes.message ?? ''} ${failureBodyText}`) : null;
     cases.push({ id, kind, location });
   }
   if (cases.length !== declaredTests || cases.length === 0) throw new Error('JUnit case count does not match its declaration');

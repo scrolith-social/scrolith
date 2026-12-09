@@ -333,6 +333,24 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.ok(/Get-AuthenticodeSignature[\s\S]*NotSigned/.test(windows));
   assert.ok(/windows-desktop-build-manifest\.json/.test(windows));
   assert.ok(!/signingCertificate|CSC_LINK|CSC_KEY_PASSWORD|secrets\./i.test(windows));
+  const windowsBuild = windows.match(/- name: Build unsigned NSIS and portable packages without publishing[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(windowsBuild, /id: windows_build/);
+  assert.match(windowsBuild, /\*> \$logPath/);
+  assert.match(windowsBuild, /windows-build-diagnostic-summary\.mjs/);
+  assert.ok(windowsBuild.indexOf('windows-build-diagnostic-summary.mjs') < windowsBuild.indexOf('Remove-Item -LiteralPath $logDirectory'),
+    'private build logs are removed only after the safe summary is generated');
+  assert.ok(windowsBuild.indexOf('Remove-Item -LiteralPath $logDirectory') < windowsBuild.indexOf('if ($failed) { throw'),
+    'successful redaction occurs before the build failure is returned');
+  const windowsDiagnosticsUpload = windows.match(/- name: Upload sanitized Windows build diagnostics only[\s\S]*?(?=\n      - name:|\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
+  assert.match(windowsDiagnosticsUpload, /if: always\(\) && steps\.windows_build\.outcome != 'skipped'/);
+  assert.match(windowsDiagnosticsUpload, /windows-build-diagnostic-summary\.json/);
+  assert.match(windowsDiagnosticsUpload, /retention-days: 7/);
+  assert.doesNotMatch(windowsDiagnosticsUpload, /windows-build-private|\.log/);
+  const windowsDiagnostics = await load('./windows-build-diagnostic-summary.mjs');
+  assert.match(windowsDiagnostics, /schemaVersion: 1/);
+  assert.match(windowsDiagnostics, /allowedPhases/);
+  assert.match(windowsDiagnostics, /safeClassifications/);
+  assert.match(windowsDiagnostics, /unclassified/);
 
   const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
   assert.match(android, /uses: actions\/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6\.3\.0/);

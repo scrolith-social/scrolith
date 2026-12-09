@@ -33,7 +33,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Record standard runner storage and tool versions
@@ -84,6 +84,7 @@ jobs:
           scripts/bind-runtime-role-guard-report.test.mjs
           scripts/cypress-diagnostic-summary.test.mjs
           scripts/write-validation-provenance.test.mjs
+          scripts/windows-build-diagnostic-summary.test.mjs
           scripts/windows-validation-icon.test.mjs
           scripts/windows-desktop-startup-smoke.test.mjs
           scripts/runner-storage-monitor.test.mjs
@@ -118,7 +119,7 @@ jobs:
       - name: Set up Node.js for provenance
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Record standard runner storage before provenance and artifacts
@@ -215,7 +216,7 @@ jobs:
       - name: Set up Node.js for audit
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Start runner storage sampling
@@ -357,7 +358,7 @@ jobs:
       - name: Set up Node.js for candidate frontend audit
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Start runner storage sampling
@@ -435,7 +436,7 @@ jobs:
       - name: Set up candidate frontend Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Start runner storage sampling
@@ -551,7 +552,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['24.23.0', '26.14.0']
+        node: ['24.24.0', '26.15.0']
     permissions:
       contents: read
     steps:
@@ -756,7 +757,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Start runner storage sampling
@@ -937,7 +938,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           check-latest: false
 
       - name: Start runner storage sampling
@@ -962,19 +963,56 @@ jobs:
           "icon_path=$iconPath" >> $env:GITHUB_OUTPUT
 
       - name: Build unsigned NSIS and portable packages without publishing
+        id: windows_build
         shell: pwsh
         env:
           VITE_BACKEND_URL: https://backend.invalid
           BACKEND_URL: https://backend.invalid
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           $iconPath = '${{ steps.validation-icon.outputs.icon_path }}'
-          & .\node_modules\.bin\electron-rebuild.cmd --force --sequential --types prod,optional --version 45.6.1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:dist:nsis -- --publish never "-c.win.icon=$iconPath"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:dist:portable -- --publish never "-c.win.icon=$iconPath"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $logDirectory = Join-Path $env:RUNNER_TEMP 'windows-build-private'
+          New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+          $phases = [Collections.Generic.List[object]]::new()
+          $failed = $false
+          foreach ($phase in @('native-rebuild', 'nsis-package', 'portable-package')) {
+            $logPath = Join-Path $logDirectory "$phase.log"
+            if ($failed) {
+              $phases.Add([ordered]@{ name = $phase; exitCode = $null; logPath = $logPath })
+              continue
+            }
+            if ($phase -eq 'native-rebuild') {
+              & .\node_modules\.bin\electron-rebuild.cmd --force --sequential --types prod,optional --version 45.6.1 *> $logPath
+            } elseif ($phase -eq 'nsis-package') {
+              npm run desktop:dist:nsis -- --publish never "-c.win.icon=$iconPath" *> $logPath
+            } else {
+              npm run desktop:dist:portable -- --publish never "-c.win.icon=$iconPath" *> $logPath
+            }
+            $phaseExitCode = $LASTEXITCODE
+            $phases.Add([ordered]@{ name = $phase; exitCode = $phaseExitCode; logPath = $logPath })
+            if ($phaseExitCode -ne 0) { $failed = $true }
+          }
+          $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
+          $summaryPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-summary.json'
+          [ordered]@{ schemaVersion = 1; sourceSha = $env:VALIDATION_HEAD_SHA; phases = @($phases) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inputPath -Encoding utf8
+          node .\scripts\windows-build-diagnostic-summary.mjs $inputPath $summaryPath
+          if ($LASTEXITCODE -ne 0) { throw 'Safe Windows build diagnostic generation failed; private logs remain on the ephemeral runner.' }
+          Remove-Item -LiteralPath $logDirectory -Recurse -Force
+          Remove-Item -LiteralPath $inputPath -Force
+          if ($failed) { throw 'One or more unsigned Windows packaging phases failed; see the sanitized diagnostic artifact.' }
+
+      - name: Upload sanitized Windows build diagnostics only
+        if: always() && steps.windows_build.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitized-windows-build-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/windows-build-diagnostic-summary.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Verify unsigned package outputs and run the packaged app against loopback only
         shell: pwsh

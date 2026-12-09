@@ -24,11 +24,11 @@ const composerTitles = [
 ];
 const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 
-async function withJUnitReports({ failed = [], skipped = [], failureType = 'AssertionError', failureMessage = 'synthetic failure text password=synthetic-secret bearer=synthetic-token' } = {}, run) {
+async function withJUnitReports({ failed = [], skipped = [], failureType = 'AssertionError', failureMessage = 'synthetic failure text password=synthetic-secret bearer=synthetic-token', failureBody = 'private synthetic failure detail' } = {}, run) {
   const directory = await mkdtemp(join(tmpdir(), 'cypress-junit-test-'));
   const writeReport = async (filename, titles) => {
     const cases = titles.map((title) => {
-      const state = failed.includes(title) ? `<failure type="${xml(failureType)}" message="${xml(failureMessage)}">private synthetic failure detail</failure>`
+      const state = failed.includes(title) ? `<failure type="${xml(failureType)}" message="${xml(failureMessage)}">${xml(failureBody)}</failure>`
         : skipped.includes(title) ? '<skipped/>' : '';
       return `<testcase classname="synthetic" name="${xml(title)}">${state}</testcase>`;
     }).join('');
@@ -154,6 +154,41 @@ test('JUnit failure messages produce only fixed diagnostic categories', async ()
       assert.doesNotMatch(serialized, /private-value|private synthetic failure detail|Unclassified synthetic detail|authorization=|token=|synthetic-secret|data-testid/i);
     });
   }
+});
+
+test('JUnit failure bodies add fixed categories and prefer application locations over Cypress runner frames', async () => {
+  const privateMarkers = 'password=body-secret token=body-token authorization=Bearer-body-secret';
+  await withJUnitReports({
+    failed: [composerTitles[0]],
+    failureType: 'CypressError',
+    failureMessage: 'CypressError',
+    failureBody: `Request failed with ECONNREFUSED ${privateMarkers} at cypress/runner/cypress_runner.js:132830:4 at src/components/composer/composerDraftStore.ts:87:9`,
+  }, async (reports) => {
+    const summary = await createCypressDiagnosticSummary({
+      state: goodState({ cypressExitCode: 1 }),
+      cypressJUnitReports: reports,
+    });
+    assert.deepEqual(summary.cypress.failedTests, [{
+      id: 'composer.save-reload-discard',
+      kind: 'network',
+      location: 'src/components/composer/composerDraftStore.ts:87',
+    }]);
+    assert.doesNotMatch(JSON.stringify(summary), /body-secret|body-token|Bearer-body-secret|cypress_runner/);
+  });
+
+  await withJUnitReports({
+    failed: [composerTitles[1]],
+    failureType: 'CypressError',
+    failureMessage: 'CypressError',
+    failureBody: `Timed out retrying after 5000ms ${privateMarkers}`,
+  }, async (reports) => {
+    const summary = await createCypressDiagnosticSummary({
+      state: goodState({ cypressExitCode: 1 }),
+      cypressJUnitReports: reports,
+    });
+    assert.equal(summary.cypress.failedTests[0].kind, 'timeout');
+    assert.doesNotMatch(JSON.stringify(summary), /body-secret|body-token|Bearer-body-secret/);
+  });
 });
 
 test('failure summaries retain only an allowlisted source path and line', async () => {
