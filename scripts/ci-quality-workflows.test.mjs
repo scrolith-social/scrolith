@@ -259,6 +259,17 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(remoteValidation, /node scripts\/probe-loopback-redis\.mjs --host 127\.0\.0\.1 --port 56379/);
   assert.doesNotMatch(remoteValidation, /redis-cli -h 127\.0\.0\.1/);
   const backendDisposable = jobBlock(remoteValidation, 'backend-disposable-validation');
+  const prismaGenerate = backendDisposable.match(/- name: Generate Prisma client before backend test imports[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(prismaGenerate, /working-directory: test-dependencies\/candidate-integration\/geezle-backend/);
+  assert.match(prismaGenerate, /run: npx prisma generate/);
+  assert.match(prismaGenerate, /DATABASE_URL: postgresql:\/\/scrolith_test:local_test_password@127\.0\.0\.1:5432\/scrolith_test/);
+  assert.doesNotMatch(prismaGenerate, /(?:azure|postgres\.database\.azure\.com|production|secrets\.)/i);
+  assert.ok(
+    backendDisposable.indexOf('Install exact backend dependencies') < backendDisposable.indexOf('Generate Prisma client before backend test imports') &&
+      backendDisposable.indexOf('Generate Prisma client before backend test imports') < backendDisposable.indexOf('Run populated migration, admin authorization, Profile, and financial-history HTTP tests') &&
+      backendDisposable.indexOf('Generate Prisma client before backend test imports') < backendDisposable.indexOf('Capture exact guarded runtime-role suite disposition'),
+    'Prisma client generation runs after installation and before every backend test that imports it'
+  );
   assert.match(backendDisposable, /127\.0\.0\.1:5432:5432/);
   assert.doesNotMatch(backendDisposable, /55432/);
   const populatedRoleStep = backendDisposable.match(/- name: Run populated migration, admin authorization, Profile, and financial-history HTTP tests on disposable PostgreSQL[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
@@ -278,6 +289,9 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   );
 
   const cypressStep = remoteValidation.match(/- name: Run the isolated local Cypress spec[\s\S]*?(?=\n  windows-desktop-packaging:)/)?.[0] ?? '';
+  assert.match(cypressStep, /VITE_BACKEND_URL: http:\/\/127\.0\.0\.1:4173/);
+  assert.match(cypressStep, /BACKEND_URL: http:\/\/127\.0\.0\.1:4173/);
+  assert.doesNotMatch(cypressStep, /https:\/\/backend\.invalid|\$\{\{\s*secrets\./);
   assert.match(cypressStep, /curl --connect-timeout 1 --max-time 1 --silent --output \/dev\/null --write-out '%\{http_code\}'/);
   assert.match(cypressStep, /if \[\[ "\$status" =~ \^\[0-9\]\{3\}\$ \]\]; then printf '%s' "\$status"; else printf '000'; fi/);
   assert.match(cypressStep, /previewHttpStatus":"%s"/);
@@ -316,9 +330,10 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(android, /Checkout validation control source for storage sampler[\s\S]*path: workflow-tools[\s\S]*persist-credentials:\s*false/);
   assert.match(android, /node workflow-tools\/scripts\/runner-storage-monitor\.mjs start/);
   assert.match(android, /node workflow-tools\/scripts\/runner-storage-monitor\.mjs stop/);
-  for (const value of ['4443d68e78064dcb03af64f622bb8503bcd8c52b', '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e', 'npm ci --engine-strict', 'npx cap sync android', 'testDebugUnitTest assembleDebug', 'find "$sdk_root/build-tools"', '"$apksigner_path" verify']) {
+  for (const value of ['4443d68e78064dcb03af64f622bb8503bcd8c52b', '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e', 'npm ci --engine-strict', 'npx cap sync android', 'bash ./gradlew testDebugUnitTest assembleDebug --no-daemon', 'find "$sdk_root/build-tools"', '"$apksigner_path" verify']) {
     assert.ok(android.includes(value), `Android candidate validation must include ${value}`);
   }
+  assert.doesNotMatch(android, /run: \.\/gradlew/);
   assert.ok(/debug-signed-android-test-/.test(android));
   assert.ok(/android-debug-build-manifest\.json/.test(android));
   assert.ok(!/bundleRelease|assembleRelease|PLAY_STORE|ANDROID_KEYSTORE|production signing secret/i.test(android));

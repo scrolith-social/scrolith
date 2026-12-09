@@ -784,6 +784,8 @@ jobs:
         shell: bash
         env:
           CYPRESS_apiUrl: http://127.0.0.1:4173/api
+          VITE_BACKEND_URL: http://127.0.0.1:4173
+          BACKEND_URL: http://127.0.0.1:4173
         run: |
           set -uo pipefail
           node ./node_modules/vite/bin/vite.js --version
@@ -1127,6 +1129,13 @@ jobs:
           npm_config_engine_strict: 'true'
         run: npm ci --engine-strict
 
+      - name: Generate Prisma client before backend test imports
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:5432/scrolith_test?schema=public
+        run: npx prisma generate
+
       - name: Add the pinned admin authorization and Profile suites to the disposable runtime-role harness
         shell: bash
         env:
@@ -1373,7 +1382,8 @@ jobs:
 
       - name: Build Android debug tests and debug-signed APK without production signing
         working-directory: mobile/android
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+        shell: bash
+        run: bash ./gradlew testDebugUnitTest assembleDebug --no-daemon
 
       - name: Verify debug APK signature and record artifact digest
         shell: bash
