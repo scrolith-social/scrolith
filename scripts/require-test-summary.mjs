@@ -30,6 +30,8 @@ function validateJestCounts(summary, { allowPending = 0, allowPendingSuites = 0 
   if (
     summary.numTotalTests !== summary.numPassedTests + summary.numFailedTests + summary.numPendingTests + summary.numTodoTests ||
     summary.numTotalTestSuites !== summary.numPassedTestSuites + summary.numFailedTestSuites + summary.numPendingTestSuites ||
+    summary.numTotalTestSuites < 1 ||
+    summary.numPassedTestSuites < 1 ||
     summary.numPassedTests < 1 ||
     summary.numFailedTests !== 0 ||
     summary.numPendingTests !== allowPending ||
@@ -63,6 +65,8 @@ if (format === 'node') {
     if (summary.tests !== summary.pass + summary.fail + summary.cancelled + summary.skipped + summary.todo) {
       fail('Node TAP test totals are inconsistent');
     }
+    // Node's TAP reporter legitimately reports zero suites when tests are top-level.
+    // Require executed and passing tests; suite metadata must still be present and valid.
     if (summary.tests < 1 || summary.pass < 1 || summary.fail || summary.cancelled || summary.skipped || summary.todo) {
       fail('Node TAP output reports no passed tests or contains failed, cancelled, skipped, or todo tests');
     }
