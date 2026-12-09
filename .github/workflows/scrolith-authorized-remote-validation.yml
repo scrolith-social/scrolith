@@ -851,10 +851,13 @@ jobs:
           cypress_exit_code=null
           if [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ && "$proxy_alive" == true && "$preview_alive" == true ]]; then
             cypress_started=true
-            npx cypress run --spec 'cypress/e2e/scrolitha_workflows.cy.ts,cypress/e2e/composer_drafts.cy.ts' \
+            if npx cypress run --spec 'cypress/e2e/scrolitha_workflows.cy.ts,cypress/e2e/composer_drafts.cy.ts' \
               --config-file cypress.config.ts \
-              --config baseUrl=http://127.0.0.1:4173 >"$cypress_log" 2>&1
-            cypress_exit_code=$?
+              --config baseUrl=http://127.0.0.1:4173 >"$cypress_log" 2>&1; then
+              cypress_exit_code=0
+            else
+              cypress_exit_code=$?
+            fi
           else
             : > "$cypress_log"
           fi
@@ -1330,6 +1333,13 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.23.5'
+          check-latest: false
+
+      - name: Set up JDK 17 for the pinned Android Gradle plugin
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
           check-latest: false
 
       - name: Verify mobile source, lockfiles, and exact frontend pin

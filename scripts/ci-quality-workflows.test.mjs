@@ -300,6 +300,9 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4174\//);
   assert.match(cypressStep, /cypress_readiness proxy_http_status=.*preview_http_status=.*proxy_alive=.*preview_alive=/);
   assert.ok(cypressStep.indexOf('cypress_readiness') < cypressStep.indexOf('npx cypress run'));
+  assert.match(cypressStep, /if npx cypress run[\s\S]*?cypress_exit_code=0[\s\S]*?else[\s\S]*?cypress_exit_code=\$\?[\s\S]*?fi/,
+    'a failing Cypress process must not exit the shell before sanitized diagnostics are written');
+  assert.ok(cypressStep.indexOf('if npx cypress run') < cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs'));
   assert.ok(/scrolitha_workflows\.cy\.ts,cypress\/e2e\/composer_drafts\.cy\.ts/.test(cypressStep), 'the current and new browser specs both run');
   assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'), 'post-redaction raw log deletion occurs after summary generation');
   assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
@@ -323,6 +326,9 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.ok(!/signingCertificate|CSC_LINK|CSC_KEY_PASSWORD|secrets\./i.test(windows));
 
   const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
+  assert.match(android, /uses: actions\/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6\.3\.0/);
+  assert.match(android, /distribution: temurin[\s\S]*java-version: '17'/,
+    'AGP 8.13 Android validation must use its supported JDK 17 runtime');
   assert.match(android, /VITE_SCROLITH_ENV: ci/);
   assert.match(android, /VITE_API_URL: http:\/\/127\.0\.0\.1:4173\/api/);
   assert.match(android, /VITE_BACKEND_URL: http:\/\/127\.0\.0\.1:4173\/api/);
@@ -364,6 +370,8 @@ test('Cypress startup diagnostics use actual child exit status and retain only s
   assert.match(cypressStep, /wait "\$proxy_pid" \|\| proxy_exit_code=\$\?/);
   assert.doesNotMatch(cypressStep, /preview_exit_code=1|proxy_exit_code=1/);
   assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'));
+  assert.match(cypressStep, /if npx cypress run[\s\S]*?else\s+cypress_exit_code=\$\?[\s\S]*?fi/,
+    'the shell must capture a nonzero Cypress exit and still create the redacted summary');
   assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
   const diagnostic = await load('./cypress-diagnostic-summary.mjs');
   assert.match(diagnostic, /preview-startup-failure/);
