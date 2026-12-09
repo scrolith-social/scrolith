@@ -1,0 +1,732 @@
+name: Scrolith authorized remote validation
+
+on:
+  push:
+    branches:
+      - codex/scrolith-dependency-remote-validation-20261209
+      - codex/scrolith-ci-quality-remote-validation-20261209
+  pull_request:
+    branches:
+      - codex/scrolith-main-dependency-security-20261208
+      - codex/scrolith-ci-quality-gates-20261208
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrolith-remote-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  workflow-contracts:
+    name: Workflow and validator contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Record standard runner storage and tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP" | tail -n +2 | awk '{print "runner_disk path=" $6 " available_kib=" $4}'
+          node --version
+          npm --version
+
+      - name: Verify branch-specific ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              case "$GITHUB_REF" in
+                refs/heads/codex/scrolith-dependency-remote-validation-20261209)
+                  git merge-base --is-ancestor fcaf022bb12d34e05591bbf37b39273ede2e649a HEAD
+                  ;;
+                refs/heads/codex/scrolith-ci-quality-remote-validation-20261209)
+                  git merge-base --is-ancestor 48443d92a4e5bd7ef5689af0e74121e359c1902f HEAD
+                  ;;
+                *) echo 'unexpected validation push ref' >&2; exit 1 ;;
+              esac
+              ;;
+            pull_request)
+              case "${{ github.event.pull_request.base.ref }}" in
+                codex/scrolith-main-dependency-security-20261208)
+                  git merge-base --is-ancestor fcaf022bb12d34e05591bbf37b39273ede2e649a HEAD
+                  ;;
+                codex/scrolith-ci-quality-gates-20261208)
+                  git merge-base --is-ancestor 48443d92a4e5bd7ef5689af0e74121e359c1902f HEAD
+                  ;;
+                *) echo 'unexpected validation PR base' >&2; exit 1 ;;
+              esac
+              ;;
+            *) echo 'unexpected validation event' >&2; exit 1 ;;
+          esac
+
+      - name: Check audit-runner JavaScript syntax and workflow YAML syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check scripts/run-npm-audit-scopes.mjs
+          ruby -e 'require "yaml"; require "open3"; files = Open3.capture2("git", "ls-files", "-z", ".github/workflows").first.split("\0").select { |file| file.end_with?(".yml", ".yaml") }; abort "no tracked workflow YAML files found" if files.empty?; files.each { |file| YAML.parse_file(file); puts "yaml_syntax=pass file=#{file}" }'
+
+      - name: Run loopback Redis RESP probe tests
+        run: node --test scripts/probe-loopback-redis.test.mjs
+
+      - name: Run CI quality and workflow policy regression suites
+        if: >-
+          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/codex/scrolith-ci-quality-remote-validation-20261209') ||
+              (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'codex/scrolith-ci-quality-gates-20261208') }}
+        run: >-
+          node --test
+          scripts/ci-quality-workflows.test.mjs
+          scripts/ci-secrets-workflow-policy.test.mjs
+          scripts/npm-audit-report.test.mjs
+          scripts/require-test-summary.test.mjs
+          scripts/run-npm-audit-scopes.test.mjs
+          scripts/isolated-cypress-proxy.test.mjs
+
+      - name: Run dependency proposal contract suite
+        if: >-
+          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/codex/scrolith-dependency-remote-validation-20261209') ||
+              (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'codex/scrolith-main-dependency-security-20261208') }}
+        run: node --test scripts/dependency-proposal-contract.test.mjs scripts/npm-audit-report.test.mjs scripts/run-npm-audit-scopes.test.mjs
+
+  root-audits:
+    name: Root full and production dependency audits
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for audit
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Run and retain both root audit reports
+        shell: bash
+        run: node scripts/run-npm-audit-scopes.mjs root "$RUNNER_TEMP/scrolith-root-audits"
+
+      - name: Upload root audit reports on pass or failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-audit-reports-${{ github.run_id }}
+          path: ${{ runner.temp }}/scrolith-root-audits/*.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  candidate-backend-audits:
+    name: Candidate backend and migrator audits
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout validation control source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Set up candidate backend Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.5'
+          check-latest: false
+
+      - name: Verify candidate backend source and lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=test-dependencies/candidate-integration
+          test "$(git -C "$source" rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          git -C "$source" merge-base --is-ancestor eee4fa18f3a84d554aadea5ac0b2073f0dd51efb HEAD
+          git -C "$source" merge-base --is-ancestor c45ae40c8f054abd35c8698f838056be9122663d HEAD
+          test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test -f "$source/geezle-backend/package-lock.json"
+          test -f "$source/geezle-backend/deploy/migrator/package-lock.json"
+
+      - name: Run backend and migrator audit scopes independently
+        shell: bash
+        run: node scripts/run-npm-audit-scopes.mjs candidate-backend "$RUNNER_TEMP/scrolith-backend-audits"
+
+      - name: Upload backend audit reports on pass or failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-backend-audit-reports-${{ github.run_id }}
+          path: ${{ runner.temp }}/scrolith-backend-audits/*.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  candidate-frontend-audits:
+    name: Candidate frontend source-lock audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout validation control source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact candidate source and frontend gitlink
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Set up Node.js for candidate frontend audit
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Verify candidate source and exact frontend gitlink
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=test-dependencies/candidate-integration
+          test "$(git -C "$source" rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test "$(git -C "$source/geezle" rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test -f "$source/geezle/package-lock.json"
+
+      - name: Audit candidate frontend full and production dependency trees
+        shell: bash
+        run: node scripts/run-npm-audit-scopes.mjs candidate-frontend "$RUNNER_TEMP/scrolith-candidate-frontend-audits"
+
+      - name: Upload candidate frontend audit reports on pass or failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-frontend-audit-reports-${{ github.run_id }}
+          path: ${{ runner.temp }}/scrolith-candidate-frontend-audits/*.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  candidate-frontend-artifact:
+    name: Candidate frontend module graph, SBOM, and browser bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Measure standard runner storage before install
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Checkout validation control source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact candidate source and frontend gitlink
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Set up candidate frontend Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Verify source and install exact candidate frontend lockfile
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle
+        env:
+          npm_config_engine_strict: 'true'
+          CYPRESS_INSTALL_BINARY: '0'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          test "$(git -C .. rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          test "$(git -C .. rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test "$(git rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          npm ci --engine-strict
+
+      - name: Record Socket.IO dependency graph and SPDX SBOM
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle
+        run: |
+          set -euo pipefail
+          npm ls socket.io-client engine.io-client ws --all | tee "$RUNNER_TEMP/candidate-frontend-npm-ls.txt"
+          npm explain socket.io-client engine.io-client ws | tee "$RUNNER_TEMP/candidate-frontend-npm-explain.txt"
+          npm sbom --package-lock-only --sbom-format=spdx > "$RUNNER_TEMP/candidate-frontend.spdx.json"
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const sbom = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/candidate-frontend.spdx.json`, 'utf8'));
+          if (sbom.spdxVersion !== 'SPDX-2.3' || !Array.isArray(sbom.packages) || sbom.packages.length < 1) {
+            throw new Error('candidate frontend SBOM is missing or incomplete');
+          }
+          const names = new Set(sbom.packages.map((item) => item.name));
+          for (const required of ['socket.io-client', 'engine.io-client']) {
+            if (!names.has(required)) throw new Error(`candidate frontend SBOM omits ${required}`);
+          }
+          console.log(`candidate_frontend_sbom=SPDX-2.3 packages=${sbom.packages.length} socket_io_client=true engine_io_client=true`);
+          NODE
+
+      - name: Typecheck and build the exact candidate browser bundle
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle
+        env:
+          VITE_SCROLITH_ENV: ci
+          VITE_BACKEND_URL: http://127.0.0.1:4173
+          BACKEND_URL: http://127.0.0.1:4173
+        run: |
+          set -euo pipefail
+          npm run typecheck:production
+          npm run build -- --manifest
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
+          import { join, relative, resolve } from 'node:path';
+          const root = resolve('dist');
+          const files = [];
+          async function walk(dir) {
+            for (const entry of await readdir(dir, { withFileTypes: true })) {
+              const path = join(dir, entry.name);
+              if (entry.isDirectory()) await walk(path);
+              else if (/\.(?:js|css)$/.test(entry.name)) {
+                const bytes = await readFile(path);
+                files.push({ path: relative(root, path).replaceAll('\\', '/'), bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+              }
+            }
+          }
+          await walk(root);
+          const manifestPath = join(root, '.vite', 'manifest.json');
+          const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+          if (!files.some((item) => /(^|\/)realtime-b24c-[^/]+\.js$/.test(item.path))) {
+            throw new Error('built candidate browser assets lack the configured Socket.IO realtime chunk');
+          }
+          if (files.length < 1 || Object.keys(manifest).length < 1) throw new Error('candidate browser build output is empty');
+          const evidence = { source: '4443d68e78064dcb03af64f622bb8503bcd8c52b', frontend: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e', manifest: relative(root, manifestPath), assets: files };
+          await writeFile(`${process.env.RUNNER_TEMP}/candidate-frontend-bundle-manifest.json`, `${JSON.stringify(evidence, null, 2)}\n`);
+          console.log(`candidate_browser_bundle=pass assets=${files.length} realtime_chunk=true manifest_entries=${Object.keys(manifest).length}`);
+          NODE
+
+      - name: Upload candidate frontend SBOM and graph evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-frontend-module-and-sbom-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/candidate-frontend.spdx.json
+            ${{ runner.temp }}/candidate-frontend-npm-ls.txt
+            ${{ runner.temp }}/candidate-frontend-npm-explain.txt
+            ${{ runner.temp }}/candidate-frontend-bundle-manifest.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  frontend-validation:
+    name: Frontend tests and production build (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.23.0', '26.14.0']
+    permissions:
+      contents: read
+    steps:
+      - name: Measure standard runner storage before install
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Checkout exact branch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact candidate backend and mobile test sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Verify candidate integration pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=test-dependencies/candidate-integration
+          test "$(git -C "$source" rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          git -C "$source" merge-base --is-ancestor c45ae40c8f054abd35c8698f838056be9122663d HEAD
+          test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test "$(git -C "$source/geezle" rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test -f "$source/geezle-backend/package.json"
+          test -f "$source/mobile/package.json"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: false
+
+      - name: Install exact lockfile with strict engines
+        env:
+          CYPRESS_INSTALL_BINARY: '0'
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Explain resolved tar dependency and record npm ls result
+        id: dependency-graph
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          ls_report="$RUNNER_TEMP/npm-ls-tar.txt"
+          explain_report="$RUNNER_TEMP/npm-explain-tar.txt"
+          npm ls tar electron-builder app-builder-lib node-gyp --all >"$ls_report" 2>&1
+          ls_exit=$?
+          npm explain tar >"$explain_report" 2>&1
+          explain_exit=$?
+          printf 'npm_ls_exit=%s\nnpm_explain_exit=%s\n' "$ls_exit" "$explain_exit" >> "$GITHUB_OUTPUT"
+          cat "$ls_report"
+          cat "$explain_report"
+          test "$ls_exit" -eq 0 -a "$explain_exit" -eq 0
+
+      - name: Run assets, certification, and mobile unit tests
+        shell: bash
+        env:
+          SCROLITH_TEST_BACKEND_ROOT: ${{ github.workspace }}/test-dependencies/candidate-integration/geezle-backend
+          SCROLITH_TEST_MOBILE_ROOT: ${{ github.workspace }}/test-dependencies/candidate-integration/mobile
+        run: |
+          set -euo pipefail
+          for suite in assets cert mobile; do
+            report="$RUNNER_TEMP/$suite-unit-node.tap"
+            case "$suite" in
+              assets) command='test:assets:unit' ;;
+              cert) command='test:cert:unit' ;;
+              mobile) command='test:mobile:unit' ;;
+            esac
+            npm run "$command" 2>&1 | tee "$report"
+            node scripts/require-test-summary.mjs "$report" node
+            rm -f "$report"
+          done
+
+      - name: Build production frontend with inert backend origin
+        shell: bash
+        env:
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/tsc --noEmit
+          npm run build
+
+      - name: Retain dependency graph evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-graph-node-${{ matrix.node }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/npm-ls-tar.txt
+            ${{ runner.temp }}/npm-explain-tar.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Require dependency graph consistency
+        if: always()
+        shell: bash
+        env:
+          NPM_LS_EXIT: ${{ steps.dependency-graph.outputs.npm_ls_exit }}
+          NPM_EXPLAIN_EXIT: ${{ steps.dependency-graph.outputs.npm_explain_exit }}
+        run: test "$NPM_LS_EXIT" = 0 -a "$NPM_EXPLAIN_EXIT" = 0
+
+  isolated-cypress:
+    name: Credential-free local Cypress smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - name: Measure standard runner storage before install
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Checkout exact branch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Install locked dependencies and Cypress
+        env:
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Build against the loopback-only synthetic proxy
+        env:
+          VITE_BACKEND_URL: http://127.0.0.1:4173
+          BACKEND_URL: http://127.0.0.1:4173
+        run: npm run build
+
+      - name: Run the isolated local Cypress spec
+        shell: bash
+        env:
+          CYPRESS_apiUrl: http://127.0.0.1:4173/api
+        run: |
+          set -euo pipefail
+          preview_log="$RUNNER_TEMP/vite-preview.log"
+          proxy_log="$RUNNER_TEMP/local-cypress-proxy.log"
+          npm run preview -- --host 127.0.0.1 --port 4174 --strictPort >"$preview_log" 2>&1 &
+          preview_pid=$!
+          node scripts/isolated-cypress-proxy.mjs >"$proxy_log" 2>&1 &
+          proxy_pid=$!
+          cleanup() {
+            kill "$proxy_pid" "$preview_pid" 2>/dev/null || true
+            wait "$proxy_pid" "$preview_pid" 2>/dev/null || true
+            rm -f "$preview_log" "$proxy_log"
+          }
+          trap cleanup EXIT
+          http_status() {
+            local status
+            status="$(curl --connect-timeout 1 --max-time 1 --silent --output /dev/null --write-out '%{http_code}' "$1" 2>/dev/null || true)"
+            if [[ "$status" =~ ^[0-9]{3}$ ]]; then printf '%s' "$status"; else printf '000'; fi
+          }
+          deadline=$((SECONDS + 60))
+          proxy_status=000
+          preview_status=000
+          while (( SECONDS < deadline )); do
+            proxy_status="$(http_status http://127.0.0.1:4173/)"
+            preview_status="$(http_status http://127.0.0.1:4174/)"
+            if [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ ]]; then break; fi
+            if ! kill -0 "$proxy_pid" 2>/dev/null || ! kill -0 "$preview_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          proxy_alive=false
+          preview_alive=false
+          kill -0 "$proxy_pid" 2>/dev/null && proxy_alive=true
+          kill -0 "$preview_pid" 2>/dev/null && preview_alive=true
+          printf 'cypress_readiness proxy_http_status=%s preview_http_status=%s proxy_alive=%s preview_alive=%s\n' \
+            "$proxy_status" "$preview_status" "$proxy_alive" "$preview_alive"
+          [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ ]]
+          npx cypress run --spec cypress/e2e/scrolitha_workflows.cy.ts \
+            --config-file cypress.config.ts \
+            --config baseUrl=http://127.0.0.1:4173
+
+  windows-desktop-packaging:
+    name: Unsigned Windows desktop package validation
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Measure standard Windows runner storage before install
+        shell: pwsh
+        run: Get-PSDrive C | Select-Object Name,Free
+
+      - name: Checkout exact branch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Install locked dependencies without Cypress binary
+        env:
+          CYPRESS_INSTALL_BINARY: '0'
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Build unsigned NSIS and portable packages without publishing
+        run: |
+          npm run desktop:dist:nsis -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:dist:portable -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload unsigned desktop artifacts
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-desktop-${{ github.run_id }}
+          path: desktop-dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  backend-disposable-validation:
+    name: Candidate backend tests on disposable PostgreSQL and Redis
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: scrolith_test
+          POSTGRES_PASSWORD: local_test_password
+          POSTGRES_DB: scrolith_test
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U scrolith_test -d scrolith_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 127.0.0.1:56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      NODE_ENV: test
+      APP_RUNTIME: test
+      DISABLE_BACKGROUND_WORKERS: 'true'
+      DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/scrolith_test?schema=public
+      TEST_DB_KIND: local-postgres
+      TEST_DB_PROJECT: local-only
+      TEST_DB_INSTANCE: local-postgres-test
+      TEST_DB_NAME: scrolith_test
+      TEST_DB_PORT: '55432'
+      REDIS_URL: redis://127.0.0.1:56379/0
+      REDIS_TEST_MODE: local
+      REDIS_RATE_LIMIT_FAIL_CLOSED: 'true'
+    steps:
+      - name: Checkout validation control source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned candidate source and frontend gitlink
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Set up backend-compatible Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.5'
+          check-latest: false
+
+      - name: Verify source pins and disposable services
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=test-dependencies/candidate-integration
+          test "$(git -C "$source" rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          git -C "$source" merge-base --is-ancestor eee4fa18f3a84d554aadea5ac0b2073f0dd51efb HEAD
+          git -C "$source" merge-base --is-ancestor c45ae40c8f054abd35c8698f838056be9122663d HEAD
+          test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test "$(git -C "$source/geezle" rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          pg_isready --host 127.0.0.1 --port 55432 --username scrolith_test --dbname scrolith_test
+          node scripts/probe-loopback-redis.mjs --host 127.0.0.1 --port 56379
+
+      - name: Install exact backend dependencies
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        env:
+          npm_config_engine_strict: 'true'
+        run: npm ci --engine-strict
+
+      - name: Validate Prisma schema and prepare disposable database
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: |
+          set -euo pipefail
+          npx prisma validate
+          npm run test:db:prepare
+          npm run test:db:seed
+
+      - name: Run full backend Jest, Node, and production build checks
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: |
+          set -euo pipefail
+          jest_report="$RUNNER_TEMP/candidate-backend-jest.log"
+          node_report="$RUNNER_TEMP/candidate-backend-node.log"
+          trap 'rm -f "$jest_report" "$node_report"' EXIT
+          npm run test:full 2>&1 | tee "$jest_report"
+          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$jest_report" jest
+          npm run test:node 2>&1 | tee "$node_report"
+          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$node_report" node
+          npm run build:prod
+
+  mobile-source-readiness:
+    name: Mobile reproducibility preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Require a committed mobile lockfile and platform project metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          if [ ! -f mobile/package-lock.json ]; then
+            echo 'BLOCKED: candidate mobile/package.json has no committed package-lock.json; exact-source npm ci and reproducible Android/iOS dependency installation are unavailable.' >&2
+            exit 1
+          fi
+          echo 'mobile lockfile present; proceed with separate unsigned platform builds'
