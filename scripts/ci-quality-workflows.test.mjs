@@ -177,14 +177,14 @@ test('backend application validation is explicit, disposable, and bound to revie
   assert.doesNotMatch(backendAudit, /\$\{\{\s*secrets\.|id-token:\s*write|azure\/login|packages:\s*write/);
 });
 
-test('authorized remote validation is limited to the two named branches and uses no credentials or publishing authority', () => {
+test('authorized remote validation is dedicated-branch, read-only, and credential-free', async () => {
   const contractJob = jobBlock(remoteValidation, 'workflow-contracts');
   const contractCheckout = contractJob.match(/- name: Checkout source without persisted credentials[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   assert.match(contractCheckout, /fetch-depth:\s*0/);
   assert.match(contractCheckout, /persist-credentials:\s*false/);
-  assert.match(remoteValidation, /push:[\s\S]*codex\/scrolith-dependency-remote-validation-20261209[\s\S]*codex\/scrolith-ci-quality-remote-validation-20261209/);
-  assert.match(remoteValidation, /pull_request:[\s\S]*codex\/scrolith-main-dependency-security-20261208[\s\S]*codex\/scrolith-ci-quality-gates-20261208/);
-  assert.doesNotMatch(remoteValidation, /pull_request_target|workflow_dispatch|schedule:/);
+  assert.ok(/push:\s*\n\s+branches:\s*\n\s+- codex\/scrolith-remote-validation-combined-20261209/.test(remoteValidation), 'push is limited to the dedicated validation branch');
+  assert.ok(/pull_request:\s*\n\s+branches:\s*\n\s+- main/.test(remoteValidation), 'PR checks target main');
+  assert.ok(!/pull_request_target|workflow_dispatch|schedule:/.test(remoteValidation));
   assert.match(remoteValidation, /permissions:\s*\n  contents:\s*read/);
   assert.doesNotMatch(remoteValidation, /(?:id-token|contents|packages|actions|deployments):\s*write|write-all/);
   assert.doesNotMatch(remoteValidation, /\$\{\{\s*secrets\.|azure\/login|aws-actions|ACTIONS_ID_TOKEN_REQUEST_TOKEN|az acr|docker push/);
@@ -196,12 +196,47 @@ test('authorized remote validation is limited to the two named branches and uses
     assert.match(comment, /^\s+#\s+v\d/, `${action} needs a version comment`);
   }
   assert.match(remoteValidation, /mobile\/package-lock\.json/);
-  assert.match(remoteValidation, /BLOCKED: candidate mobile\/package\.json has no committed package-lock\.json/);
   assert.match(remoteValidation, /require-test-summary\.mjs[\s\S]*jest/);
   assert.match(remoteValidation, /require-test-summary\.mjs[\s\S]*node/);
   assert.match(contractJob, /Open3\.capture2\("git", "ls-files", "-z"/);
   assert.match(contractJob, /abort "no tracked workflow YAML files found"/);
   assert.match(contractJob, /node --test scripts\/probe-loopback-redis\.test\.mjs/);
+  assert.match(contractJob, /scripts\/windows-desktop-startup-smoke\.test\.mjs/);
+  assert.match(contractJob, /scripts\/runner-storage-monitor\.test\.mjs/);
+  for (const name of [
+    'workflow-contracts', 'source-provenance', 'integration-tree-contracts', 'root-audits',
+    'candidate-backend-audits', 'candidate-frontend-audits', 'candidate-frontend-artifact',
+    'frontend-validation', 'isolated-cypress', 'windows-desktop-packaging',
+    'backend-disposable-validation', 'mobile-android-debug-validation', 'ios-platform-availability',
+  ]) {
+    const block = jobBlock(remoteValidation, name);
+    assert.ok(/permissions:\s*\n\s+contents: read/.test(block), `${name} must use read-only contents permission`);
+    assert.ok(!/\$\{\{\s*secrets\.|id-token:\s*write|packages:\s*write|deployments:\s*write/.test(block), `${name} must not receive credentials or privileged tokens`);
+  }
+  assert.ok(!/persist-credentials:\s*true|--if-present/.test(remoteValidation));
+  assert.ok(/node --test[\s\S]*scripts\/windows-desktop-startup-smoke\.test\.mjs[\s\S]*scripts\/runner-storage-monitor\.test\.mjs[\s\S]*scripts\/probe-loopback-redis\.test\.mjs/.test(remoteValidation), 'integration-tree test command covers all workflow contracts');
+  for (const marker of ['before audit installs', 'before backend audit installs', 'before frontend audit install', 'before Cypress install', 'before backend install', 'before mobile builds']) {
+    assert.ok(remoteValidation.includes(marker), `storage measurement is present: ${marker}`);
+  }
+  const storageJobs = [
+    ['root-audits', 'runner-storage-root-audit.json'],
+    ['candidate-backend-audits', 'runner-storage-candidate-backend-audit.json'],
+    ['candidate-frontend-audits', 'runner-storage-candidate-frontend-audit.json'],
+    ['candidate-frontend-artifact', 'runner-storage-candidate-frontend-artifact.json'],
+    ['frontend-validation', 'runner-storage-frontend-validation.json'],
+    ['isolated-cypress', 'runner-storage-cypress-validation.json'],
+    ['windows-desktop-packaging', 'runner-storage-windows-desktop.json'],
+    ['backend-disposable-validation', 'runner-storage-backend-validation.json'],
+    ['mobile-android-debug-validation', 'runner-storage-android-validation.json'],
+  ];
+  for (const [name, report] of storageJobs) {
+    const block = jobBlock(remoteValidation, name);
+    assert.match(block, /runner-storage-monitor\.mjs start/, `${name} starts disk sampling`);
+    assert.match(block, /Stop runner storage sampling[\s\S]*if: always\(\) && steps\.storage_start\.outcome == 'success'/, `${name} stops disk sampling on success or failure`);
+    assert.match(block, /runner-storage-monitor\.mjs stop/, `${name} records disk samples`);
+    assert.match(block, new RegExp(report.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${name} uses a unique report`);
+    assert.match(block, /Upload runner storage measurement[\s\S]*retention-days:\s*7/, `${name} retains only short-lived measurement`);
+  }
   const unitStep = remoteValidation.match(/- name: Run assets, certification, and mobile unit tests[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   for (const script of ['test:assets:unit', 'test:cert:unit', 'test:mobile:unit']) {
     assert.match(unitStep, new RegExp(`command='${script}'`));
@@ -223,6 +258,22 @@ test('authorized remote validation is limited to the two named branches and uses
   assert.doesNotMatch(candidateFrontend, /\$\{\{\s*secrets\.|azure\/login|id-token:\s*write|docker push/);
   assert.match(remoteValidation, /node scripts\/probe-loopback-redis\.mjs --host 127\.0\.0\.1 --port 56379/);
   assert.doesNotMatch(remoteValidation, /redis-cli -h 127\.0\.0\.1/);
+  const backendDisposable = jobBlock(remoteValidation, 'backend-disposable-validation');
+  const populatedRoleStep = backendDisposable.match(/- name: Run populated migration, admin authorization, Profile, and financial-history HTTP tests on disposable PostgreSQL[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(populatedRoleStep, /node scripts\/test-populated-auth-session-upgrade\.mjs/);
+  for (const [key, value] of Object.entries({
+    DATABASE_URL: '127\.0\.0\.1:55432\/scrolith_test',
+    PG_ADMIN_URL: '127\.0\.0\.1:55432\/postgres',
+    TEST_DB_KIND: 'local-disposable',
+    TEST_DB_PROJECT: 'local-only',
+    TEST_DB_INSTANCE: 'local-disposable-postgres-test',
+    SCROLITH_MONEY_MOVEMENT_ENABLED: 'false',
+  })) assert.match(populatedRoleStep, new RegExp(`${key}:.*${value}`), `${key} remains explicitly disposable and fail-closed`);
+  assert.ok(populatedRoleStep.includes('ALLOW_DEV_AUTH_BYPASS:') && populatedRoleStep.includes('ALLOW_DEV_ADMIN_BYPASS:'));
+  assert.ok(
+    backendDisposable.indexOf('node scripts/test-populated-auth-session-upgrade.mjs') < backendDisposable.indexOf('Run full backend Jest, Node, and production build checks'),
+    'populated role route validation executes independently before the full backend aggregate'
+  );
 
   const cypressStep = remoteValidation.match(/- name: Run the isolated local Cypress spec[\s\S]*?(?=\n  windows-desktop-packaging:)/)?.[0] ?? '';
   assert.match(cypressStep, /curl --connect-timeout 1 --max-time 1 --silent --output \/dev\/null --write-out '%\{http_code\}'/);
@@ -231,6 +282,88 @@ test('authorized remote validation is limited to the two named branches and uses
   assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4174\//);
   assert.match(cypressStep, /cypress_readiness proxy_http_status=.*preview_http_status=.*proxy_alive=.*preview_alive=/);
   assert.ok(cypressStep.indexOf('cypress_readiness') < cypressStep.indexOf('npx cypress run'));
-  assert.match(cypressStep, /rm -f "\$preview_log" "\$proxy_log"/);
-  assert.doesNotMatch(cypressStep, /cat "?\$?(?:preview|proxy)_log|tee.*(?:preview|proxy)_log/);
+  assert.ok(/scrolitha_workflows\.cy\.ts,cypress\/e2e\/composer_drafts\.cy\.ts/.test(cypressStep), 'the current and new browser specs both run');
+  assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'), 'post-redaction raw log deletion occurs after summary generation');
+  assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
+  assert.ok(!/cat "?\$?(?:preview|proxy|cypress)_log|tee.*(?:preview|proxy|cypress)_log/.test(cypressStep));
+  const cypressUpload = remoteValidation.match(/- name: Upload sanitized Cypress startup and test summary only[\s\S]*?(?=\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
+  assert.ok(/cypress-diagnostic-summary\.json/.test(cypressUpload));
+  assert.ok(!/preview\.log|proxy\.log|cypress-private\.log/.test(cypressUpload));
+
+  const windows = jobBlock(remoteValidation, 'windows-desktop-packaging');
+  assert.ok(/ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/.test(windows));
+  assert.ok(/CSC_IDENTITY_AUTO_DISCOVERY:\s*'false'/.test(windows));
+  assert.ok(/--publish never/.test(windows));
+  assert.ok(/make-windows-validation-icon\.ps1/.test(windows) && /windows-validation-icon\.mjs validate/.test(windows));
+  assert.ok(/windows-desktop-startup-smoke\.mjs/.test(windows));
+  assert.ok(/Get-AuthenticodeSignature[\s\S]*NotSigned/.test(windows));
+  assert.ok(/windows-desktop-build-manifest\.json/.test(windows));
+  assert.ok(!/signingCertificate|CSC_LINK|CSC_KEY_PASSWORD|secrets\./i.test(windows));
+
+  const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
+  assert.match(android, /Checkout validation control source for storage sampler[\s\S]*path: workflow-tools[\s\S]*persist-credentials:\s*false/);
+  assert.match(android, /node workflow-tools\/scripts\/runner-storage-monitor\.mjs start/);
+  assert.match(android, /node workflow-tools\/scripts\/runner-storage-monitor\.mjs stop/);
+  for (const value of ['4443d68e78064dcb03af64f622bb8503bcd8c52b', '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e', 'npm ci --engine-strict', 'npx cap sync android', 'testDebugUnitTest assembleDebug', 'find "$sdk_root/build-tools"', '"$apksigner_path" verify']) {
+    assert.ok(android.includes(value), `Android candidate validation must include ${value}`);
+  }
+  assert.ok(/debug-signed-android-test-/.test(android));
+  assert.ok(/android-debug-build-manifest\.json/.test(android));
+  assert.ok(!/bundleRelease|assembleRelease|PLAY_STORE|ANDROID_KEYSTORE|production signing secret/i.test(android));
+  const ios = jobBlock(remoteValidation, 'ios-platform-availability');
+  assert.ok(/ios_validation_status=unsupported/.test(ios));
+  assert.ok(/no_committed_ios_project_in_pinned_candidate/.test(ios));
+  assert.ok(!/ios_validation_status=pass/.test(ios));
+  assert.ok(/root-frontend-build-manifest\.json/.test(remoteValidation));
+  assert.ok(/candidate-backend-build-manifest\.json/.test(remoteValidation));
+
+  const desktopSmoke = await load('./windows-desktop-startup-smoke.mjs');
+  assert.ok(/MAP scrolith\.com 127\.0\.0\.1, MAP \* ~NOTFOUND/.test(desktopSmoke));
+  assert.ok(/SCROLITH_DESKTOP_URL: `http:\/\/scrolith\.com:\$\{port\}\//.test(desktopSmoke));
+  assert.ok(/SCROLITH_DISABLE_AUTO_UPDATE: '1'/.test(desktopSmoke));
+  assert.ok(/rootChildren > 0/.test(desktopSmoke) && /scriptCount > 0/.test(desktopSmoke));
+  assert.ok(/localScripts/.test(desktopSmoke) && /localStyles/.test(desktopSmoke));
+  assert.ok(/taskkill\.exe/.test(desktopSmoke));
+  assert.ok(/if \(appStopped\) await rm\(profile/.test(desktopSmoke));
+});
+
+test('Cypress startup diagnostics use actual child exit status and retain only sanitized evidence', async () => {
+  const cypressStep = remoteValidation.match(/- name: Run the isolated local Cypress spec[\s\S]*?(?=\n  windows-desktop-packaging:)/)?.[0] ?? '';
+  assert.match(cypressStep, /node \.\/node_modules\/vite\/bin\/vite\.js --version/);
+  assert.match(cypressStep, /npm ls vite --depth=0/);
+  assert.match(cypressStep, /process_running\(\)/);
+  assert.match(cypressStep, /ps -o stat= -p/);
+  assert.match(cypressStep, /wait "\$preview_pid" \|\| preview_exit_code=\$\?/);
+  assert.match(cypressStep, /wait "\$proxy_pid" \|\| proxy_exit_code=\$\?/);
+  assert.doesNotMatch(cypressStep, /preview_exit_code=1|proxy_exit_code=1/);
+  assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'));
+  assert.ok(/if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/.test(cypressStep));
+  const diagnostic = await load('./cypress-diagnostic-summary.mjs');
+  assert.match(diagnostic, /preview-startup-failure/);
+  assert.match(diagnostic, /exitCode !== 0 && httpStatus !== 200/);
+  assert.match(diagnostic, /proxy-process-exit/);
+  assert.doesNotMatch(cypressStep, /cat .*\.log|tee .*\.log|upload-artifact[\s\S]*preview\.log/);
+});
+
+test('admin authorization, Profile, and financial-history HTTP suites execute under the disposable role harness', async () => {
+  const backendDisposable = jobBlock(remoteValidation, 'backend-disposable-validation');
+  const overlayStep = backendDisposable.match(/- name: Add the pinned admin authorization and Profile suites to the disposable runtime-role harness[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  const roleStep = backendDisposable.match(/- name: Run populated migration, admin authorization, Profile, and financial-history HTTP tests on disposable PostgreSQL[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(overlayStep, /node scripts\/extend-candidate-runtime-role-harness\.mjs/);
+  assert.match(overlayStep, /candidate-integration/);
+  assert.match(overlayStep, /candidate-runtime-role-harness-overlay\.json/);
+  assert.ok(backendDisposable.indexOf('extend-candidate-runtime-role-harness.mjs') < backendDisposable.indexOf('node scripts/test-populated-auth-session-upgrade.mjs'));
+  assert.match(roleStep, /node scripts\/test-populated-auth-session-upgrade\.mjs/);
+  assert.match(roleStep, /ALLOW_DEV_AUTH_BYPASS: 'false'/);
+  assert.match(roleStep, /ALLOW_DEV_ADMIN_BYPASS: 'false'/);
+  assert.match(roleStep, /SCROLITH_MONEY_MOVEMENT_ENABLED: 'false'/);
+  assert.match(backendDisposable, /candidate-runtime-role-harness-overlay\.json/);
+  const helper = await load('./extend-candidate-runtime-role-harness.mjs');
+  assert.match(helper, /EXPECTED_CANDIDATE_INTEGRATION_SHA/);
+  assert.match(helper, /EXPECTED_CANDIDATE_FRONTEND_SHA/);
+  assert.match(helper, /EXPECTED_HARNESS_BLOB_SHA/);
+  assert.match(helper, /EXPECTED_CMS_AUTH_TEST_BLOB_SHA/);
+  assert.match(helper, /profile\.runtime-role\.integration\.test\.ts/);
+  assert.match(helper, /cms\.follow-onboarding\.http\.authorization\.integration\.test\.ts/);
+  assert.match(helper, /applicationSourceChanged: false/);
 });

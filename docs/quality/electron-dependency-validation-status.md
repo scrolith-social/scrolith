@@ -1,25 +1,52 @@
 # Electron dependency remediation validation status
 
-**Status: NO-GO pending isolated GitHub-hosted validation.** This proposal has not been installed or packaged on the workstation. The original local `npm ci` failure remains undiagnosed. No dependency result in this document is presented as a successful build or compatibility test.
+**Release status: NO-GO.** The workstation has not run a full dependency install. Its previous `npm ci` failure is still unexplained; do not infer a cause from that failed attempt. The supported clean install and compatibility checks are assigned to standard GitHub-hosted runners in `.github/workflows/scrolith-authorized-remote-validation.yml`.
 
-## Candidate pins
+## Exact committed candidate graph
 
-- Electron: `^45.6.1`.
-- Cypress: `^15.21.2`.
-- `tar`: exact override `8.1.5`, with the registry tarball URL and SHA-512 integrity value pinned in `package-lock.json`.
+These versions are read from the combined branch's committed `package-lock.json`, not from an installed `node_modules` tree:
 
-These are proposed settings only; dependency installation, graph consistency, and package compatibility have not been validated yet.
+| Package | Locked version | Relevant relationship |
+| --- | ---: | --- |
+| Electron | `45.6.1` | Desktop runtime under test |
+| Cypress | `15.21.2` | Browser test runner |
+| `tar` | `8.1.5` | Root override; registry tarball SHA-512 is recorded in the lockfile |
+| `electron-builder` | `26.18.0` | Latest tag observed in the npm registry during this review |
+| `app-builder-lib` | `26.18.0` | Declares `tar: ^7.5.7` |
+| `node-gyp` | `12.4.0` | Declares `tar: ^7.5.4` |
+| `@electron/rebuild` | `4.2.1` | Declares `node-gyp: ^12.2.0` |
+| `@electron/get` | `5.1.0` | Electron binary download/extraction helper |
+| `@electron-internal/extract-zip` | `1.0.11` | Electron package extraction helper |
+| `unzipper` | `0.12.5` | Locked unzip implementation in the root graph |
 
-The candidate `tar` version addresses GitHub advisory [GHSA-qxp6-2fh7-hvwj](https://github.com/isaacs/node-tar/security/advisories/GHSA-qxp6-2fh7-hvwj), which identifies `8.0.0` through `8.1.4` as affected and `8.1.5` as fixed. The lockfile integrity is taken from the npm registry metadata for that exact version.
+The npm registry also reports `app-builder-lib@26.18.1` with `tar: ^7.5.7`, `node-gyp@13.0.2` with `tar: ^7.5.4`, and latest stable `@electron/rebuild@4.2.1` with `node-gyp: ^12.2.0`. Therefore no compatible stable upstream parent chain that declares tar 8 was **found** in the current upstream metadata. `electron-builder@27.0.0-alpha.17` is prerelease and is not accepted as a production alternative; the native rebuild parent remains unchanged as well.
 
-## Compatibility gate still open
+## Security and compatibility decision
 
-The currently locked stable toolchain has `app-builder-lib` requiring `tar: ^7.5.7`, `node-gyp` requiring `tar: ^7.5.4`, and `@electron/rebuild` requiring `node-gyp: ^12.2.0`. The root project includes native dependencies, so the `node-gyp` extraction path is material. The `tar@8` API has breaking changes; an override alone is not evidence that electron-builder or native-module rebuilding works.
+GitHub's official node-tar advisory [GHSA-qxp6-2fh7-hvwj](https://github.com/isaacs/node-tar/security/advisories/GHSA-qxp6-2fh7-hvwj) lists `8.0.0` through `8.1.4` as affected and `8.1.5` as fixed. The lockfile pins the exact npm tarball and SHA-512 integrity. Other current node-tar advisories and the exact full-tree audit still require review in the hosted audit artifacts.
 
-The hosted validation branch therefore runs strict `npm ci`, `npm ls` and `npm explain`, frontend tests/build, Cypress, and unsigned Windows NSIS/portable packaging. It retains short-lived test evidence. The dependency graph and packaging jobs must pass before this proposal can be approved. If they fail, use a compatible upstream release or a separately reviewed patch/fork; do not waive the graph check or claim the override is compatible.
+The current `tar@8.1.5` override is outside the declared semver ranges of `app-builder-lib` and `node-gyp`. A successful install or clean audit would not prove supported compatibility, and this override must not be retained merely to turn the audit green. The package manifest is left unchanged in this validation proposal so the pinned proposal can be exercised; it remains a release blocker until maintainers either publish a compatible supported parent chain or independently accept an evidence-backed compatibility exception. A one-file extraction test is supplementary evidence only.
 
-The release audit gates also remain mandatory: production dependency findings must be zero, and full-tree Critical/High findings must be resolved or explicitly reviewed under the repository policy. No audit result is claimed here.
+The hosted validation adds these direct compatibility checks:
+
+- After `npm ci --engine-strict`, `scripts/tar-archive-extraction.test.mjs` creates and extracts a synthetic gzip tar archive into a temporary directory and checks its contents.
+- The Windows runner explicitly invokes the locked `electron-rebuild` CLI against the locked Electron version before packaging. This compensates for the repository's `npmRebuild: false` packaging setting **for validation only** and exercises the real native-module rebuild path without changing application configuration.
+- The same Windows job builds unsigned NSIS and portable packages with publishing disabled, verifies their unsigned status, and starts the packaged application against a synthetic loopback environment.
+
+These checks have not passed on the final remote source yet. Even if they pass, the out-of-range dependency contract remains visible and needs a reviewer/owner disposition; if any extraction, rebuild, packaging, or startup test fails, the override remains blocked and must be replaced by a compatible upstream release or separately reviewed maintained fork.
+
+## Other validation and release gates
+
+- Node 24 and Node 26 strict-install/test/build matrix results must come from the final exact-head workflow. Historical Node 26 composer failure was addressed with a deterministic browser-like `window.sessionStorage` fixture; it still needs fresh hosted proof.
+- Root full and production dependency audits remain blocking. The prior reported tree was 60 findings overall (9 critical, 29 high, 21 moderate, 1 low) and 13 production findings (3 critical, 9 high, 1 moderate); these are historical counts, not current results. The final run must report its own counts and package paths.
+- The pinned candidate frontend remains a separate source and security gate. Its earlier report showed four production High and 54 total findings. No candidate submodule SHA is changed here, and the old report is not treated as a current exact-head scan.
+- The backend runtime-role suites are not credited as passed by the full Jest aggregate alone. The workflow runs the exact Profile and financial-history HTTP suites separately against isolated PostgreSQL 17 using distinct runtime and migrator roles; the role guard must bind its 12 reviewed pending tests to the exact candidate source and frontend gitlink.
+- Cypress must execute the selected specs with positive passed counts. A readiness response is not browser coverage. Vite/proxy logs stay private until sanitized summaries are written; failed redaction preserves the private logs in the ephemeral runner.
+- Android validation builds and verifies an unsigned debug APK. The pinned candidate source has no committed iOS project, so iOS native build/test is **unsupported**, not passed.
+- Prior “105 vs 130” local test totals have not been reconciled because their exact commands, source SHAs, selection lists, and machine reports were unavailable. Do not infer missing coverage or change tests to reproduce a number.
 
 ## Validation boundary
 
-The workflow runs only on the two named remediation branches and pull requests targeting their existing review branches. It uses standard GitHub-hosted runners, read-only repository permissions, no repository secrets, no cloud identity, no image publication, and no application deployment. Electron artifacts are unsigned and built with publishing disabled. Mobile platform builds remain blocked until the exact candidate source has a committed mobile lockfile and platform metadata.
+The branch workflow is read-only and credential-free: standard GitHub-hosted runners, repository contents read, pinned actions, disposable local services, no secrets, no cloud identity, no image publication, no Azure access, no signing, and no deployment. Provenance JSON is unsigned validation metadata, not a signed attestation. Artifacts use short retention and must not contain raw logs, credentials, application data, or production information.
+
+The original recovery backup and existing source pins remain authoritative. The workstation's earlier install failure remains unknown. No merge, repin, publication, import, migration against Azure, deployment, production change, or AI activation is authorized by this validation work.

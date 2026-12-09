@@ -34,18 +34,25 @@ test('known stable parent ranges and the unresolved native rebuild risk remain e
   assert.equal(lock.packages['node_modules/app-builder-lib'].dependencies.tar, '^7.5.7');
   assert.equal(lock.packages['node_modules/node-gyp'].dependencies.tar, '^7.5.4');
   assert.equal(lock.packages['node_modules/@electron/rebuild'].dependencies['node-gyp'], '^12.2.0');
+  assert.equal(lock.packages['node_modules/@electron/get'].version, '5.1.0');
+  assert.equal(lock.packages['node_modules/@electron-internal/extract-zip'].version, '1.0.11');
+  assert.equal(lock.packages['node_modules/unzipper'].version, '0.12.5');
   assert.match(status, /NO-GO/i);
   assert.match(status, /tar.{0,30}8\.1\.5/s);
   assert.match(status, /app-builder-lib/);
   assert.match(status, /node-gyp/);
   assert.match(status, /native/i);
-  assert.match(status, /not (?:been )?validated/i);
+  assert.match(status, /outside (?:the )?declared|outside the declared|outside.*semver/i);
+  assert.match(status, /no compatible stable upstream/i);
+  assert.match(status, /node-gyp@13\.0\.2/);
 });
 
 test('hosted validation includes strict install, dependency graph, unsigned packaging, and no publish', () => {
   assert.match(workflow, /npm ci --engine-strict/);
   assert.match(workflow, /npm ls tar electron-builder app-builder-lib node-gyp --all/);
   assert.match(workflow, /npm explain tar/);
+  assert.match(workflow, /node --test --test-reporter=tap scripts\/tar-archive-extraction\.test\.mjs/);
+  assert.ok(workflow.indexOf('npm ci --engine-strict') < workflow.indexOf('scripts/tar-archive-extraction.test.mjs'));
   assert.match(workflow, /desktop:dist:nsis[\s\S]*--publish never/);
   assert.match(workflow, /desktop:dist:portable[\s\S]*--publish never/);
   assert.doesNotMatch(workflow, /id-token:\s*write|packages:\s*write|publish_images:\s*true/);
@@ -65,13 +72,13 @@ test('hosted validation includes strict install, dependency graph, unsigned pack
   assert.match(contractJob, /node --test scripts\/probe-loopback-redis\.test\.mjs/);
 });
 
-test('validation workflow is branch-limited, read-only, credential-free, and uses pinned actions', () => {
+test('validation workflow is dedicated-branch, read-only, credential-free, and uses pinned actions', () => {
   const contractJob = jobBlock('workflow-contracts');
   const contractCheckout = contractJob.match(/- name: Checkout source without persisted credentials[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   assert.match(contractCheckout, /fetch-depth:\s*0/);
   assert.match(contractCheckout, /persist-credentials:\s*false/);
-  assert.match(workflow, /push:[\s\S]*codex\/scrolith-dependency-remote-validation-20261209[\s\S]*codex\/scrolith-ci-quality-remote-validation-20261209/);
-  assert.match(workflow, /pull_request:[\s\S]*codex\/scrolith-main-dependency-security-20261208[\s\S]*codex\/scrolith-ci-quality-gates-20261208/);
+  assert.match(workflow, /push:\s*\n\s+branches:\s*\n\s+- codex\/scrolith-remote-validation-combined-20261209/);
+  assert.match(workflow, /pull_request:\s*\n\s+branches:\s*\n\s+- main/);
   assert.doesNotMatch(workflow, /workflow_dispatch|pull_request_target|schedule:/);
   assert.match(workflow, /permissions:\s*\n  contents: read/);
   assert.doesNotMatch(workflow, /(?:id-token|contents|packages|actions|deployments):\s*write|write-all/);
@@ -102,6 +109,28 @@ test('validation workflow is branch-limited, read-only, credential-free, and use
   assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4174\//);
   assert.match(cypressStep, /cypress_readiness proxy_http_status=.*preview_http_status=.*proxy_alive=.*preview_alive=/);
   assert.ok(cypressStep.indexOf('cypress_readiness') < cypressStep.indexOf('npx cypress run'));
-  assert.match(cypressStep, /rm -f "\$preview_log" "\$proxy_log"/);
-  assert.doesNotMatch(cypressStep, /cat "?\$?(?:preview|proxy)_log|tee.*(?:preview|proxy)_log/);
+  assert.match(cypressStep, /scrolitha_workflows\.cy\.ts,cypress\/e2e\/composer_drafts\.cy\.ts/);
+  assert.ok(cypressStep.indexOf('node scripts/cypress-diagnostic-summary.mjs') < cypressStep.lastIndexOf('rm -f "$preview_log" "$proxy_log" "$cypress_log"'));
+  assert.match(cypressStep, /if \[\[ "\$redaction_succeeded" == true \]\]; then\s+rm -f/);
+  assert.doesNotMatch(cypressStep, /cat "?\$?(?:preview|proxy|cypress)_log|tee.*(?:preview|proxy|cypress)_log/);
+
+  const windows = jobBlock('windows-desktop-packaging');
+  assert.match(windows, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
+  assert.match(windows, /CSC_IDENTITY_AUTO_DISCOVERY:\s*'false'/);
+  assert.match(windows, /--publish never/);
+  assert.match(windows, /electron-rebuild\.cmd --force --sequential --types prod,optional --version 45\.6\.1/);
+  assert.match(windows, /windows-desktop-startup-smoke\.mjs/);
+  assert.match(windows, /Get-AuthenticodeSignature[\s\S]*NotSigned/);
+  assert.doesNotMatch(windows, /CSC_LINK|CSC_KEY_PASSWORD|secrets\./i);
+
+  const android = jobBlock('mobile-android-debug-validation');
+  assert.match(android, /npx cap sync android/);
+  assert.match(android, /testDebugUnitTest assembleDebug/);
+  assert.match(android, /"\$apksigner_path" verify "\$apk"/);
+  assert.match(android, /find "\$sdk_root\/build-tools"/);
+  assert.match(android, /debug-signed-android-test-/);
+  assert.doesNotMatch(android, /bundleRelease|assembleRelease|ANDROID_KEYSTORE|PLAY_STORE/i);
+  const ios = jobBlock('ios-platform-availability');
+  assert.match(ios, /ios_validation_status=unsupported/);
+  assert.match(ios, /no_committed_ios_project_in_pinned_candidate/);
 });

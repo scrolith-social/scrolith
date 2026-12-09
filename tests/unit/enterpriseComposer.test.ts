@@ -5,13 +5,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  buildComposerDraftKey,
-  clearComposerDraft,
-  isComposerDraftMeaningful,
-  loadComposerDraft,
-  saveComposerDraft
-} from '../../src/components/composer/composerDraftStore.ts';
-import {
   canPublishWithAttachments,
   COMPOSER_MAX_ATTACHMENTS,
   inferComposerMediaKind,
@@ -24,7 +17,8 @@ import {
   composerPrimaryBtn
 } from '../../src/components/composer/composerClasses.ts';
 
-test('composer draft key is namespaced by user surface and identity', () => {
+test('composer draft key is namespaced by user surface and identity', async () => {
+  const { buildComposerDraftKey } = await import('../../src/components/composer/composerDraftStore.ts');
   const key = buildComposerDraftKey({
     userId: 'user-1',
     surface: 'member-home',
@@ -35,13 +29,14 @@ test('composer draft key is namespaced by user surface and identity', () => {
   assert.match(key, /page-9/);
 });
 
-test('composer draft meaningfulness ignores empty drafts', () => {
+test('composer draft meaningfulness ignores empty drafts', async () => {
+  const { isComposerDraftMeaningful } = await import('../../src/components/composer/composerDraftStore.ts');
   assert.equal(isComposerDraftMeaningful({ title: '', content: '  ' }), false);
   assert.equal(isComposerDraftMeaningful({ content: 'Hello network' }), true);
   assert.equal(isComposerDraftMeaningful({ topic: 'AI' }), true);
 });
 
-test('composer draft save/load/clear round-trip through browser sessionStorage', () => {
+test('composer draft save/load/clear round-trip through browser sessionStorage', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const values = new Map<string, string>();
   const sessionStorage = {
@@ -50,13 +45,19 @@ test('composer draft save/load/clear round-trip through browser sessionStorage',
     removeItem: (key: string) => values.delete(key)
   };
 
+  const browserWindow = Object.freeze({ sessionStorage });
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     writable: true,
-    value: { sessionStorage }
+    enumerable: true,
+    value: browserWindow
   });
 
   try {
+    const { buildComposerDraftKey, clearComposerDraft, loadComposerDraft, saveComposerDraft } =
+      await import('../../src/components/composer/composerDraftStore.ts');
+    assert.equal((globalThis as any).window, browserWindow, 'the fixture is installed on the same global used by the module');
+    assert.equal((globalThis as any).window.sessionStorage, sessionStorage);
     const key = buildComposerDraftKey({ userId: 'u', surface: 'member-home', identityId: 'user' });
     clearComposerDraft(key);
     assert.equal(loadComposerDraft(key), null);
@@ -72,10 +73,12 @@ test('composer draft save/load/clear round-trip through browser sessionStorage',
   }
 });
 
-test('composer draft helpers safely no-op without a browser window', () => {
+test('composer draft helpers safely no-op without a browser window', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, value: undefined });
   try {
+    const { buildComposerDraftKey, clearComposerDraft, loadComposerDraft, saveComposerDraft } =
+      await import('../../src/components/composer/composerDraftStore.ts');
     const key = buildComposerDraftKey({ userId: 'u', surface: 'member-home', identityId: 'user' });
     assert.equal(saveComposerDraft(key, { content: 'Draft body' }), false);
     assert.equal(loadComposerDraft(key), null);

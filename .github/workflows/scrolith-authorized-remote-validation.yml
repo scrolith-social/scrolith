@@ -3,12 +3,10 @@ name: Scrolith authorized remote validation
 on:
   push:
     branches:
-      - codex/scrolith-dependency-remote-validation-20261209
-      - codex/scrolith-ci-quality-remote-validation-20261209
+      - codex/scrolith-remote-validation-combined-20261209
   pull_request:
     branches:
-      - codex/scrolith-main-dependency-security-20261208
-      - codex/scrolith-ci-quality-gates-20261208
+      - main
 
 permissions:
   contents: read
@@ -28,6 +26,7 @@ jobs:
       - name: Checkout source without persisted credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -47,33 +46,22 @@ jobs:
 
       - name: Verify branch-specific ancestry
         shell: bash
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in
             push)
-              case "$GITHUB_REF" in
-                refs/heads/codex/scrolith-dependency-remote-validation-20261209)
-                  git merge-base --is-ancestor fcaf022bb12d34e05591bbf37b39273ede2e649a HEAD
-                  ;;
-                refs/heads/codex/scrolith-ci-quality-remote-validation-20261209)
-                  git merge-base --is-ancestor 48443d92a4e5bd7ef5689af0e74121e359c1902f HEAD
-                  ;;
-                *) echo 'unexpected validation push ref' >&2; exit 1 ;;
-              esac
+              test "$GITHUB_REF" = 'refs/heads/codex/scrolith-remote-validation-combined-20261209'
               ;;
             pull_request)
-              case "${{ github.event.pull_request.base.ref }}" in
-                codex/scrolith-main-dependency-security-20261208)
-                  git merge-base --is-ancestor fcaf022bb12d34e05591bbf37b39273ede2e649a HEAD
-                  ;;
-                codex/scrolith-ci-quality-gates-20261208)
-                  git merge-base --is-ancestor 48443d92a4e5bd7ef5689af0e74121e359c1902f HEAD
-                  ;;
-                *) echo 'unexpected validation PR base' >&2; exit 1 ;;
-              esac
+              test "$PR_BASE_REF" = 'main'
               ;;
             *) echo 'unexpected validation event' >&2; exit 1 ;;
           esac
+          git merge-base --is-ancestor fcaf022bb12d34e05591bbf37b39273ede2e649a HEAD
+          git merge-base --is-ancestor 48443d92a4e5bd7ef5689af0e74121e359c1902f HEAD
+          printf 'exact_head=%s base_ref=%s ancestry=pass\n' "$(git rev-parse HEAD)" "${PR_BASE_REF:-push}"
 
       - name: Check audit-runner JavaScript syntax and workflow YAML syntax
         shell: bash
@@ -85,24 +73,131 @@ jobs:
       - name: Run loopback Redis RESP probe tests
         run: node --test scripts/probe-loopback-redis.test.mjs
 
-      - name: Run CI quality and workflow policy regression suites
-        if: >-
-          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/codex/scrolith-ci-quality-remote-validation-20261209') ||
-              (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'codex/scrolith-ci-quality-gates-20261208') }}
+      - name: Run all release-control and workflow policy regression suites
         run: >-
           node --test
           scripts/ci-quality-workflows.test.mjs
+          scripts/dependency-proposal-contract.test.mjs
           scripts/ci-secrets-workflow-policy.test.mjs
           scripts/npm-audit-report.test.mjs
           scripts/require-test-summary.test.mjs
+          scripts/bind-runtime-role-guard-report.test.mjs
+          scripts/cypress-diagnostic-summary.test.mjs
+          scripts/write-validation-provenance.test.mjs
+          scripts/windows-validation-icon.test.mjs
+          scripts/windows-desktop-startup-smoke.test.mjs
+          scripts/runner-storage-monitor.test.mjs
           scripts/run-npm-audit-scopes.test.mjs
           scripts/isolated-cypress-proxy.test.mjs
+          scripts/extend-candidate-runtime-role-harness.test.mjs
 
-      - name: Run dependency proposal contract suite
-        if: >-
-          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/codex/scrolith-dependency-remote-validation-20261209') ||
-              (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'codex/scrolith-main-dependency-security-20261208') }}
-        run: node --test scripts/dependency-proposal-contract.test.mjs scripts/npm-audit-report.test.mjs scripts/run-npm-audit-scopes.test.mjs
+  source-provenance:
+    name: Exact source and artifact provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact release-control head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout immutable candidate integration source and frontend gitlink
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          path: test-dependencies/candidate-integration
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Set up Node.js for provenance
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Record standard runner storage before provenance and artifacts
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Write exact source, tree, lockfile, and runner provenance
+        shell: bash
+        env:
+          VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+        run: |
+          set -euo pipefail
+          node scripts/write-validation-provenance.mjs \
+            test-dependencies/candidate-integration \
+            "$RUNNER_TEMP/validation-provenance.json"
+          sha256sum "$RUNNER_TEMP/validation-provenance.json" > "$RUNNER_TEMP/validation-provenance.sha256"
+          node -e 'const p=require(process.env.RUNNER_TEMP+"/validation-provenance.json"); console.log(`provenance kind=${p.provenance.kind} signed_attestation=${p.provenance.signedAttestation} exact_head=${p.releaseControl.checkoutSha} tested_tree=${p.releaseControl.treeSha} candidate=${p.candidate.integrationSha} frontend=${p.candidate.frontendHeadSha} run=${p.run.id} attempt=${p.run.attempt}`)'
+          cat "$RUNNER_TEMP/validation-provenance.sha256"
+
+      - name: Upload redacted provenance metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exact-source-provenance-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/validation-provenance.json
+            ${{ runner.temp }}/validation-provenance.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  integration-tree-contracts:
+    name: PR head merged with current base (contract-only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact PR head and complete history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compute and validate the integration tree without rewriting either ref
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+          git cat-file -e "$PR_BASE_SHA^{commit}"
+          tree_result="$(git merge-tree --write-tree "$PR_BASE_SHA" "$PR_HEAD_SHA")"
+          tree_sha="${tree_result%%$'\n'*}"
+          [[ "$tree_sha" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p "$RUNNER_TEMP/integration-tree"
+          git archive "$tree_sha" | tar -x -C "$RUNNER_TEMP/integration-tree"
+          printf 'integration_tree=%s base=%s head=%s\n' "$tree_sha" "$PR_BASE_SHA" "$PR_HEAD_SHA"
+          cd "$RUNNER_TEMP/integration-tree"
+          node --test \
+            scripts/ci-quality-workflows.test.mjs \
+            scripts/dependency-proposal-contract.test.mjs \
+            scripts/ci-secrets-workflow-policy.test.mjs \
+            scripts/npm-audit-report.test.mjs \
+            scripts/require-test-summary.test.mjs \
+            scripts/bind-runtime-role-guard-report.test.mjs \
+            scripts/cypress-diagnostic-summary.test.mjs \
+            scripts/write-validation-provenance.test.mjs \
+            scripts/windows-validation-icon.test.mjs \
+            scripts/windows-desktop-startup-smoke.test.mjs \
+            scripts/runner-storage-monitor.test.mjs \
+            scripts/run-npm-audit-scopes.test.mjs \
+            scripts/isolated-cypress-proxy.test.mjs \
+            scripts/probe-loopback-redis.test.mjs
 
   root-audits:
     name: Root full and production dependency audits
@@ -114,6 +209,7 @@ jobs:
       - name: Checkout source without persisted credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Set up Node.js for audit
@@ -122,9 +218,32 @@ jobs:
           node-version: '24.23.0'
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label root-audit --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-root-audit.json"
+
+      - name: Record standard runner storage before audit installs
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: Run and retain both root audit reports
         shell: bash
         run: node scripts/run-npm-audit-scopes.mjs root "$RUNNER_TEMP/scrolith-root-audits"
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-root-audit.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-root-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-root-audit.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload root audit reports on pass or failure
         if: always()
@@ -145,6 +264,7 @@ jobs:
       - name: Checkout validation control source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout exact candidate source
@@ -163,6 +283,15 @@ jobs:
           node-version: '22.23.5'
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label candidate-backend-audit --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-candidate-backend-audit.json"
+
+      - name: Record standard runner storage before backend audit installs
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: Verify candidate backend source and lockfiles
         shell: bash
         run: |
@@ -178,6 +307,20 @@ jobs:
       - name: Run backend and migrator audit scopes independently
         shell: bash
         run: node scripts/run-npm-audit-scopes.mjs candidate-backend "$RUNNER_TEMP/scrolith-backend-audits"
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-candidate-backend-audit.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-candidate-backend-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-candidate-backend-audit.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload backend audit reports on pass or failure
         if: always()
@@ -198,6 +341,7 @@ jobs:
       - name: Checkout validation control source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout exact candidate source and frontend gitlink
@@ -216,6 +360,15 @@ jobs:
           node-version: '24.23.0'
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label candidate-frontend-audit --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-candidate-frontend-audit.json"
+
+      - name: Record standard runner storage before frontend audit install
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: Verify candidate source and exact frontend gitlink
         shell: bash
         run: |
@@ -229,6 +382,20 @@ jobs:
       - name: Audit candidate frontend full and production dependency trees
         shell: bash
         run: node scripts/run-npm-audit-scopes.mjs candidate-frontend "$RUNNER_TEMP/scrolith-candidate-frontend-audits"
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-candidate-frontend-audit.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-candidate-frontend-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-candidate-frontend-audit.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload candidate frontend audit reports on pass or failure
         if: always()
@@ -270,6 +437,11 @@ jobs:
         with:
           node-version: '24.23.0'
           check-latest: false
+
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label candidate-frontend-artifact --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-candidate-frontend-artifact.json"
 
       - name: Verify source and install exact candidate frontend lockfile
         shell: bash
@@ -345,6 +517,20 @@ jobs:
           console.log(`candidate_browser_bundle=pass assets=${files.length} realtime_chunk=true manifest_entries=${Object.keys(manifest).length}`);
           NODE
 
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-candidate-frontend-artifact.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-candidate-frontend-artifact-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-candidate-frontend-artifact.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload candidate frontend SBOM and graph evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -376,6 +562,7 @@ jobs:
       - name: Checkout exact branch source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout exact candidate backend and mobile test sources
@@ -406,6 +593,11 @@ jobs:
           node-version: ${{ matrix.node }}
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label frontend-validation --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-frontend-validation.json"
+
       - name: Install exact lockfile with strict engines
         env:
           CYPRESS_INSTALL_BINARY: '0'
@@ -428,6 +620,15 @@ jobs:
           cat "$ls_report"
           cat "$explain_report"
           test "$ls_exit" -eq 0 -a "$explain_exit" -eq 0
+
+      - name: Exercise the locked tar archive extraction API
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/tar-archive-extraction.tap"
+          node --test --test-reporter=tap scripts/tar-archive-extraction.test.mjs 2>&1 | tee "$report"
+          node scripts/require-test-summary.mjs "$report" node
+          rm -f "$report"
 
       - name: Run assets, certification, and mobile unit tests
         shell: bash
@@ -457,6 +658,64 @@ jobs:
           set -euo pipefail
           ./node_modules/.bin/tsc --noEmit
           npm run build
+
+      - name: Hash emitted frontend production assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFile, readdir, writeFile } from 'node:fs/promises';
+          import { execFileSync } from 'node:child_process';
+          import { join, relative, resolve } from 'node:path';
+          const root = resolve('dist');
+          const assets = [];
+          async function walk(dir) {
+            for (const entry of await readdir(dir, { withFileTypes: true })) {
+              const path = join(dir, entry.name);
+              if (entry.isDirectory()) await walk(path);
+              else if (/\.(?:js|css)$/.test(entry.name)) {
+                const bytes = await readFile(path);
+                assets.push({ path: relative(root, path).replaceAll('\\', '/'), bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+              }
+            }
+          }
+          await walk(root);
+          if (!assets.length) throw new Error('frontend build produced no JavaScript or CSS assets');
+          const report = {
+            schemaVersion: 1,
+            provenanceKind: 'unsigned-validation-metadata',
+            signedAttestation: false,
+            sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+            packageLockSha256: createHash('sha256').update(await readFile('package-lock.json')).digest('hex'),
+            assets,
+          };
+          await writeFile(`${process.env.RUNNER_TEMP}/root-frontend-build-manifest.json`, `${JSON.stringify(report, null, 2)}\n`);
+          console.log(`root_frontend_build_manifest=pass source=${report.sourceCommit} assets=${assets.length} signed_attestation=false`);
+          NODE
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-frontend-validation.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-frontend-validation-node-${{ matrix.node }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-frontend-validation.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Retain frontend build digests for both Node LTS runs
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-frontend-build-digests-node-${{ matrix.node }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/root-frontend-build-manifest.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Retain dependency graph evidence
         if: always()
@@ -491,6 +750,7 @@ jobs:
       - name: Checkout exact branch source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -499,7 +759,17 @@ jobs:
           node-version: '24.23.0'
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label cypress-validation --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-cypress-validation.json"
+
+      - name: Record standard runner storage before Cypress install
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: Install locked dependencies and Cypress
+        shell: bash
         env:
           npm_config_engine_strict: 'true'
         run: npm ci --engine-strict
@@ -515,17 +785,37 @@ jobs:
         env:
           CYPRESS_apiUrl: http://127.0.0.1:4173/api
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          node ./node_modules/vite/bin/vite.js --version
+          npm ls vite --depth=0
           preview_log="$RUNNER_TEMP/vite-preview.log"
           proxy_log="$RUNNER_TEMP/local-cypress-proxy.log"
-          npm run preview -- --host 127.0.0.1 --port 4174 --strictPort >"$preview_log" 2>&1 &
+          cypress_log="$RUNNER_TEMP/cypress-private.log"
+          state_file="$RUNNER_TEMP/cypress-state.json"
+          summary_file="$RUNNER_TEMP/cypress-diagnostic-summary.json"
+          redaction_succeeded=false
+          preview_port_was_free=true
+          proxy_port_was_free=true
+          if ss -ltn | grep -Eq '[:.]4174[[:space:]]'; then preview_port_was_free=false; fi
+          if ss -ltn | grep -Eq '[:.]4173[[:space:]]'; then proxy_port_was_free=false; fi
+          node ./node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4174 --strictPort >"$preview_log" 2>&1 &
           preview_pid=$!
           node scripts/isolated-cypress-proxy.mjs >"$proxy_log" 2>&1 &
           proxy_pid=$!
+          process_running() {
+            local process_state
+            process_state="$(ps -o stat= -p "$1" 2>/dev/null | tr -d '[:space:]' || true)"
+            [[ -n "$process_state" && "$process_state" != Z* ]]
+          }
           cleanup() {
-            kill "$proxy_pid" "$preview_pid" 2>/dev/null || true
+            process_running "$proxy_pid" && kill "$proxy_pid" 2>/dev/null || true
+            process_running "$preview_pid" && kill "$preview_pid" 2>/dev/null || true
             wait "$proxy_pid" "$preview_pid" 2>/dev/null || true
-            rm -f "$preview_log" "$proxy_log"
+            if [[ "$redaction_succeeded" == true ]]; then
+              rm -f "$preview_log" "$proxy_log" "$cypress_log"
+            else
+              echo 'cypress_private_logs_retained_until_ephemeral_runner_cleanup=true'
+            fi
           }
           trap cleanup EXIT
           http_status() {
@@ -540,19 +830,80 @@ jobs:
             proxy_status="$(http_status http://127.0.0.1:4173/)"
             preview_status="$(http_status http://127.0.0.1:4174/)"
             if [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ ]]; then break; fi
-            if ! kill -0 "$proxy_pid" 2>/dev/null || ! kill -0 "$preview_pid" 2>/dev/null; then break; fi
+            if ! process_running "$proxy_pid" || ! process_running "$preview_pid"; then break; fi
             sleep 1
           done
           proxy_alive=false
           preview_alive=false
-          kill -0 "$proxy_pid" 2>/dev/null && proxy_alive=true
-          kill -0 "$preview_pid" 2>/dev/null && preview_alive=true
+          process_running "$proxy_pid" && proxy_alive=true
+          process_running "$preview_pid" && preview_alive=true
+          dist_index_present=false
+          preview_config_present=false
+          [[ -f dist/index.html ]] && dist_index_present=true
+          [[ -f vite.config.ts ]] && preview_config_present=true
+          workdir_matches=false
+          [[ "$(pwd -P)" == "$(realpath "$GITHUB_WORKSPACE")" ]] && workdir_matches=true
           printf 'cypress_readiness proxy_http_status=%s preview_http_status=%s proxy_alive=%s preview_alive=%s\n' \
             "$proxy_status" "$preview_status" "$proxy_alive" "$preview_alive"
-          [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ ]]
-          npx cypress run --spec cypress/e2e/scrolitha_workflows.cy.ts \
-            --config-file cypress.config.ts \
-            --config baseUrl=http://127.0.0.1:4173
+          cypress_started=false
+          cypress_exit_code=null
+          if [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ && "$proxy_alive" == true && "$preview_alive" == true ]]; then
+            cypress_started=true
+            npx cypress run --spec 'cypress/e2e/scrolitha_workflows.cy.ts,cypress/e2e/composer_drafts.cy.ts' \
+              --config-file cypress.config.ts \
+              --config baseUrl=http://127.0.0.1:4173 >"$cypress_log" 2>&1
+            cypress_exit_code=$?
+          else
+            : > "$cypress_log"
+          fi
+          preview_exit_code=null
+          proxy_exit_code=null
+          if [[ "$preview_alive" == false ]]; then
+            preview_exit_code=0
+            wait "$preview_pid" || preview_exit_code=$?
+          fi
+          if [[ "$proxy_alive" == false ]]; then
+            proxy_exit_code=0
+            wait "$proxy_pid" || proxy_exit_code=$?
+          fi
+          printf '{"workingDirectoryMatchesWorkspace":%s,"previewExitCode":%s,"previewHttpStatus":%s,"previewAlive":%s,"distIndexPresent":%s,"previewConfigPresent":%s,"previewPortWasFree":%s,"readinessMs":%s,"proxyExitCode":%s,"proxyHttpStatus":%s,"proxyAlive":%s,"cypressStarted":%s,"cypressExitCode":%s}\n' \
+            "$workdir_matches" "$preview_exit_code" "$preview_status" "$preview_alive" "$dist_index_present" "$preview_config_present" "$preview_port_was_free" "$((60 - (deadline - SECONDS)))" "$proxy_exit_code" "$proxy_status" "$proxy_alive" "$cypress_started" "$cypress_exit_code" > "$state_file"
+          set +e
+          node scripts/cypress-diagnostic-summary.mjs "$state_file" "$preview_log" "$proxy_log" "$cypress_log" "$summary_file"
+          summary_exit=$?
+          set -e
+          if [[ -s "$summary_file" ]] && node -e 'const s=require(process.argv[1]); if (s.schemaVersion!==1 || !["pass","fail"].includes(s.decision) || !s.preview?.classification || !s.proxy?.classification || !s.cypress?.classification) process.exit(1)' "$summary_file"; then
+            redaction_succeeded=true
+            rm -f "$preview_log" "$proxy_log" "$cypress_log"
+            echo 'cypress_diagnostic_redaction=pass'
+          else
+            echo 'cypress_diagnostic_redaction=fail; raw logs remain private in runner temp until disposal' >&2
+            exit 1
+          fi
+          if (( summary_exit != 0 )); then exit "$summary_exit"; fi
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-cypress-validation.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-cypress-validation-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-cypress-validation.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload sanitized Cypress startup and test summary only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitized-cypress-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/cypress-diagnostic-summary.json
+          if-no-files-found: warn
+          retention-days: 7
 
   windows-desktop-packaging:
     name: Unsigned Windows desktop package validation
@@ -568,6 +919,8 @@ jobs:
       - name: Checkout exact branch source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
@@ -576,25 +929,108 @@ jobs:
           node-version: '24.23.0'
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: pwsh
+        run: node ./scripts/runner-storage-monitor.mjs start --label windows-desktop --path "workspace=$env:GITHUB_WORKSPACE" --path "runner_temp=$env:RUNNER_TEMP" --output "$env:RUNNER_TEMP\runner-storage-windows-desktop.json"
+
       - name: Install locked dependencies without Cypress binary
         env:
           CYPRESS_INSTALL_BINARY: '0'
           npm_config_engine_strict: 'true'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm ci --engine-strict
 
-      - name: Build unsigned NSIS and portable packages without publishing
+      - name: Generate and validate a disposable 256px Windows icon
+        id: validation-icon
+        shell: pwsh
         run: |
-          npm run desktop:dist:nsis -- --publish never
+          $iconPath = Join-Path $env:RUNNER_TEMP 'scrolith-validation-256.ico'
+          ./scripts/make-windows-validation-icon.ps1 -OutputPath $iconPath
+          node ./scripts/windows-validation-icon.mjs validate $iconPath
+          "icon_path=$iconPath" >> $env:GITHUB_OUTPUT
+
+      - name: Build unsigned NSIS and portable packages without publishing
+        shell: pwsh
+        env:
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          $iconPath = '${{ steps.validation-icon.outputs.icon_path }}'
+          & .\node_modules\.bin\electron-rebuild.cmd --force --sequential --types prod,optional --version 45.6.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:dist:portable -- --publish never
+          npm run desktop:dist:nsis -- --publish never "-c.win.icon=$iconPath"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:dist:portable -- --publish never "-c.win.icon=$iconPath"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify unsigned package outputs and run the packaged app against loopback only
+        shell: pwsh
+        env:
+          VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $actualHead = (git rev-parse HEAD).Trim()
+          if ($actualHead -ne $env:VALIDATION_HEAD_SHA) { throw 'Windows package checkout does not match the exact event head.' }
+          $installer = @(Get-ChildItem -LiteralPath desktop-dist -Filter 'Scrolith-Desktop-Setup-*.exe' -File)
+          $portable = @(Get-ChildItem -LiteralPath desktop-dist -Filter 'Scrolith-Desktop-Portable-*.exe' -File)
+          if ($installer.Count -ne 1 -or $portable.Count -ne 1) {
+            throw 'Expected exactly one unsigned NSIS installer and one portable executable.'
+          }
+          foreach ($artifact in @($installer[0], $portable[0])) {
+            if ((Get-AuthenticodeSignature -LiteralPath $artifact.FullName).Status -ne 'NotSigned') {
+              throw 'Validation packages must remain unsigned.'
+            }
+          }
+          $app = Join-Path (Get-Location) 'desktop-dist\win-unpacked\Scrolith.exe'
+          if (-not (Test-Path -LiteralPath $app -PathType Leaf)) {
+            throw 'Unpacked Scrolith desktop executable is missing.'
+          }
+          node ./scripts/windows-desktop-startup-smoke.mjs $app (Join-Path (Get-Location) 'dist')
+          $artifactPaths = @($installer[0].FullName, $portable[0].FullName, $app)
+          $artifactEvidence = foreach ($artifactPath in $artifactPaths) {
+            $digest = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $authenticode = (Get-AuthenticodeSignature -LiteralPath $artifactPath).Status.ToString()
+            [ordered]@{ name = [IO.Path]::GetFileName($artifactPath); sha256 = $digest; authenticodeStatus = $authenticode }
+          }
+          $manifest = [ordered]@{
+            schemaVersion = 1
+            provenanceKind = 'unsigned-validation-metadata'
+            signedAttestation = $false
+            sourceCommit = $actualHead
+            packageLockSha256 = (Get-FileHash -LiteralPath 'package-lock.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+            packageSigning = 'disabled; installer and portable verified NotSigned'
+            publish = 'never'
+            artifacts = @($artifactEvidence)
+          }
+          $manifestPath = Join-Path $env:RUNNER_TEMP 'windows-desktop-build-manifest.json'
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+          Write-Output "windows_build_manifest=pass source=$actualHead artifacts=$($artifactEvidence.Count) signed_attestation=false"
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: pwsh
+        run: node ./scripts/runner-storage-monitor.mjs stop --output "$env:RUNNER_TEMP\runner-storage-windows-desktop.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-windows-desktop-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-windows-desktop.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload unsigned desktop artifacts
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-windows-desktop-${{ github.run_id }}
-          path: desktop-dist/*
+          path: |
+            desktop-dist/Scrolith-Desktop-Setup-*.exe
+            desktop-dist/Scrolith-Desktop-Portable-*.exe
+            desktop-dist/win-unpacked/Scrolith.exe
+            ${{ runner.temp }}/windows-desktop-build-manifest.json
           if-no-files-found: error
           retention-days: 7
 
@@ -644,6 +1080,7 @@ jobs:
       - name: Checkout validation control source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout pinned candidate source and frontend gitlink
@@ -662,6 +1099,11 @@ jobs:
           node-version: '22.23.5'
           check-latest: false
 
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs start --label backend-validation --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-backend-validation.json"
+
       - name: Verify source pins and disposable services
         shell: bash
         run: |
@@ -675,11 +1117,66 @@ jobs:
           pg_isready --host 127.0.0.1 --port 55432 --username scrolith_test --dbname scrolith_test
           node scripts/probe-loopback-redis.mjs --host 127.0.0.1 --port 56379
 
+      - name: Record standard runner storage before backend install
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: Install exact backend dependencies
         working-directory: test-dependencies/candidate-integration/geezle-backend
         env:
           npm_config_engine_strict: 'true'
         run: npm ci --engine-strict
+
+      - name: Add the pinned admin authorization and Profile suites to the disposable runtime-role harness
+        shell: bash
+        env:
+          CI: 'true'
+        run: |
+          set -euo pipefail
+          node scripts/extend-candidate-runtime-role-harness.mjs \
+            "$GITHUB_WORKSPACE/test-dependencies/candidate-integration" \
+            "$RUNNER_TEMP/candidate-runtime-role-harness-overlay.json"
+
+      - name: Run populated migration, admin authorization, Profile, and financial-history HTTP tests on disposable PostgreSQL
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        env:
+          DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/scrolith_test?schema=public
+          PG_ADMIN_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/postgres?schema=public
+          NODE_ENV: test
+          APP_RUNTIME: test
+          DISABLE_BACKGROUND_WORKERS: 'true'
+          TEST_DB_KIND: local-disposable
+          TEST_DB_PROJECT: local-only
+          TEST_DB_INSTANCE: local-disposable-postgres-test
+          TEST_DB_NAME: scrolith_test
+          TEST_DB_PORT: '55432'
+          ALLOW_DEV_AUTH_BYPASS: 'false'
+          ALLOW_DEV_ADMIN_BYPASS: 'false'
+          SCROLITH_MONEY_MOVEMENT_ENABLED: 'false'
+        run: node scripts/test-populated-auth-session-upgrade.mjs
+
+      - name: Capture exact guarded runtime-role suite disposition
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        run: |
+          set -euo pipefail
+          guard_report="$RUNNER_TEMP/candidate-runtime-role-guard-jest.json"
+          guard_bound="$RUNNER_TEMP/candidate-runtime-role-guard-bound.json"
+          env -u SCROLITH_ROLE_HTTP_TEST_APPROVED node ./node_modules/jest/bin/jest.js \
+            --config jest.config.cjs \
+            --runInBand \
+            --json \
+            --outputFile="$guard_report" \
+            --runTestsByPath \
+            src/__tests__/profile.runtime-role.integration.test.ts \
+            src/__tests__/community.financial-history.runtime.integration.test.ts
+          node "$GITHUB_WORKSPACE/scripts/bind-runtime-role-guard-report.mjs" \
+            "$guard_report" \
+            "$GITHUB_WORKSPACE/test-dependencies/candidate-integration" \
+            "$guard_bound"
+          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$guard_bound" jest-guards
+          rm -f "$guard_report"
 
       - name: Validate Prisma schema and prepare disposable database
         shell: bash
@@ -694,39 +1191,290 @@ jobs:
         shell: bash
         working-directory: test-dependencies/candidate-integration/geezle-backend
         run: |
-          set -euo pipefail
+          set -uo pipefail
           jest_report="$RUNNER_TEMP/candidate-backend-jest.log"
           node_report="$RUNNER_TEMP/candidate-backend-node.log"
-          trap 'rm -f "$jest_report" "$node_report"' EXIT
-          npm run test:full 2>&1 | tee "$jest_report"
-          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$jest_report" jest
-          npm run test:node 2>&1 | tee "$node_report"
+          build_report="$RUNNER_TEMP/candidate-backend-build.log"
+          guard_bound="$RUNNER_TEMP/candidate-runtime-role-guard-bound.json"
+          trap 'rm -f "$jest_report" "$node_report" "$build_report" "$guard_bound"' EXIT
+          npm run test:full >"$jest_report" 2>&1
+          jest_exit=$?
+          node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" \
+            "$jest_report" jest "$guard_bound"
+          jest_summary_exit=$?
+          npm run test:node >"$node_report" 2>&1
+          node_exit=$?
           node "$GITHUB_WORKSPACE/scripts/require-test-summary.mjs" "$node_report" node
-          npm run build:prod
+          node_summary_exit=$?
+          npm run build:prod >"$build_report" 2>&1
+          build_exit=$?
+          printf 'candidate_backend_validation jest_exit=%s jest_summary_exit=%s node_exit=%s node_summary_exit=%s production_build_exit=%s\n' \
+            "$jest_exit" "$jest_summary_exit" "$node_exit" "$node_summary_exit" "$build_exit"
+          if (( jest_exit != 0 || jest_summary_exit != 0 || node_exit != 0 || node_summary_exit != 0 || build_exit != 0 )); then
+            echo 'candidate_backend_validation=fail; raw logs remain private in ephemeral runner storage' >&2
+            exit 1
+          fi
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFile, readdir, writeFile } from 'node:fs/promises';
+          import { execFileSync } from 'node:child_process';
+          import { join, relative, resolve } from 'node:path';
+          const expectedRoot = '4443d68e78064dcb03af64f622bb8503bcd8c52b';
+          const expectedFrontend = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
+          const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          const frontendGitlink = execFileSync('git', ['rev-parse', 'HEAD:geezle'], { encoding: 'utf8' }).trim();
+          if (sourceCommit !== expectedRoot || frontendGitlink !== expectedFrontend) throw new Error('backend build source pin mismatch');
+          const root = resolve('dist');
+          const outputs = [];
+          async function walk(dir) {
+            for (const entry of await readdir(dir, { withFileTypes: true })) {
+              const path = join(dir, entry.name);
+              if (entry.isDirectory()) await walk(path);
+              else if (/\.js$/.test(entry.name)) {
+                const bytes = await readFile(path);
+                outputs.push({ path: relative(root, path).replaceAll('\\', '/'), bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+              }
+            }
+          }
+          await walk(root);
+          if (!outputs.length) throw new Error('production backend build emitted no JavaScript files');
+          const report = {
+            schemaVersion: 1,
+            provenanceKind: 'unsigned-validation-metadata',
+            signedAttestation: false,
+            sourceCommit,
+            frontendGitlink,
+            packageLockSha256: createHash('sha256').update(await readFile('package-lock.json')).digest('hex'),
+            outputs,
+          };
+          await writeFile(`${process.env.RUNNER_TEMP}/candidate-backend-build-manifest.json`, `${JSON.stringify(report, null, 2)}\n`);
+          console.log(`candidate_backend_build_manifest=pass source=${sourceCommit} outputs=${outputs.length} signed_attestation=false`);
+          NODE
 
-  mobile-source-readiness:
-    name: Mobile reproducibility preflight
+      - name: Run disposable PostgreSQL 17 runtime-role and migration harness
+        shell: bash
+        working-directory: test-dependencies/candidate-integration/geezle-backend
+        env:
+          SCROLITH_RUN_PRODUCTION_ROLE_PG17: '1'
+          SCROLITH_ROLE_VALIDATION_EVIDENCE_DIR: ${{ runner.temp }}/candidate-role-evidence
+          SCROLITH_PG17_TEST_IMAGE: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+          SCROLITH_ROLE_TEST_SOURCE_SHA: 15ca15c9b1ce462a8a140090cf45c0354d762ce6
+          SCROLITH_ROLE_TEST_INCREMENTAL_SOURCE_SHA: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+        run: |
+          set -euo pipefail
+          mkdir -p "$SCROLITH_ROLE_VALIDATION_EVIDENCE_DIR"
+          docker pull "$SCROLITH_PG17_TEST_IMAGE" >/dev/null
+          node --test scripts/production-role-postgres17.test.mjs
+
+      - name: Upload sanitized PostgreSQL 17 role evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-postgres17-role-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/candidate-role-evidence/*.json
+            ${{ runner.temp }}/candidate-backend-build-manifest.json
+            ${{ runner.temp }}/candidate-runtime-role-harness-overlay.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-backend-validation.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-backend-validation-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-backend-validation.json
+          if-no-files-found: error
+          retention-days: 7
+
+  mobile-android-debug-validation:
+    name: Candidate Android debug build (debug-signed only)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 100
     permissions:
       contents: read
+    env:
+      VITE_BACKEND_URL: https://backend.invalid
+      BACKEND_URL: https://backend.invalid
     steps:
-      - name: Checkout exact candidate source
+      - name: Measure standard runner storage before mobile builds
+        shell: bash
+        run: df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Checkout exact candidate source and frontend gitlink
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: scrolith-social/scrolith
           ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
           fetch-depth: 0
-          submodules: false
+          submodules: true
           persist-credentials: false
 
-      - name: Require a committed mobile lockfile and platform project metadata
+      - name: Set up backend-compatible Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.5'
+          check-latest: false
+
+      - name: Verify mobile source, lockfiles, and exact frontend pin
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
-          if [ ! -f mobile/package-lock.json ]; then
-            echo 'BLOCKED: candidate mobile/package.json has no committed package-lock.json; exact-source npm ci and reproducible Android/iOS dependency installation are unavailable.' >&2
+          test "$(git rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test "$(git -C geezle rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
+          test -f mobile/package.json
+          test -f mobile/package-lock.json
+          test -f mobile/android/gradlew
+          test -f mobile/android/gradle/wrapper/gradle-wrapper.properties
+          java -version
+          if [ ! -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms/android-36" ]; then
+            echo 'Android SDK platform 36 is unavailable on this standard runner.' >&2
             exit 1
           fi
-          echo 'mobile lockfile present; proceed with separate unsigned platform builds'
+
+      - name: Checkout validation control source for storage sampler
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: workflow-tools
+          persist-credentials: false
+
+      - name: Start runner storage sampling
+        id: storage_start
+        shell: bash
+        run: node workflow-tools/scripts/runner-storage-monitor.mjs start --label android-validation --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-android-validation.json"
+
+      - name: Build inert frontend assets for Capacitor
+        working-directory: geezle
+        env:
+          npm_config_engine_strict: 'true'
+        run: |
+          set -euo pipefail
+          npm ci --engine-strict
+          npm run build
+
+      - name: Install exact mobile dependencies and sync Android project
+        working-directory: mobile
+        env:
+          npm_config_engine_strict: 'true'
+          SCROLITH_CAPACITOR_WEB_DIR: ../geezle/dist
+        run: |
+          set -euo pipefail
+          npm ci --engine-strict
+          npx cap sync android
+
+      - name: Build Android debug tests and debug-signed APK without production signing
+        working-directory: mobile/android
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Verify debug APK signature and record artifact digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk='mobile/android/app/build/outputs/apk/debug/app-debug.apk'
+          test -s "$apk"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" || ! -d "$sdk_root/build-tools" ]]; then
+            echo 'Android SDK build-tools directory is required to verify the debug APK.' >&2
+            exit 1
+          fi
+          apksigner_path="$(find "$sdk_root/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)"
+          if [[ -z "$apksigner_path" || ! -x "$apksigner_path" ]]; then
+            echo 'Android SDK apksigner is required to verify the debug APK.' >&2
+            exit 1
+          fi
+          "$apksigner_path" verify "$apk"
+          echo 'android_apk_signature=valid debug_variant=true production_signing=false'
+          apk_sha256="$(sha256sum "$apk" | awk '{print $1}')"
+          printf 'android_apk_sha256=%s\n' "$apk_sha256"
+          APK_SHA256="$apk_sha256" node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFile, writeFile } from 'node:fs/promises';
+          import { execFileSync } from 'node:child_process';
+          const expectedRoot = '4443d68e78064dcb03af64f622bb8503bcd8c52b';
+          const expectedFrontend = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
+          const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          const frontendGitlink = execFileSync('git', ['rev-parse', 'HEAD:geezle'], { encoding: 'utf8' }).trim();
+          if (sourceCommit !== expectedRoot || frontendGitlink !== expectedFrontend) throw new Error('Android APK source pin mismatch');
+          const apkBytes = await readFile('mobile/android/app/build/outputs/apk/debug/app-debug.apk');
+          const apkSha256 = createHash('sha256').update(apkBytes).digest('hex');
+          if (apkSha256 !== process.env.APK_SHA256) throw new Error('APK digest changed during evidence generation');
+          const report = {
+            schemaVersion: 1,
+            provenanceKind: 'unsigned-validation-metadata',
+            signedAttestation: false,
+            sourceCommit,
+            frontendGitlink,
+            mobilePackageLockSha256: createHash('sha256').update(await readFile('mobile/package-lock.json')).digest('hex'),
+            apk: { path: 'mobile/android/app/build/outputs/apk/debug/app-debug.apk', sha256: apkSha256, signing: 'debug-key-only; no production signing' },
+          };
+          await writeFile(`${process.env.RUNNER_TEMP}/android-debug-build-manifest.json`, `${JSON.stringify(report, null, 2)}\n`);
+          console.log(`android_build_manifest=pass source=${sourceCommit} frontend=${frontendGitlink} apk_sha256=${apkSha256} signed_attestation=false`);
+          NODE
+
+      - name: Upload debug-signed Android test APK
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-signed-android-test-${{ github.run_id }}
+          path: |
+            mobile/android/app/build/outputs/apk/debug/app-debug.apk
+            ${{ runner.temp }}/android-debug-build-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stop runner storage sampling
+        if: always() && steps.storage_start.outcome == 'success'
+        shell: bash
+        run: node workflow-tools/scripts/runner-storage-monitor.mjs stop --output "$RUNNER_TEMP/runner-storage-android-validation.json"
+
+      - name: Upload runner storage measurement
+        if: always() && steps.storage_start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-storage-android-validation-${{ github.run_id }}
+          path: ${{ runner.temp }}/runner-storage-android-validation.json
+          if-no-files-found: error
+          retention-days: 7
+
+  ios-platform-availability:
+    name: iOS validation availability (candidate source has no iOS project)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: scrolith-social/scrolith
+          ref: 4443d68e78064dcb03af64f622bb8503bcd8c52b
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Record iOS platform coverage disposition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '4443d68e78064dcb03af64f622bb8503bcd8c52b'
+          if [ -d mobile/ios ] || find mobile -maxdepth 4 \( -name '*.xcodeproj' -o -name '*.xcworkspace' \) -print -quit | grep -q .; then
+            echo 'The pinned candidate unexpectedly contains an iOS project; add a dedicated unsigned Xcode validation before this check can be treated as complete.' >&2
+            exit 1
+          fi
+          printf 'ios_validation_status=unsupported\nios_reason=no_committed_ios_project_in_pinned_candidate\nsource_sha=4443d68e78064dcb03af64f622bb8503bcd8c52b\n' > "$RUNNER_TEMP/ios-validation-status.txt"
+          cat "$RUNNER_TEMP/ios-validation-status.txt"
+
+      - name: Retain explicit iOS unsupported status
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-validation-availability-${{ github.run_id }}
+          path: ${{ runner.temp }}/ios-validation-status.txt
+          if-no-files-found: warn
+          retention-days: 7

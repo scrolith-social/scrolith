@@ -25,7 +25,7 @@ const tap = ({ prefix = '#', tests = 3, suites = 1, pass = 3, fail = 0, cancelle
   `${prefix} tests ${tests}\n${prefix} suites ${suites}\n${prefix} pass ${pass}\n${prefix} fail ${fail}\n${prefix} cancelled ${cancelled}\n${prefix} skipped ${skipped}\n${prefix} todo ${todo}\n`;
 
 test('Node TAP accepts complete legacy and current reporter summaries', async () => {
-  for (const output of [tap(), tap({ prefix: 'ℹ', tests: 54, pass: 54 }), tap({ prefix: 'â„¹' })]) {
+  for (const output of [tap(), tap({ prefix: '\u2139', tests: 54, pass: 54 })]) {
     const pass = await run(output);
     assert.equal(pass.status, 0, pass.stderr);
   }
@@ -76,6 +76,48 @@ const jestSummary = (overrides = {}) => ({
   ...overrides,
 });
 
+const guardReport = () => ({
+  schemaVersion: 1,
+  source: {
+    rootSha: '4443d68e78064dcb03af64f622bb8503bcd8c52b',
+    frontendGitlinkSha: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e',
+  },
+  jest: {
+    numTotalTestSuites: 2, numPassedTestSuites: 0, numFailedTestSuites: 0, numPendingTestSuites: 2,
+    numTotalTests: 12, numPassedTests: 0, numFailedTests: 0, numPendingTests: 12, numTodoTests: 0,
+    testResults: [
+      {
+        name: '/runner/backend/src/__tests__/profile.runtime-role.integration.test.ts',
+        status: 'pending',
+        assertionResults: [
+          'GET creates/reloads a profile and PUT persists editable fields with HTTP success',
+          'language preference save and follow onboarding completion persist and reload under the narrow runtime role',
+        ].map((title) => ({ status: 'pending', title, ancestorTitles: ['authenticated profile save through the production server and runtime role'] })),
+      },
+      {
+        name: '/runner/backend/src/__tests__/community.financial-history.runtime.integration.test.ts',
+        status: 'pending',
+        assertionResults: [
+          'creator deletion archives paid ads, preserves payment evidence, and still deletes an unpaid draft',
+          'synthetic signed ad-payment webhook updates only permitted settlement fields',
+          'a creator delete archives when a payment row already exists on a draft ad',
+          'the mounted admin ads API can moderate a paid ad without deleting its payment history',
+          'unlike/re-like and post removal preserve Gcoin earning history',
+          'account deletion soft-deactivates the user and retains their Gcoin actor reference',
+          'Founding Partner admin routes preserve enabled flows and fail closed when money movement is disabled',
+          'concurrent close and open-period writes preserve enabled behavior and fail closed when disabled',
+          'actual server admin routes require JWT authentication and administrator authorization',
+          'runtime-role HTTP integration requires explicit disposable-target approval',
+        ].map((title, index) => ({
+          status: 'pending',
+          title,
+          ancestorTitles: index === 9 ? [] : ['financial-history routes under the runtime database role'],
+        })),
+      },
+    ],
+  },
+});
+
 const jestOutput = (summary) =>
   `[jest] group 1/2: 2 files\n[jest] group 2/2: 1 files\n[jest] aggregate ${JSON.stringify(summary)}\n`;
 
@@ -101,33 +143,49 @@ test('Jest aggregate requires exact count accounting and complete unique group e
   assert.equal((await run('Jest produced no structured summary\n', 'jest')).status, 1);
 });
 
-test('Jest accepts only the exact reviewed guarded-suite skip baseline', async () => {
-  const paths = [
-    '/runner/backend/src/__tests__/profile.runtime-role.integration.test.ts',
-    '/runner/backend/src/__tests__/community.financial-history.runtime.integration.test.ts',
-  ];
-  const guard = {
-    numTotalTestSuites: 2, numPassedTestSuites: 0, numFailedTestSuites: 0, numPendingTestSuites: 2,
-    numTotalTests: 3, numPassedTests: 0, numFailedTests: 0, numPendingTests: 3, numTodoTests: 0,
-    testResults: paths.map((name, index) => ({
-      name,
-      status: 'pending',
-      assertionResults: Array.from({ length: index + 1 }, () => ({ status: 'pending' })),
-    })),
-  };
+test('Jest accepts only exact source-bound guarded suites and pending test identities', async () => {
+  const guard = guardReport();
   assert.equal((await run(guard, 'jest-guards')).status, 0);
 
-  const altered = structuredClone(guard);
-  altered.testResults[0].assertionResults[0].status = 'passed';
-  assert.equal((await run(altered, 'jest-guards')).status, 1, 'guarded suite execution cannot be misreported as an expected skip');
+  const alteredTitle = structuredClone(guard);
+  alteredTitle.jest.testResults[0].assertionResults[0].title = 'different test';
+  assert.equal((await run(alteredTitle, 'jest-guards')).status, 1, 'guarded test identities are exact');
+  const alteredStatus = structuredClone(guard);
+  alteredStatus.jest.testResults[0].assertionResults[0].status = 'passed';
+  assert.equal((await run(alteredStatus, 'jest-guards')).status, 1, 'guarded suite execution cannot be misreported as an expected skip');
+  const alteredSource = structuredClone(guard);
+  alteredSource.source.rootSha = '0'.repeat(40);
+  assert.equal((await run(alteredSource, 'jest-guards')).status, 1, 'guard baseline is bound to exact candidate SHA');
+  const alteredFrontend = structuredClone(guard);
+  alteredFrontend.source.frontendGitlinkSha = '0'.repeat(40);
+  assert.equal((await run(alteredFrontend, 'jest-guards')).status, 1, 'guard baseline is bound to exact frontend gitlink');
   const extra = structuredClone(guard);
-  extra.testResults.push({ name: '/backend/src/other.test.ts', assertionResults: [{ status: 'pending' }] });
+  extra.jest.testResults.push({ name: '/backend/src/other.test.ts', assertionResults: [{ status: 'pending' }] });
   assert.equal((await run(extra, 'jest-guards')).status, 1);
+  const count = structuredClone(guard);
+  count.jest.numPendingTests = 11;
+  assert.equal((await run(count, 'jest-guards')).status, 1, 'a reduced pending count is rejected');
+  for (const mutate of [
+    (report) => { report.jest.numTotalTestSuites = -1; },
+    (report) => { report.jest.numPassedTests = '0'; },
+    (report) => { report.jest.numTodoTests = Number.NaN; },
+    (report) => { report.jest.testResults[0].name = '/unexpected/profile.runtime-role.integration.test.ts'; },
+    (report) => { report.jest.testResults[0].assertionResults[0].ancestorTitles = ['forged suite']; },
+    (report) => { report.jest.numTotalTests = 11; },
+  ]) {
+    const malformed = structuredClone(guard);
+    mutate(malformed);
+    assert.equal((await run(malformed, 'jest-guards')).status, 1, 'guard report must preserve exact paths, identities, and valid counts');
+  }
 
   const aggregate = jestSummary({
-    numTotalTests: 7, numPassedTests: 4, numPendingTests: 3,
+    numTotalTests: 16, numPassedTests: 4, numPendingTests: 12,
     numTotalTestSuites: 4, numPassedTestSuites: 2, numPendingTestSuites: 2,
   });
   assert.equal((await run(jestOutput(aggregate), 'jest', guard)).status, 0);
-  assert.equal((await run(jestOutput(jestSummary({ ...aggregate, numPendingTests: 4 })), 'jest', guard)).status, 1);
+  assert.equal((await run(jestOutput(jestSummary({ ...aggregate, numPendingTests: 13 })), 'jest', guard)).status, 1);
+  const badBound = structuredClone(guard);
+  badBound.jest.numPendingTestSuites = -1;
+  assert.equal((await run(jestOutput(aggregate), 'jest', badBound)).status, 1, 'aggregate cannot trust an invalid bound guard report');
+  assert.equal((await run(jestOutput(aggregate), 'jest')).status, 1, 'pending tests are never allowed without a bound guard report');
 });
