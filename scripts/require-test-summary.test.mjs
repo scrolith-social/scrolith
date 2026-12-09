@@ -21,7 +21,7 @@ async function run(output, format = 'node', guard = null) {
   }
 }
 
-const tap = ({ prefix = '#', tests = 3, suites = 0, pass = 3, fail = 0, cancelled = 0, skipped = 0, todo = 0 } = {}) =>
+const tap = ({ prefix = '#', tests = 3, suites = 1, pass = 3, fail = 0, cancelled = 0, skipped = 0, todo = 0 } = {}) =>
   `${prefix} tests ${tests}\n${prefix} suites ${suites}\n${prefix} pass ${pass}\n${prefix} fail ${fail}\n${prefix} cancelled ${cancelled}\n${prefix} skipped ${skipped}\n${prefix} todo ${todo}\n`;
 
 test('Node TAP accepts complete legacy and current reporter summaries', async () => {
@@ -33,6 +33,11 @@ test('Node TAP accepts complete legacy and current reporter summaries', async ()
   assert.equal(grouped.status, 0, grouped.stderr);
 });
 
+test('Node TAP accepts passing top-level tests when the reporter suite count is zero', async () => {
+  const result = await run(tap({ suites: 0 }));
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('Node TAP rejects missing, empty, inconsistent, skipped, todo, cancelled, and duplicate summaries', async () => {
   const invalid = [
     'no test output',
@@ -42,7 +47,7 @@ test('Node TAP rejects missing, empty, inconsistent, skipped, todo, cancelled, a
     tap({ tests: 3, pass: 2, cancelled: 1 }),
     tap({ tests: 3, pass: 2, skipped: 1 }),
     tap({ tests: 3, pass: 2, todo: 1 }),
-    tap().replace('# suites 0\n', ''),
+    tap().replace('# suites 1\n', ''),
     tap().replace('# pass 3\n', '# pass -3\n'),
     `${tap()}${tap()}`,
     `${tap()}# tests 3\n`,
@@ -80,6 +85,8 @@ test('Jest aggregate requires exact count accounting and complete unique group e
   const invalid = [
     jestSummary({ complete: false }),
     jestSummary({ numTotalTests: 0, numPassedTests: 0 }),
+    jestSummary({ numTotalTestSuites: 0, numPassedTestSuites: 0, numTotalTests: 0, numPassedTests: 0 }),
+    jestSummary({ numTotalTestSuites: 2, numPassedTestSuites: 0, numPendingTestSuites: 2 }),
     jestSummary({ numPassedTests: 3 }),
     jestSummary({ numFailedTests: 1 }),
     jestSummary({ numTodoTests: 1 }),

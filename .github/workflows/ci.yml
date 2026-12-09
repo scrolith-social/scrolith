@@ -75,6 +75,15 @@ jobs:
           npm_config_engine_strict: 'true'
         run: npm ci --engine-strict
 
+      - name: Run required asset generation unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/assets-unit.tap"
+          trap 'rm -f "$report"' EXIT
+          npm run test:assets:unit 2>&1 | tee "$report"
+          node scripts/require-test-summary.mjs "$report" node
+
       - name: Run required frontend certification unit tests
         shell: bash
         run: |
@@ -98,10 +107,14 @@ jobs:
 
 
       - name: Build production frontend against inert backend URL
+        shell: bash
         env:
           VITE_BACKEND_URL: https://backend.invalid
           BACKEND_URL: https://backend.invalid
-        run: npm run build
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/tsc --noEmit
+          npm run build
 
       - name: Record nondeployable frontend build provenance
         shell: bash
@@ -132,35 +145,38 @@ jobs:
           retention-days: 7
 
       - name: Validate CI workflow and gate contracts
-        run: node --test scripts/ci-quality-workflows.test.mjs scripts/ci-secrets-workflow-policy.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs scripts/isolated-cypress-proxy.test.mjs
+        run: node --test scripts/ci-quality-workflows.test.mjs scripts/ci-secrets-workflow-policy.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs scripts/run-npm-audit-scopes.test.mjs scripts/isolated-cypress-proxy.test.mjs
 
-      - name: Enforce root dependency audit gates
+  dependency-audit:
+    name: Root dependency audit reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for lockfile audit
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          check-latest: false
+
+      - name: Run both root audit scopes and retain each report
         shell: bash
-        run: |
-          set -euo pipefail
-          prod_report="$RUNNER_TEMP/npm-audit-production.json"
-          prod_stderr="$RUNNER_TEMP/npm-audit-production.stderr"
-          full_report="$RUNNER_TEMP/npm-audit-full.json"
-          full_stderr="$RUNNER_TEMP/npm-audit-full.stderr"
-          trap 'rm -f "$prod_report" "$prod_stderr" "$full_report" "$full_stderr"' EXIT
-          prod_exit=0
-          full_exit=0
-          if npm audit --package-lock-only --omit=dev --json --registry=https://registry.npmjs.org >"$prod_report" 2>"$prod_stderr"; then
-            prod_exit=0
-          else
-            prod_exit=$?
-          fi
-          if npm audit --package-lock-only --json --registry=https://registry.npmjs.org >"$full_report" 2>"$full_stderr"; then
-            full_exit=0
-          else
-            full_exit=$?
-          fi
-          gate_failed=0
-          node scripts/check-npm-audit-report.mjs "$prod_report" production "$prod_exit" || gate_failed=1
-          node scripts/check-npm-audit-report.mjs "$full_report" full "$full_exit" || gate_failed=1
-          if [ "$gate_failed" -ne 0 ]; then
-            exit 1
-          fi
+        run: node scripts/run-npm-audit-scopes.mjs root "$RUNNER_TEMP/scrolith-root-audits"
+
+      - name: Upload root audit reports even when the gate fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-npm-audit-reports-${{ github.run_id }}
+          path: ${{ runner.temp }}/scrolith-root-audits/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
   isolated-browser:
     name: Local synthetic Cypress smoke
