@@ -1335,11 +1335,11 @@ jobs:
           node-version: '22.23.5'
           check-latest: false
 
-      - name: Set up JDK 17 for the pinned Android Gradle plugin
+      - name: Set up JDK 21 for the candidate Android Java source level
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
           check-latest: false
 
       - name: Verify mobile source, lockfiles, and exact frontend pin

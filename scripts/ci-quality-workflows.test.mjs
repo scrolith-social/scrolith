@@ -327,8 +327,8 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
 
   const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
   assert.match(android, /uses: actions\/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6\.3\.0/);
-  assert.match(android, /distribution: temurin[\s\S]*java-version: '17'/,
-    'AGP 8.13 Android validation must use its supported JDK 17 runtime');
+  assert.match(android, /distribution: temurin[\s\S]*java-version: '21'/,
+    'candidate Java source level 21 requires a JDK 21 compiler; Gradle 8.14.3 supports running on JDK 21');
   assert.match(android, /VITE_SCROLITH_ENV: ci/);
   assert.match(android, /VITE_API_URL: http:\/\/127\.0\.0\.1:4173\/api/);
   assert.match(android, /VITE_BACKEND_URL: http:\/\/127\.0\.0\.1:4173\/api/);
