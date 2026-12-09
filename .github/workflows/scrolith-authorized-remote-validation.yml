@@ -80,10 +80,10 @@ jobs:
         run: |
           set -euo pipefail
           node --check scripts/run-npm-audit-scopes.mjs
-          ruby -e 'require "yaml"; ARGV.each { |file| YAML.parse_file(file); puts "yaml_syntax=pass file=#{file}" }' \
-            .github/workflows/ci.yml \
-            .github/workflows/backend-candidate-validation.yml \
-            .github/workflows/scrolith-authorized-remote-validation.yml
+          ruby -e 'require "yaml"; require "open3"; files = Open3.capture2("git", "ls-files", "-z", ".github/workflows").first.split("\0").select { |file| file.end_with?(".yml", ".yaml") }; abort "no tracked workflow YAML files found" if files.empty?; files.each { |file| YAML.parse_file(file); puts "yaml_syntax=pass file=#{file}" }'
+
+      - name: Run loopback Redis RESP probe tests
+        run: node --test scripts/probe-loopback-redis.test.mjs
 
       - name: Run CI quality and workflow policy regression suites
         if: >-
@@ -292,7 +292,7 @@ jobs:
           set -euo pipefail
           npm ls socket.io-client engine.io-client ws --all | tee "$RUNNER_TEMP/candidate-frontend-npm-ls.txt"
           npm explain socket.io-client engine.io-client ws | tee "$RUNNER_TEMP/candidate-frontend-npm-explain.txt"
-          npm sbom --package-lock-only --json > "$RUNNER_TEMP/candidate-frontend.spdx.json"
+          npm sbom --package-lock-only --sbom-format=spdx > "$RUNNER_TEMP/candidate-frontend.spdx.json"
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
           const sbom = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/candidate-frontend.spdx.json`, 'utf8'));
@@ -528,11 +528,28 @@ jobs:
             rm -f "$preview_log" "$proxy_log"
           }
           trap cleanup EXIT
-          for _ in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:4173/ >/dev/null; then break; fi
+          http_status() {
+            local status
+            status="$(curl --connect-timeout 1 --max-time 1 --silent --output /dev/null --write-out '%{http_code}' "$1" 2>/dev/null || true)"
+            if [[ "$status" =~ ^[0-9]{3}$ ]]; then printf '%s' "$status"; else printf '000'; fi
+          }
+          deadline=$((SECONDS + 60))
+          proxy_status=000
+          preview_status=000
+          while (( SECONDS < deadline )); do
+            proxy_status="$(http_status http://127.0.0.1:4173/)"
+            preview_status="$(http_status http://127.0.0.1:4174/)"
+            if [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ ]]; then break; fi
+            if ! kill -0 "$proxy_pid" 2>/dev/null || ! kill -0 "$preview_pid" 2>/dev/null; then break; fi
             sleep 1
           done
-          curl --fail --silent http://127.0.0.1:4173/ >/dev/null
+          proxy_alive=false
+          preview_alive=false
+          kill -0 "$proxy_pid" 2>/dev/null && proxy_alive=true
+          kill -0 "$preview_pid" 2>/dev/null && preview_alive=true
+          printf 'cypress_readiness proxy_http_status=%s preview_http_status=%s proxy_alive=%s preview_alive=%s\n' \
+            "$proxy_status" "$preview_status" "$proxy_alive" "$preview_alive"
+          [[ "$proxy_status" =~ ^2[0-9]{2}$ && "$preview_status" =~ ^2[0-9]{2}$ ]]
           npx cypress run --spec cypress/e2e/scrolitha_workflows.cy.ts \
             --config-file cypress.config.ts \
             --config baseUrl=http://127.0.0.1:4173
@@ -656,7 +673,7 @@ jobs:
           test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
           test "$(git -C "$source/geezle" rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
           pg_isready --host 127.0.0.1 --port 55432 --username scrolith_test --dbname scrolith_test
-          redis-cli -h 127.0.0.1 -p 56379 ping | grep -Fx PONG
+          node scripts/probe-loopback-redis.mjs --host 127.0.0.1 --port 56379
 
       - name: Install exact backend dependencies
         working-directory: test-dependencies/candidate-integration/geezle-backend

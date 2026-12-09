@@ -59,6 +59,10 @@ test('hosted validation includes strict install, dependency graph, unsigned pack
   assert.match(buildStep, /tsc --noEmit[\s\S]*npm run build/);
   assert.match(workflow, /require-test-summary\.test\.mjs/);
   assert.match(workflow, /isolated-cypress-proxy\.test\.mjs/);
+  const contractJob = jobBlock('workflow-contracts');
+  assert.match(contractJob, /Open3\.capture2\("git", "ls-files", "-z"/);
+  assert.match(contractJob, /abort "no tracked workflow YAML files found"/);
+  assert.match(contractJob, /node --test scripts\/probe-loopback-redis\.test\.mjs/);
 });
 
 test('validation workflow is branch-limited, read-only, credential-free, and uses pinned actions', () => {
@@ -84,8 +88,20 @@ test('validation workflow is branch-limited, read-only, credential-free, and use
   assert.match(candidateFrontend, /4443d68e78064dcb03af64f622bb8503bcd8c52b/);
   assert.match(candidateFrontend, /4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e/);
   assert.match(candidateFrontend, /npm ls socket\.io-client engine\.io-client ws --all/);
-  assert.match(candidateFrontend, /npm sbom --package-lock-only --json/);
+  assert.match(candidateFrontend, /npm sbom --package-lock-only --sbom-format=spdx/);
   assert.match(candidateFrontend, /npm run typecheck:production/);
   assert.match(candidateFrontend, /realtime-b24c/);
   assert.doesNotMatch(candidateFrontend, /\$\{\{\s*secrets\.|azure\/login|id-token:\s*write/);
+  assert.match(workflow, /node scripts\/probe-loopback-redis\.mjs --host 127\.0\.0\.1 --port 56379/);
+  assert.doesNotMatch(workflow, /redis-cli -h 127\.0\.0\.1/);
+
+  const cypressStep = workflow.match(/- name: Run the isolated local Cypress spec[\s\S]*?(?=\n  windows-desktop-packaging:)/)?.[0] ?? '';
+  assert.match(cypressStep, /curl --connect-timeout 1 --max-time 1 --silent --output \/dev\/null --write-out '%\{http_code\}'/);
+  assert.match(cypressStep, /if \[\[ "\$status" =~ \^\[0-9\]\{3\}\$ \]\]; then printf '%s' "\$status"; else printf '000'; fi/);
+  assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4173\//);
+  assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4174\//);
+  assert.match(cypressStep, /cypress_readiness proxy_http_status=.*preview_http_status=.*proxy_alive=.*preview_alive=/);
+  assert.ok(cypressStep.indexOf('cypress_readiness') < cypressStep.indexOf('npx cypress run'));
+  assert.match(cypressStep, /rm -f "\$preview_log" "\$proxy_log"/);
+  assert.doesNotMatch(cypressStep, /cat "?\$?(?:preview|proxy)_log|tee.*(?:preview|proxy)_log/);
 });
