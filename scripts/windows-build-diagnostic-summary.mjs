@@ -69,19 +69,43 @@ export function fallbackWindowsBuildSummary(input) {
   };
 }
 
+export function fallbackWindowsBuildSummaryForSource(sourceSha) {
+  if (!/^[a-f0-9]{40}$/i.test(sourceSha ?? '')) {
+    throw new Error('invalid diagnostic source');
+  }
+  const phases = [...allowedPhases].map((name) => ({
+    name,
+    status: 'unknown',
+    exitCode: null,
+    classifications: ['unclassified'],
+  }));
+  return {
+    schemaVersion: 1,
+    sourceSha: sourceSha.toLowerCase(),
+    overall: 'failed',
+    diagnosticStatus: 'fallback_unclassified',
+    phases,
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const fallback = process.argv[2] === '--fallback';
-  const inputPath = process.argv[fallback ? 3 : 2];
-  const outputPath = process.argv[fallback ? 4 : 3];
-  if (!inputPath || !outputPath) {
-    console.error('usage: windows-build-diagnostic-summary.mjs [--fallback] <private-input.json> <safe-output.json>');
+  const sourceOnlyFallback = process.argv[2] === '--fallback-source';
+  const sourceSha = sourceOnlyFallback ? process.argv[3] : null;
+  const inputPath = sourceOnlyFallback ? null : process.argv[fallback ? 3 : 2];
+  const outputPath = process.argv[sourceOnlyFallback ? 4 : fallback ? 4 : 3];
+  if ((sourceOnlyFallback ? !sourceSha : !inputPath) || !outputPath) {
+    console.error('usage: windows-build-diagnostic-summary.mjs [--fallback <private-input.json> | --fallback-source <source-sha>] <safe-output.json>');
     process.exitCode = 2;
   } else {
     try {
-      const input = JSON.parse(await readFile(inputPath, 'utf8'));
-      const summary = fallback ? fallbackWindowsBuildSummary(input) : await summarizeWindowsBuild(input);
+      const input = sourceOnlyFallback ? null : JSON.parse(await readFile(inputPath, 'utf8'));
+      const summary = sourceOnlyFallback
+        ? fallbackWindowsBuildSummaryForSource(sourceSha)
+        : fallback ? fallbackWindowsBuildSummary(input) : await summarizeWindowsBuild(input);
       await writeFile(outputPath, `${JSON.stringify(summary, null, 2)}\n`, { flag: 'wx' });
-      console.log(`windows_build_diagnostic=${fallback ? 'fallback' : 'pass'} source=${summary.sourceSha} overall=${summary.overall} phases=${summary.phases.length}`);
+      const mode = sourceOnlyFallback ? 'fallback_source_only' : fallback ? 'fallback' : 'pass';
+      console.log(`windows_build_diagnostic=${mode} source=${summary.sourceSha} overall=${summary.overall} phases=${summary.phases.length}`);
       for (const phase of summary.phases) {
         console.log(`windows_build_phase=${phase.name} status=${phase.status} exit_code=${phase.exitCode ?? 'not-run'} classification=${phase.classifications.join(',') || 'none'}`);
       }

@@ -1058,23 +1058,32 @@ jobs:
           VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-input.json'
           $summaryPath = Join-Path $env:RUNNER_TEMP 'windows-build-diagnostic-summary.json'
-          if (-not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
-            if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) {
-              throw 'Safe Windows diagnostic state is unavailable; private logs remain on the ephemeral runner.'
+          $summaryReady = $false
+          if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
+            try {
+              $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+              if ($summary.sourceSha -eq $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -and $summary.phases.Count -eq 3 -and
+                  -not ($summary.phases | Where-Object { $_.PSObject.Properties.Name -contains 'logPath' })) {
+                $summaryReady = $true
+              }
+            } catch {
+              $summaryReady = $false
             }
-            node .\scripts\windows-build-diagnostic-summary.mjs --fallback $inputPath $summaryPath
+          }
+          if (-not $summaryReady) {
+            if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
+              Remove-Item -LiteralPath $summaryPath -Force
+            }
+            node .\scripts\windows-build-diagnostic-summary.mjs --fallback-source $env:VALIDATION_HEAD_SHA $summaryPath
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
-              throw 'Safe Windows diagnostic fallback failed; private logs remain on the ephemeral runner.'
+              throw 'Safe Windows status-only fallback failed; private logs remain on the ephemeral runner.'
             }
-          }
-          $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-          if ($summary.sourceSha -ne $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -or $summary.phases.Count -ne 3) {
-            throw 'Windows diagnostic summary source or phase count is invalid.'
-          }
-          if ($summary.phases | Where-Object { $_.PSObject.Properties.Name -contains 'logPath' }) {
-            throw 'Windows diagnostic summary contains a private log path.'
+            $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+            if ($summary.sourceSha -ne $env:VALIDATION_HEAD_SHA.ToLowerInvariant() -or $summary.phases.Count -ne 3 -or
+                -not ($summary.diagnosticStatus -eq 'fallback_unclassified')) {
+              throw 'Windows status-only fallback source or phase structure is invalid.'
+            }
           }
           $diagnosticStatus = 'classified'
           if ($summary.PSObject.Properties.Name -contains 'diagnosticStatus') { $diagnosticStatus = $summary.diagnosticStatus }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { fallbackWindowsBuildSummary, summarizeWindowsBuild } from './windows-build-diagnostic-summary.mjs';
+import { fallbackWindowsBuildSummary, fallbackWindowsBuildSummaryForSource, summarizeWindowsBuild } from './windows-build-diagnostic-summary.mjs';
 
 test('Windows build diagnostics keep only fixed phase status and safe classifications', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'windows-build-log-test-'));
@@ -125,6 +125,43 @@ test('Windows diagnostic fallback CLI writes only the validated unclassified sum
     assert.equal(summary.sourceSha, 'd'.repeat(40));
     assert.deepEqual(summary.phases.map((phase) => phase.classifications), [[], ['unclassified'], ['not-run']]);
     assert.doesNotMatch(`${stdout}${JSON.stringify(summary)}`, /private-value|password=|\.log/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('source-only Windows fallback writes a fixed unclassified summary without private input', () => {
+  const summary = fallbackWindowsBuildSummaryForSource('E'.repeat(40));
+  assert.deepEqual(summary, {
+    schemaVersion: 1,
+    sourceSha: 'e'.repeat(40),
+    overall: 'failed',
+    diagnosticStatus: 'fallback_unclassified',
+    phases: [
+      { name: 'native-rebuild', status: 'unknown', exitCode: null, classifications: ['unclassified'] },
+      { name: 'nsis-package', status: 'unknown', exitCode: null, classifications: ['unclassified'] },
+      { name: 'portable-package', status: 'unknown', exitCode: null, classifications: ['unclassified'] },
+    ],
+  });
+  assert.throws(() => fallbackWindowsBuildSummaryForSource('not-a-sha'), /invalid diagnostic source/);
+  assert.doesNotMatch(JSON.stringify(summary), /logPath|password|token|private/);
+});
+
+test('source-only Windows fallback CLI works when private diagnostic state is unavailable', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'windows-build-source-fallback-'));
+  try {
+    const outputPath = join(directory, 'summary.json');
+    const stdout = execFileSync(process.execPath, [
+      fileURLToPath(new URL('./windows-build-diagnostic-summary.mjs', import.meta.url)),
+      '--fallback-source', 'F'.repeat(40), outputPath,
+    ], { encoding: 'utf8' });
+    const summary = JSON.parse(await readFile(outputPath, 'utf8'));
+    assert.equal(summary.sourceSha, 'f'.repeat(40));
+    assert.equal(summary.diagnosticStatus, 'fallback_unclassified');
+    assert.equal(summary.phases.length, 3);
+    assert.ok(summary.phases.every((phase) => phase.status === 'unknown' && phase.exitCode === null));
+    assert.match(stdout, /windows_build_diagnostic=fallback_source_only/);
+    assert.doesNotMatch(`${stdout}${JSON.stringify(summary)}`, /logPath|password|token|private/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
