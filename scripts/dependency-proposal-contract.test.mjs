@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+
+const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
+const status = await readFile(new URL('../docs/quality/electron-dependency-validation-status.md', import.meta.url), 'utf8');
+const workflow = await readFile(new URL('../.github/workflows/scrolith-authorized-remote-validation.yml', import.meta.url), 'utf8');
+
+function jobBlock(name) {
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === `  ${name}:`);
+  assert.notEqual(start, -1, `job ${name} must exist`);
+  let end = lines.findIndex((line, index) => index > start && /^  [A-Za-z0-9_-]+:\s*$/.test(line));
+  if (end === -1) end = lines.length;
+  return lines.slice(start, end).join('\n');
+}
+
+test('proposal pins the reported Electron and Cypress candidates and the patched tar release', () => {
+  assert.equal(packageJson.devDependencies.electron, '^45.6.1');
+  assert.equal(packageJson.devDependencies.cypress, '^15.21.2');
+  assert.equal(packageJson.overrides.tar, '8.1.5');
+  assert.deepEqual(lock.packages['node_modules/tar'], {
+    version: '8.1.5',
+    resolved: 'https://registry.npmjs.org/tar/-/tar-8.1.5.tgz',
+    integrity: 'sha512-59kJNNa8gqGzB/R+qFijxZx6HY0ItDoEutkEG9BY00b4vbJ9F3QdP4jLg9LkP6sG0fPSBL9wVSCrEhFRHEbjaA==',
+    dev: true,
+    license: 'BlueOak-1.0.0',
+    engines: { node: '>=22' },
+  });
+});
+
+test('known stable parent ranges and the unresolved native rebuild risk remain explicit', () => {
+  assert.equal(lock.packages['node_modules/app-builder-lib'].dependencies.tar, '^7.5.7');
+  assert.equal(lock.packages['node_modules/node-gyp'].dependencies.tar, '^7.5.4');
+  assert.equal(lock.packages['node_modules/@electron/rebuild'].dependencies['node-gyp'], '^12.2.0');
+  assert.match(status, /NO-GO/i);
+  assert.match(status, /tar.{0,30}8\.1\.5/s);
+  assert.match(status, /app-builder-lib/);
+  assert.match(status, /node-gyp/);
+  assert.match(status, /native/i);
+  assert.match(status, /not (?:been )?validated/i);
+});
+
+test('hosted validation includes strict install, dependency graph, unsigned packaging, and no publish', () => {
+  assert.match(workflow, /npm ci --engine-strict/);
+  assert.match(workflow, /npm ls tar electron-builder app-builder-lib node-gyp --all/);
+  assert.match(workflow, /npm explain tar/);
+  assert.match(workflow, /desktop:dist:nsis[\s\S]*--publish never/);
+  assert.match(workflow, /desktop:dist:portable[\s\S]*--publish never/);
+  assert.doesNotMatch(workflow, /id-token:\s*write|packages:\s*write|publish_images:\s*true/);
+  assert.doesNotMatch(workflow, /\$\{\{\s*secrets\./);
+  const unitStep = workflow.match(/- name: Run assets, certification, and mobile unit tests[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  for (const script of ['test:assets:unit', 'test:cert:unit', 'test:mobile:unit']) {
+    assert.match(unitStep, new RegExp(`command='${script}'`));
+  }
+  assert.match(unitStep, /npm run "\$command"[\s\S]*require-test-summary\.mjs/);
+  const buildStep = workflow.match(/- name: Build production frontend with inert backend origin[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(buildStep, /tsc --noEmit[\s\S]*npm run build/);
+  assert.match(workflow, /require-test-summary\.test\.mjs/);
+  assert.match(workflow, /isolated-cypress-proxy\.test\.mjs/);
+});
+
+test('validation workflow is branch-limited, read-only, credential-free, and uses pinned actions', () => {
+  assert.match(workflow, /push:[\s\S]*codex\/scrolith-dependency-remote-validation-20261209[\s\S]*codex\/scrolith-ci-quality-remote-validation-20261209/);
+  assert.match(workflow, /pull_request:[\s\S]*codex\/scrolith-main-dependency-security-20261208[\s\S]*codex\/scrolith-ci-quality-gates-20261208/);
+  assert.doesNotMatch(workflow, /workflow_dispatch|pull_request_target|schedule:/);
+  assert.match(workflow, /permissions:\s*\n  contents: read/);
+  assert.doesNotMatch(workflow, /(?:id-token|contents|packages|actions|deployments):\s*write|write-all/);
+  assert.doesNotMatch(workflow, /\$\{\{\s*secrets\.|azure\/login|aws-actions|ACTIONS_ID_TOKEN_REQUEST_TOKEN|docker push|az acr/);
+  assert.doesNotMatch(workflow, /runs-on:\s*['"]?[^\n]*(?:large|\+|\d+xl)/i);
+  const actions = [...workflow.matchAll(/^\s+uses:\s+([^\s]+)(.*)$/gm)];
+  assert.ok(actions.length > 0);
+  for (const [, action, comment] of actions) {
+    assert.match(action, /@[0-9a-f]{40}$/);
+    assert.match(comment, /^\s+#\s+v\d/);
+  }
+  assert.match(workflow, /retention-days:\s*7/);
+  const candidateFrontend = jobBlock('candidate-frontend-artifact');
+  assert.match(candidateFrontend, /4443d68e78064dcb03af64f622bb8503bcd8c52b/);
+  assert.match(candidateFrontend, /4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e/);
+  assert.match(candidateFrontend, /npm ls socket\.io-client engine\.io-client ws --all/);
+  assert.match(candidateFrontend, /npm sbom --package-lock-only --json/);
+  assert.match(candidateFrontend, /npm run typecheck:production/);
+  assert.match(candidateFrontend, /realtime-b24c/);
+  assert.doesNotMatch(candidateFrontend, /\$\{\{\s*secrets\.|azure\/login|id-token:\s*write/);
+});
