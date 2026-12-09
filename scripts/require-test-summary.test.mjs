@@ -92,7 +92,7 @@ const guardReport = () => ({
         assertionResults: [
           'GET creates/reloads a profile and PUT persists editable fields with HTTP success',
           'language preference save and follow onboarding completion persist and reload under the narrow runtime role',
-        ].map((title) => ({ status: 'pending', title, ancestorTitles: ['authenticated profile save through the production server and runtime role'] })),
+        ].map((title) => ({ status: 'pending', title, ancestorTitles: [] })),
       },
       {
         name: '/runner/backend/src/__tests__/community.financial-history.runtime.integration.test.ts',
@@ -108,10 +108,10 @@ const guardReport = () => ({
           'concurrent close and open-period writes preserve enabled behavior and fail closed when disabled',
           'actual server admin routes require JWT authentication and administrator authorization',
           'runtime-role HTTP integration requires explicit disposable-target approval',
-        ].map((title, index) => ({
+        ].map((title) => ({
           status: 'pending',
           title,
-          ancestorTitles: index === 9 ? [] : ['financial-history routes under the runtime database role'],
+          ancestorTitles: [],
         })),
       },
     ],
@@ -177,6 +177,13 @@ test('Jest accepts only exact source-bound guarded suites and pending test ident
     mutate(malformed);
     assert.equal((await run(malformed, 'jest-guards')).status, 1, 'guard report must preserve exact paths, identities, and valid counts');
   }
+
+  const syntheticSecrets = structuredClone(guard);
+  syntheticSecrets.jest.testResults[0].assertionResults[0].ancestorTitles = ['synthetic-secret-marker'];
+  const diagnostic = await run(syntheticSecrets, 'jest-guards');
+  assert.equal(diagnostic.status, 1);
+  assert.match(diagnostic.stderr, /reason=assertion-ancestry/);
+  assert.doesNotMatch(`${diagnostic.stdout}${diagnostic.stderr}`, /synthetic-secret-marker|4443d68|4ba640f/i);
 
   const aggregate = jestSummary({
     numTotalTests: 16, numPassedTests: 4, numPendingTests: 12,

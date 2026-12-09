@@ -8,14 +8,12 @@ const reviewedGuardSource = Object.freeze({
 });
 const reviewedGuardSuites = new Map([
   ['src/__tests__/profile.runtime-role.integration.test.ts', {
-    suiteTitle: 'authenticated profile save through the production server and runtime role',
     tests: [
       'GET creates/reloads a profile and PUT persists editable fields with HTTP success',
       'language preference save and follow onboarding completion persist and reload under the narrow runtime role',
     ],
   }],
   ['src/__tests__/community.financial-history.runtime.integration.test.ts', {
-    suiteTitle: 'financial-history routes under the runtime database role',
     tests: [
       'creator deletion archives paid ads, preserves payment evidence, and still deletes an unpaid draft',
       'synthetic signed ad-payment webhook updates only permitted settlement fields',
@@ -51,11 +49,11 @@ async function readJson(path, description) {
 const safeCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 function validateGuardReport(bound) {
+  if (bound?.schemaVersion !== 1) return { error: 'schema-version' };
   if (
-    bound?.schemaVersion !== 1 ||
     bound?.source?.rootSha !== reviewedGuardSource.rootSha ||
     bound?.source?.frontendGitlinkSha !== reviewedGuardSource.frontendGitlinkSha
-  ) return null;
+  ) return { error: 'source-binding' };
   const report = bound.jest;
   const expected = new Set(reviewedGuardSuites.keys());
   const results = report?.testResults;
@@ -63,27 +61,31 @@ function validateGuardReport(bound) {
     'numTotalTestSuites', 'numPassedTestSuites', 'numFailedTestSuites', 'numPendingTestSuites',
     'numTotalTests', 'numPassedTests', 'numFailedTests', 'numPendingTests', 'numTodoTests',
   ];
-  if (!Array.isArray(results) || results.length !== expected.size || !report || countFields.some((field) => !safeCount(report[field]))) return null;
+  if (!Array.isArray(results) || results.length !== expected.size || !report) return { error: 'suite-count' };
+  if (countFields.some((field) => !safeCount(report[field]))) return { error: 'count-fields' };
   const seen = new Set();
   let pendingTests = 0;
   for (const result of results) {
     const path = String(result?.name || '').replaceAll('\\', '/');
     const match = [...expected].find((candidate) => path === candidate || path.endsWith(`/${candidate}`));
-    if (!match || seen.has(match)) return null;
+    if (!match) return { error: 'suite-identity' };
+    if (seen.has(match)) return { error: 'duplicate-suite' };
     seen.add(match);
     const contract = reviewedGuardSuites.get(match);
     const assertions = result.assertionResults;
-    if (result.status !== 'pending' || !Array.isArray(assertions) || assertions.length !== contract.tests.length) return null;
+    if (result.status !== 'pending') return { error: 'suite-status' };
+    if (!Array.isArray(assertions)) return { error: 'assertion-list' };
+    if (assertions.length !== contract.tests.length) return { error: 'assertion-count' };
     for (let index = 0; index < contract.tests.length; index += 1) {
       const assertion = assertions[index];
-      const expectedAncestors = match === 'src/__tests__/community.financial-history.runtime.integration.test.ts' &&
-        contract.tests[index] === 'runtime-role HTTP integration requires explicit disposable-target approval'
-        ? []
-        : [contract.suiteTitle];
       if (
-        assertion?.status !== 'pending' || assertion?.title !== contract.tests[index] ||
-        JSON.stringify(assertion?.ancestorTitles) !== JSON.stringify(expectedAncestors)
-      ) return null;
+        assertion?.title !== contract.tests[index]
+      ) return { error: 'assertion-identity' };
+      if (assertion?.status !== 'pending') return { error: 'assertion-status' };
+      // These reviewed files use top-level test() declarations, not describe().
+      // Keep their empty ancestor lists exact so a structurally different suite
+      // cannot inherit the pending-test allowance.
+      if (JSON.stringify(assertion?.ancestorTitles) !== '[]') return { error: 'assertion-ancestry' };
     }
     pendingTests += assertions.length;
   }
@@ -93,8 +95,9 @@ function validateGuardReport(bound) {
     report.numFailedTestSuites !== 0 || report.numPendingTestSuites !== expected.size ||
     report.numTotalTests !== pendingTests || report.numPassedTests !== 0 ||
     report.numFailedTests !== 0 || report.numPendingTests !== pendingTests ||
-    report.numTodoTests !== 0 || pendingTests !== 12
-  ) return null;
+    report.numTodoTests !== 0
+  ) return { error: 'summary-counts' };
+  if (pendingTests !== 12) return { error: 'pending-total' };
   return { suites: expected.size, tests: pendingTests };
 }
 
@@ -161,7 +164,7 @@ if (format === 'node') {
 } else if (format === 'jest-guards') {
   const bound = await readJson(reportPath, 'source-bound Jest guarded-suite report');
   const guard = validateGuardReport(bound);
-  if (!guard) fail('guard baseline identities, source binding, or machine-readable counts differ from the reviewed baseline');
+  if (guard.error) fail(`guard baseline is invalid reason=${guard.error}`);
   console.log(`jest_guard_disposition suites=${guard.suites} pending_tests=${guard.tests} approval_marker=unset decision=reviewed-guarded-skip`);
 } else {
   const output = await readFile(reportPath, 'utf8').catch(() => fail('captured Jest output is missing or unreadable'));
@@ -192,7 +195,7 @@ if (format === 'node') {
   if (guardPath) {
     const guards = await readJson(guardPath, 'source-bound Jest guard baseline');
     const guard = validateGuardReport(guards);
-    if (!guard) fail('reviewed Jest guard baseline is invalid');
+    if (guard.error) fail(`reviewed Jest guard baseline is invalid reason=${guard.error}`);
     guardCounts = { tests: guard.tests, suites: guard.suites };
   }
   if (!validateJestCounts(summary, { allowPending: guardCounts.tests, allowPendingSuites: guardCounts.suites })) {

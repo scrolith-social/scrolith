@@ -81,8 +81,11 @@ function classifyCypressFailure(tagName, failureAttributes) {
   if (/assert|expect|chai/i.test(type) || /\bexpected\b|assertion failed|should have/i.test(message)) return 'assertion';
   if (/\bTypeError\b/i.test(type)) return 'type-error';
   if (/\bReferenceError\b/i.test(type)) return 'reference-error';
-  if (/\bCypressError\b/i.test(type)) return 'cypress-error';
+  // Cypress reports command failures with the generic CypressError type.
+  // Classify a recognized command before falling back to that generic label;
+  // only the command name is emitted, never the message or stack.
   if (/\bcy\.(?:visit|get|contains|click|wait|request|intercept|selectFile)\s*\(/i.test(message)) return 'cypress-command';
+  if (/\bCypressError\b/i.test(type)) return 'cypress-error';
   if (tagName === 'error' || /exception|error/i.test(type) || /uncaught|unhandled exception/i.test(message)) return 'exception';
   return 'test-failure';
 }

@@ -139,6 +139,7 @@ test('JUnit failure messages produce only fixed diagnostic categories', async ()
     ['AssertionError', 'Expected synthetic state to be valid password=private-value', 'assertion'],
     ['CypressError', 'Timed out retrying after 4000ms authorization=private-value', 'timeout'],
     ['CypressError', 'Request failed with ECONNREFUSED token=private-value', 'network'],
+    ['CypressError', 'cy.get(\'[data-testid="composer"]\') failed password=synthetic-secret', 'cypress-command'],
     ['TypeError', 'Private synthetic exception detail', 'type-error'],
     ['OtherFailure', 'Unclassified synthetic detail', 'test-failure'],
   ];
@@ -150,7 +151,7 @@ test('JUnit failure messages produce only fixed diagnostic categories', async ()
       });
       assert.deepEqual(summary.cypress.failedTests, [{ id: 'composer.save-reload-discard', kind: expectedKind, location: null }]);
       const serialized = JSON.stringify(summary);
-      assert.doesNotMatch(serialized, /private-value|private synthetic failure detail|Unclassified synthetic detail|authorization=|token=/i);
+      assert.doesNotMatch(serialized, /private-value|private synthetic failure detail|Unclassified synthetic detail|authorization=|token=|synthetic-secret|data-testid/i);
     });
   }
 });
