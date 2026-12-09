@@ -51,6 +51,12 @@ See [Production API release identities](PRODUCTION_API_RELEASE_IDENTITIES.md) fo
 
 ## Release evidence and owner actions
 
+### Legacy source-deployment preflight
+
+The separate `CI — Inject Secrets and Deploy` workflow is currently **fail-closed** for production backend deployment. The root `main` source does not contain `geezle-backend/package.json` or `geezle-backend/package-lock.json`, while the legacy deploy step would `rsync` that directory and run `npm ci --omit=dev`. No production backend source SHA has been approved for that workflow. Its manual `backend-release-preflight` therefore pins `EXPECTED_BACKEND_RELEASE_SHA` as `UNVERIFIED` and fails before the protected deploy job can receive deployment secrets or start SSH/rsync. The deploy job also requires the preflight result to be successful.
+
+Do not replace the `UNVERIFIED` value by hand or dispatch with production deployment enabled. Re-enable this path only through a reviewed source change that identifies the exact backend source present in `main`, includes its manifest and lockfile, verifies nonempty start/test scripts, and is covered by a dedicated exact-source backend validation with disposable PostgreSQL/Redis, successful tests/build, and dependency audit evidence. Until that work is reviewed and merged, this legacy workflow is not an approved backend release path. This guard does not change or replace the separate `backend/main` container-image release workflow.
+
 The scan-only run for source `530d4cfe33e50e3f77f18221bd0c3e313b03bb31` produced OCI digest `sha256:309eec160fc4135f63d0762c82242d2c55582a8fdc50b17a4597575c1aaa1dac`, but its publication job was skipped. **That digest is not published to ACR and is not a deployable production image reference.** A release must build and scan the selected exact backend source again through the promoted workflow.
 
 Before requesting publication, confirm the protected production environment's publisher client ID matches the source pin, confirm the environment approval remains active, and let the workflow revalidate the exact-registry Reader, ABAC mode, and repository-conditioned Writer assignment. The source pins reflect the owner-reported verified publisher identity and Writer grant; this PR does not change Azure or GitHub settings. API deployment remains manual while the deployer pins are unverified; do not configure deployer variables or pins as part of this change. Preserve protected environment approvals throughout.
