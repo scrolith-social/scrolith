@@ -866,7 +866,7 @@ jobs:
             proxy_exit_code=0
             wait "$proxy_pid" || proxy_exit_code=$?
           fi
-          printf '{"workingDirectoryMatchesWorkspace":%s,"previewExitCode":%s,"previewHttpStatus":%s,"previewAlive":%s,"distIndexPresent":%s,"previewConfigPresent":%s,"previewPortWasFree":%s,"readinessMs":%s,"proxyExitCode":%s,"proxyHttpStatus":%s,"proxyAlive":%s,"cypressStarted":%s,"cypressExitCode":%s}\n' \
+          printf '{"workingDirectoryMatchesWorkspace":%s,"previewExitCode":%s,"previewHttpStatus":"%s","previewAlive":%s,"distIndexPresent":%s,"previewConfigPresent":%s,"previewPortWasFree":%s,"readinessMs":%s,"proxyExitCode":%s,"proxyHttpStatus":"%s","proxyAlive":%s,"cypressStarted":%s,"cypressExitCode":%s}\n' \
             "$workdir_matches" "$preview_exit_code" "$preview_status" "$preview_alive" "$dist_index_present" "$preview_config_present" "$preview_port_was_free" "$((60 - (deadline - SECONDS)))" "$proxy_exit_code" "$proxy_status" "$proxy_alive" "$cypress_started" "$cypress_exit_code" > "$state_file"
           set +e
           node scripts/cypress-diagnostic-summary.mjs "$state_file" "$preview_log" "$proxy_log" "$cypress_log" "$summary_file"
@@ -1048,7 +1048,7 @@ jobs:
           POSTGRES_PASSWORD: local_test_password
           POSTGRES_DB: scrolith_test
         ports:
-          - 127.0.0.1:55432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -U scrolith_test -d scrolith_test"
           --health-interval 2s
@@ -1067,12 +1067,12 @@ jobs:
       NODE_ENV: test
       APP_RUNTIME: test
       DISABLE_BACKGROUND_WORKERS: 'true'
-      DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/scrolith_test?schema=public
+      DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:5432/scrolith_test?schema=public
       TEST_DB_KIND: local-postgres
       TEST_DB_PROJECT: local-only
       TEST_DB_INSTANCE: local-postgres-test
       TEST_DB_NAME: scrolith_test
-      TEST_DB_PORT: '55432'
+      TEST_DB_PORT: '5432'
       REDIS_URL: redis://127.0.0.1:56379/0
       REDIS_TEST_MODE: local
       REDIS_RATE_LIMIT_FAIL_CLOSED: 'true'
@@ -1114,7 +1114,7 @@ jobs:
           git -C "$source" merge-base --is-ancestor c45ae40c8f054abd35c8698f838056be9122663d HEAD
           test "$(git -C "$source" rev-parse HEAD:geezle)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
           test "$(git -C "$source/geezle" rev-parse HEAD)" = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
-          pg_isready --host 127.0.0.1 --port 55432 --username scrolith_test --dbname scrolith_test
+          pg_isready --host 127.0.0.1 --port 5432 --username scrolith_test --dbname scrolith_test
           node scripts/probe-loopback-redis.mjs --host 127.0.0.1 --port 56379
 
       - name: Record standard runner storage before backend install
@@ -1141,8 +1141,8 @@ jobs:
         shell: bash
         working-directory: test-dependencies/candidate-integration/geezle-backend
         env:
-          DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/scrolith_test?schema=public
-          PG_ADMIN_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:55432/postgres?schema=public
+          DATABASE_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:5432/scrolith_test?schema=public
+          PG_ADMIN_URL: postgresql://scrolith_test:local_test_password@127.0.0.1:5432/postgres?schema=public
           NODE_ENV: test
           APP_RUNTIME: test
           DISABLE_BACKGROUND_WORKERS: 'true'
@@ -1150,7 +1150,7 @@ jobs:
           TEST_DB_PROJECT: local-only
           TEST_DB_INSTANCE: local-disposable-postgres-test
           TEST_DB_NAME: scrolith_test
-          TEST_DB_PORT: '55432'
+          TEST_DB_PORT: '5432'
           ALLOW_DEV_AUTH_BYPASS: 'false'
           ALLOW_DEV_ADMIN_BYPASS: 'false'
           SCROLITH_MONEY_MOVEMENT_ENABLED: 'false'
@@ -1299,8 +1299,10 @@ jobs:
     permissions:
       contents: read
     env:
-      VITE_BACKEND_URL: https://backend.invalid
-      BACKEND_URL: https://backend.invalid
+      VITE_SCROLITH_ENV: ci
+      VITE_API_URL: http://127.0.0.1:4173/api
+      VITE_BACKEND_URL: http://127.0.0.1:4173/api
+      BACKEND_URL: http://127.0.0.1:4173
     steps:
       - name: Measure standard runner storage before mobile builds
         shell: bash

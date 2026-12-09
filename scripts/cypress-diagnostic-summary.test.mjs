@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCypressDiagnosticSummary, classifyPreview } from './cypress-diagnostic-summary.mjs';
+import { createCypressDiagnosticSummary, classifyPreview, normalizeHttpStatus } from './cypress-diagnostic-summary.mjs';
 
 const goodState = (overrides = {}) => ({
   workingDirectoryMatchesWorkspace: true,
@@ -33,6 +33,21 @@ test('classifies Vite configuration, dependency, port, asset, process, and readi
     [{ ...base, httpStatus: 200 }, 'ready'],
   ];
   for (const [input, expected] of cases) assert.equal(classifyPreview(input).classification, expected);
+});
+
+test('normalizes quoted HTTP statuses so an unavailable 000 response remains valid JSON state', async () => {
+  assert.equal(normalizeHttpStatus('000'), 0);
+  assert.equal(normalizeHttpStatus('200'), 200);
+  assert.equal(normalizeHttpStatus('502'), 502);
+  assert.equal(normalizeHttpStatus('2xx'), 0);
+
+  const state = JSON.parse('{"previewHttpStatus":"000","proxyHttpStatus":"000"}');
+  const summary = await createCypressDiagnosticSummary({
+    state: goodState({ previewHttpStatus: state.previewHttpStatus, proxyHttpStatus: state.proxyHttpStatus }),
+  });
+  assert.equal(summary.preview.httpStatus, 0);
+  assert.equal(summary.proxy.httpStatus, 0);
+  assert.equal(summary.decision, 'fail');
 });
 
 test('requires live preview, local proxy, positive executed Cypress tests, and expected workspace', async () => {

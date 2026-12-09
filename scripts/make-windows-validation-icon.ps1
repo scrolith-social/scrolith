@@ -41,7 +41,7 @@ try {
   $pngStream = [IO.MemoryStream]::new()
   $bitmap.Save($pngStream, [Drawing.Imaging.ImageFormat]::Png)
   $pngBytes = $pngStream.ToArray()
-  if ($pngBytes.Length -gt 0xFFFFFFFF -or $pngBytes.Length -lt 33) {
+  if ($pngBytes.LongLength -gt [long]([uint32]::MaxValue) -or $pngBytes.Length -lt 33) {
     throw 'The resized PNG payload is outside ICO bounds.'
   }
 

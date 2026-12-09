@@ -49,4 +49,5 @@ test('Windows validation icon generator is temporary-only and uses the tracked 5
   assert.match(source, /public\\icon-512\.png/);
   assert.match(source, /CreateNew/);
   assert.match(source, /256, 256/);
+  assert.match(source, /LongLength -gt \[long\]\(\[uint32\]::MaxValue\)/);
 });

@@ -259,11 +259,13 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(remoteValidation, /node scripts\/probe-loopback-redis\.mjs --host 127\.0\.0\.1 --port 56379/);
   assert.doesNotMatch(remoteValidation, /redis-cli -h 127\.0\.0\.1/);
   const backendDisposable = jobBlock(remoteValidation, 'backend-disposable-validation');
+  assert.match(backendDisposable, /127\.0\.0\.1:5432:5432/);
+  assert.doesNotMatch(backendDisposable, /55432/);
   const populatedRoleStep = backendDisposable.match(/- name: Run populated migration, admin authorization, Profile, and financial-history HTTP tests on disposable PostgreSQL[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   assert.match(populatedRoleStep, /node scripts\/test-populated-auth-session-upgrade\.mjs/);
   for (const [key, value] of Object.entries({
-    DATABASE_URL: '127\.0\.0\.1:55432\/scrolith_test',
-    PG_ADMIN_URL: '127\.0\.0\.1:55432\/postgres',
+    DATABASE_URL: '127\.0\.0\.1:5432\/scrolith_test',
+    PG_ADMIN_URL: '127\.0\.0\.1:5432\/postgres',
     TEST_DB_KIND: 'local-disposable',
     TEST_DB_PROJECT: 'local-only',
     TEST_DB_INSTANCE: 'local-disposable-postgres-test',
@@ -278,6 +280,8 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   const cypressStep = remoteValidation.match(/- name: Run the isolated local Cypress spec[\s\S]*?(?=\n  windows-desktop-packaging:)/)?.[0] ?? '';
   assert.match(cypressStep, /curl --connect-timeout 1 --max-time 1 --silent --output \/dev\/null --write-out '%\{http_code\}'/);
   assert.match(cypressStep, /if \[\[ "\$status" =~ \^\[0-9\]\{3\}\$ \]\]; then printf '%s' "\$status"; else printf '000'; fi/);
+  assert.match(cypressStep, /previewHttpStatus":"%s"/);
+  assert.match(cypressStep, /proxyHttpStatus":"%s"/);
   assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4173\//);
   assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4174\//);
   assert.match(cypressStep, /cypress_readiness proxy_http_status=.*preview_http_status=.*proxy_alive=.*preview_alive=/);
@@ -289,18 +293,26 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   const cypressUpload = remoteValidation.match(/- name: Upload sanitized Cypress startup and test summary only[\s\S]*?(?=\n  [A-Za-z0-9_-]+:|$)/)?.[0] ?? '';
   assert.ok(/cypress-diagnostic-summary\.json/.test(cypressUpload));
   assert.ok(!/preview\.log|proxy\.log|cypress-private\.log/.test(cypressUpload));
+  const cypressDiagnostics = await load('./cypress-diagnostic-summary.mjs');
+  assert.match(cypressDiagnostics, /normalizeHttpStatus/);
 
   const windows = jobBlock(remoteValidation, 'windows-desktop-packaging');
   assert.ok(/ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/.test(windows));
   assert.ok(/CSC_IDENTITY_AUTO_DISCOVERY:\s*'false'/.test(windows));
   assert.ok(/--publish never/.test(windows));
   assert.ok(/make-windows-validation-icon\.ps1/.test(windows) && /windows-validation-icon\.mjs validate/.test(windows));
+  const iconGenerator = await load('./make-windows-validation-icon.ps1');
+  assert.match(iconGenerator, /LongLength -gt \[long\]\(\[uint32\]::MaxValue\)/);
   assert.ok(/windows-desktop-startup-smoke\.mjs/.test(windows));
   assert.ok(/Get-AuthenticodeSignature[\s\S]*NotSigned/.test(windows));
   assert.ok(/windows-desktop-build-manifest\.json/.test(windows));
   assert.ok(!/signingCertificate|CSC_LINK|CSC_KEY_PASSWORD|secrets\./i.test(windows));
 
   const android = jobBlock(remoteValidation, 'mobile-android-debug-validation');
+  assert.match(android, /VITE_SCROLITH_ENV: ci/);
+  assert.match(android, /VITE_API_URL: http:\/\/127\.0\.0\.1:4173\/api/);
+  assert.match(android, /VITE_BACKEND_URL: http:\/\/127\.0\.0\.1:4173\/api/);
+  assert.doesNotMatch(android, /https:\/\/backend\.invalid/);
   assert.match(android, /Checkout validation control source for storage sampler[\s\S]*path: workflow-tools[\s\S]*persist-credentials:\s*false/);
   assert.match(android, /node workflow-tools\/scripts\/runner-storage-monitor\.mjs start/);
   assert.match(android, /node workflow-tools\/scripts\/runner-storage-monitor\.mjs stop/);

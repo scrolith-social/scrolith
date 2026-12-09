@@ -9,7 +9,13 @@ const allowedClasses = new Set([
   'unexpected-working-directory', 'cypress-not-started', 'cypress-tests-failed',
 ]);
 
+export function normalizeHttpStatus(value) {
+  const status = Number(value);
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0;
+}
+
 export function classifyPreview({ log = '', exitCode = null, httpStatus = 0, alive = false, distIndexPresent, configPresent, portWasFree, readinessMs = 0, workingDirectoryMatchesWorkspace = true }) {
+  httpStatus = normalizeHttpStatus(httpStatus);
   let classification = 'ready';
   if (!workingDirectoryMatchesWorkspace) classification = 'unexpected-working-directory';
   else if (!distIndexPresent) classification = 'missing-dist-index';
@@ -32,6 +38,7 @@ function parseCounts(log) {
 }
 
 export async function createCypressDiagnosticSummary({ state, previewLog = '', proxyLog = '', cypressLog = '' }) {
+  const proxyHttpStatus = normalizeHttpStatus(state.proxyHttpStatus);
   const preview = classifyPreview({
     log: previewLog,
     exitCode: state.previewExitCode,
@@ -43,11 +50,11 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
     readinessMs: state.readinessMs,
     workingDirectoryMatchesWorkspace: state.workingDirectoryMatchesWorkspace === true,
   });
-  const proxyClassification = state.proxyHttpStatus === 200 && state.proxyAlive === true
+  const proxyClassification = proxyHttpStatus === 200 && state.proxyAlive === true
     ? 'ready'
     : !state.proxyAlive || (state.proxyExitCode !== null && state.proxyExitCode !== undefined)
       ? 'proxy-process-exit'
-      : state.proxyHttpStatus === 502
+      : proxyHttpStatus === 502
       ? 'proxy-upstream-unreachable'
       : 'readiness-timeout';
   const cypress = parseCounts(cypressLog);
@@ -62,7 +69,7 @@ export async function createCypressDiagnosticSummary({ state, previewLog = '', p
     preview,
     proxy: {
       exitCode: state.proxyExitCode,
-      httpStatus: state.proxyHttpStatus,
+      httpStatus: proxyHttpStatus,
       alive: state.proxyAlive,
       classification: proxyClassification,
     },
