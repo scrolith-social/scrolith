@@ -199,6 +199,9 @@ test('authorized remote validation is limited to the two named branches and uses
   assert.match(remoteValidation, /BLOCKED: candidate mobile\/package\.json has no committed package-lock\.json/);
   assert.match(remoteValidation, /require-test-summary\.mjs[\s\S]*jest/);
   assert.match(remoteValidation, /require-test-summary\.mjs[\s\S]*node/);
+  assert.match(contractJob, /Open3\.capture2\("git", "ls-files", "-z"/);
+  assert.match(contractJob, /abort "no tracked workflow YAML files found"/);
+  assert.match(contractJob, /node --test scripts\/probe-loopback-redis\.test\.mjs/);
   const unitStep = remoteValidation.match(/- name: Run assets, certification, and mobile unit tests[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
   for (const script of ['test:assets:unit', 'test:cert:unit', 'test:mobile:unit']) {
     assert.match(unitStep, new RegExp(`command='${script}'`));
@@ -212,10 +215,22 @@ test('authorized remote validation is limited to the two named branches and uses
   assert.match(candidateFrontend, /npm ci --engine-strict/);
   assert.match(candidateFrontend, /npm ls socket\.io-client engine\.io-client ws --all/);
   assert.match(candidateFrontend, /npm explain socket\.io-client engine\.io-client ws/);
-  assert.match(candidateFrontend, /npm sbom --package-lock-only --json/);
+  assert.match(candidateFrontend, /npm sbom --package-lock-only --sbom-format=spdx/);
   assert.match(candidateFrontend, /npm run typecheck:production/);
   assert.match(candidateFrontend, /npm run build -- --manifest/);
   assert.match(candidateFrontend, /realtime-b24c/);
   assert.match(candidateFrontend, /retention-days:\s*7/);
   assert.doesNotMatch(candidateFrontend, /\$\{\{\s*secrets\.|azure\/login|id-token:\s*write|docker push/);
+  assert.match(remoteValidation, /node scripts\/probe-loopback-redis\.mjs --host 127\.0\.0\.1 --port 56379/);
+  assert.doesNotMatch(remoteValidation, /redis-cli -h 127\.0\.0\.1/);
+
+  const cypressStep = remoteValidation.match(/- name: Run the isolated local Cypress spec[\s\S]*?(?=\n  windows-desktop-packaging:)/)?.[0] ?? '';
+  assert.match(cypressStep, /curl --connect-timeout 1 --max-time 1 --silent --output \/dev\/null --write-out '%\{http_code\}'/);
+  assert.match(cypressStep, /if \[\[ "\$status" =~ \^\[0-9\]\{3\}\$ \]\]; then printf '%s' "\$status"; else printf '000'; fi/);
+  assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4173\//);
+  assert.match(cypressStep, /http:\/\/127\.0\.0\.1:4174\//);
+  assert.match(cypressStep, /cypress_readiness proxy_http_status=.*preview_http_status=.*proxy_alive=.*preview_alive=/);
+  assert.ok(cypressStep.indexOf('cypress_readiness') < cypressStep.indexOf('npx cypress run'));
+  assert.match(cypressStep, /rm -f "\$preview_log" "\$proxy_log"/);
+  assert.doesNotMatch(cypressStep, /cat "?\$?(?:preview|proxy)_log|tee.*(?:preview|proxy)_log/);
 });
