@@ -70,6 +70,23 @@ test('deployment defaults to infrastructure-only and requires the PR #201 fronte
   assert.match(resources, /output workloadDeploymentEnabled bool = workloadDeploymentEnabled/);
 });
 
+test('frontend image stages postinstall helper and patch before npm ci', async () => {
+  const dockerfile = await read('../deploy/docker/frontend.Dockerfile');
+  const packageManifest = JSON.parse(await read('../geezle/package.json'));
+  const installIndex = dockerfile.indexOf('RUN npm ci');
+  const helperCopyIndex = dockerfile.indexOf('COPY geezle/scripts/applyDependencyPatches.cjs ./scripts/');
+  const patchCopyIndex = dockerfile.indexOf('COPY geezle/patches/temp+0.9.4.patch ./patches/');
+  const fullSourceCopyIndex = dockerfile.indexOf('COPY geezle/ ./');
+
+  assert.equal(packageManifest.scripts.postinstall, 'node scripts/applyDependencyPatches.cjs');
+  assert.ok(helperCopyIndex >= 0 && helperCopyIndex < installIndex,
+    'the postinstall helper must be available before npm ci runs package lifecycle scripts');
+  assert.ok(patchCopyIndex >= 0 && patchCopyIndex < installIndex,
+    'the patch-package payload must be available before the postinstall helper runs');
+  assert.ok(fullSourceCopyIndex > installIndex,
+    'the complete frontend source remains copied after dependency installation');
+});
+
 test('candidate API hostname matches the exact frontend-baked private API host', async () => {
   const frontend = await read('../geezle/src/utils/apiBasePolicy.ts');
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
