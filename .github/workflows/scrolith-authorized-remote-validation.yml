@@ -81,6 +81,7 @@ jobs:
           scripts/ci-secrets-workflow-policy.test.mjs
           scripts/npm-audit-report.test.mjs
           scripts/require-test-summary.test.mjs
+          scripts/windows-build-diagnostic-summary.test.mjs
           scripts/bind-runtime-role-guard-report.test.mjs
           scripts/cypress-diagnostic-summary.test.mjs
           scripts/write-validation-provenance.test.mjs
@@ -190,6 +191,7 @@ jobs:
             scripts/ci-secrets-workflow-policy.test.mjs \
             scripts/npm-audit-report.test.mjs \
             scripts/require-test-summary.test.mjs \
+            scripts/windows-build-diagnostic-summary.test.mjs \
             scripts/bind-runtime-role-guard-report.test.mjs \
             scripts/cypress-diagnostic-summary.test.mjs \
             scripts/write-validation-provenance.test.mjs \

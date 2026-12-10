@@ -8,12 +8,14 @@ const reviewedGuardSource = Object.freeze({
 });
 const reviewedGuardSuites = new Map([
   ['src/__tests__/profile.runtime-role.integration.test.ts', {
+    ancestorTitle: 'authenticated profile save through the production server and runtime role',
     tests: [
       'GET creates/reloads a profile and PUT persists editable fields with HTTP success',
       'language preference save and follow onboarding completion persist and reload under the narrow runtime role',
     ],
   }],
   ['src/__tests__/community.financial-history.runtime.integration.test.ts', {
+    ancestorTitle: 'financial-history routes under the runtime database role',
     tests: [
       'creator deletion archives paid ads, preserves payment evidence, and still deletes an unpaid draft',
       'synthetic signed ad-payment webhook updates only permitted settlement fields',
@@ -94,10 +96,13 @@ function validateGuardReport(bound) {
         assertion?.title !== contract.tests[index]
       ) return { error: 'assertion-identity' };
       if (!['pending', 'skipped'].includes(assertion?.status)) return { error: 'assertion-status' };
-      // These reviewed files use top-level test() declarations, not describe().
-      // Keep their empty ancestor lists exact so a structurally different suite
+      // Jest records the exact describe() title even though each suite is
+      // intentionally skipped until disposable-role approval is enabled.
+      // Keep this one-element ancestry exact so nested or unrelated suites
       // cannot inherit the pending-test allowance.
-      if (JSON.stringify(assertion?.ancestorTitles) !== '[]') return { error: 'assertion-ancestry' };
+      if (JSON.stringify(assertion?.ancestorTitles) !== JSON.stringify([contract.ancestorTitle])) {
+        return { error: 'assertion-ancestry' };
+      }
     }
     guardedTests += assertions.length;
   }

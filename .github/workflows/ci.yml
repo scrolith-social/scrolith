@@ -145,7 +145,7 @@ jobs:
           retention-days: 7
 
       - name: Validate CI workflow and gate contracts
-        run: node --test scripts/ci-quality-workflows.test.mjs scripts/ci-secrets-workflow-policy.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs scripts/run-npm-audit-scopes.test.mjs scripts/isolated-cypress-proxy.test.mjs
+        run: node --test scripts/ci-quality-workflows.test.mjs scripts/ci-secrets-workflow-policy.test.mjs scripts/npm-audit-report.test.mjs scripts/require-test-summary.test.mjs scripts/run-npm-audit-scopes.test.mjs scripts/isolated-cypress-proxy.test.mjs scripts/windows-build-diagnostic-summary.test.mjs
 
   dependency-audit:
     name: Root dependency audit reports

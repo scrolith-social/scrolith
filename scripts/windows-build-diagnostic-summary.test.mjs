@@ -54,6 +54,40 @@ test('Windows build diagnostics reject arbitrary phases and unbound source input
   await assert.rejects(summarizeWindowsBuild({ ...base, phases: [...base.phases.slice(0, 2), { name: 'arbitrary', exitCode: 1, logPath: 'unused' }] }), /invalid phase identity/);
 });
 
+test('Windows build diagnostics preserve valid signed Windows process exit codes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'windows-build-exit-code-test-'));
+  try {
+    const privateLog = join(directory, 'private.log');
+    await writeFile(privateLog, 'private diagnostic content must not be copied');
+    const summary = await summarizeWindowsBuild({
+      schemaVersion: 1,
+      sourceSha: '9'.repeat(40),
+      phases: [
+        { name: 'native-rebuild', exitCode: -1073741819, logPath: privateLog },
+        { name: 'nsis-package', exitCode: 0, logPath: privateLog },
+        { name: 'portable-package', exitCode: null, logPath: privateLog },
+      ],
+    });
+    assert.deepEqual(summary.phases, [
+      { name: 'native-rebuild', status: 'failed', exitCode: -1073741819, classifications: ['unclassified'] },
+      { name: 'nsis-package', status: 'passed', exitCode: 0, classifications: [] },
+      { name: 'portable-package', status: 'not-run', exitCode: null, classifications: ['not-run'] },
+    ]);
+    assert.doesNotMatch(JSON.stringify(summary), /private diagnostic content|private\.log|windows-build-exit-code-test/);
+    await assert.rejects(summarizeWindowsBuild({
+      schemaVersion: 1,
+      sourceSha: '9'.repeat(40),
+      phases: [
+        { name: 'native-rebuild', exitCode: -0x80000001, logPath: privateLog },
+        { name: 'nsis-package', exitCode: 0, logPath: privateLog },
+        { name: 'portable-package', exitCode: null, logPath: privateLog },
+      ],
+    }), /invalid phase exit code/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('Windows build diagnostics report a process launch failure without exposing exception details', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'windows-build-launch-failure-'));
   try {

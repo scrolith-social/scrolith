@@ -92,7 +92,11 @@ const guardReport = () => ({
         assertionResults: [
           'GET creates/reloads a profile and PUT persists editable fields with HTTP success',
           'language preference save and follow onboarding completion persist and reload under the narrow runtime role',
-        ].map((title) => ({ status: 'pending', title, ancestorTitles: [] })),
+        ].map((title) => ({
+          status: 'pending',
+          title,
+          ancestorTitles: ['authenticated profile save through the production server and runtime role'],
+        })),
       },
       {
         name: '/runner/backend/src/__tests__/community.financial-history.runtime.integration.test.ts',
@@ -111,7 +115,7 @@ const guardReport = () => ({
         ].map((title) => ({
           status: 'pending',
           title,
-          ancestorTitles: [],
+          ancestorTitles: ['financial-history routes under the runtime database role'],
         })),
       },
     ],
@@ -182,6 +186,7 @@ test('Jest accepts only exact source-bound guarded suites and test identities', 
     (report) => { report.jest.numTodoTests = Number.NaN; },
     (report) => { report.jest.testResults[0].name = '/unexpected/profile.runtime-role.integration.test.ts'; },
     (report) => { report.jest.testResults[0].assertionResults[0].ancestorTitles = ['forged suite']; },
+    (report) => { report.jest.testResults[1].assertionResults[0].ancestorTitles = ['financial-history routes under the runtime database role', 'nested suite']; },
     (report) => { report.jest.numTotalTests = 11; },
   ]) {
     const malformed = structuredClone(guard);

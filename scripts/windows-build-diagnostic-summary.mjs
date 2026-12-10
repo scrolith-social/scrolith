@@ -24,7 +24,14 @@ function validateInput(input) {
   const seen = new Set();
   for (const phase of input.phases) {
     if (!allowedPhases.has(phase.name) || seen.has(phase.name)) throw new Error('invalid phase identity');
-    if (phase.exitCode !== null && (!Number.isInteger(phase.exitCode) || phase.exitCode < 0 || phase.exitCode > 255)) throw new Error('invalid phase exit code');
+    // PowerShell exposes the native Windows process status, which may be a
+    // signed 32-bit NTSTATUS value rather than the 0-255 convention used by
+    // POSIX shells. Preserve that numeric status without copying log text.
+    if (phase.exitCode !== null && (
+      !Number.isInteger(phase.exitCode)
+      || phase.exitCode < -0x80000000
+      || phase.exitCode > 0xffffffff
+    )) throw new Error('invalid phase exit code');
     if (phase.launchFailure !== undefined && typeof phase.launchFailure !== 'boolean') throw new Error('invalid phase launch status');
     if (typeof phase.logPath !== 'string' || phase.logPath.length === 0) throw new Error('invalid private log path');
     seen.add(phase.name);
