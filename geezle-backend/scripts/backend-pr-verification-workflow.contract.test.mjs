@@ -36,3 +36,13 @@ test('workflow stays credential-free and runs the full disposable backend valida
   assert.match(workflow, /if \[\[ ! -f "\$contract_test" \]\]; then/);
   assert.match(workflow, /contract_test="\$GITHUB_WORKSPACE\/geezle-backend\/scripts\/backend-pr-verification-workflow\.contract\.test\.mjs"/);
 });
+
+test('candidate Bicep templates compile from the repository root', () => {
+  const bicepStep = workflow.match(
+    /^      - name: Compile candidate KYC Bicep templates\r?\n([\s\S]*?)(?=^      - name: |^    [a-z])/m
+  )?.[1];
+  assert.ok(bicepStep, 'candidate Bicep compilation step must be present');
+  assert.match(bicepStep, /^        working-directory: \.\s*$/m);
+  assert.match(bicepStep, /az bicep build[\s\S]*?--file deploy\/azure\/kyc-candidate-acceptance\.bicep/);
+  assert.match(bicepStep, /az bicep build[\s\S]*?--file deploy\/azure\/kyc-candidate-acceptance-resources\.bicep/);
+});

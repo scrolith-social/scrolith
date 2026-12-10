@@ -118,6 +118,7 @@ jobs:
             scripts/kyc-candidate-db-secret-contract.test.mjs
 
       - name: Compile candidate KYC Bicep templates
+        working-directory: .
         shell: bash
         run: |
           set -euo pipefail
