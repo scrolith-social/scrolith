@@ -63,7 +63,14 @@ test('hosted validation includes strict install, dependency graph, unsigned pack
   }
   assert.match(unitStep, /npm run "\$command"[\s\S]*require-test-summary\.mjs/);
   const buildStep = workflow.match(/- name: Build production frontend with inert backend origin[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
-  assert.match(buildStep, /tsc --noEmit[\s\S]*npm run build/);
+  assert.match(buildStep, /id: frontend_build/);
+  assert.match(buildStep, /steps\.install_dependencies\.outcome == 'success'/);
+  assert.match(buildStep, /npm run build/);
+  assert.doesNotMatch(buildStep, /tsc --noEmit|typescript-diagnostic-summary/);
+  const typecheckStep = workflow.match(/- name: Capture and enforce redacted frontend TypeScript diagnostics[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(typecheckStep, /typescript-diagnostic-summary\.mjs capture/);
+  assert.match(typecheckStep, /typescript-diagnostic-summary\.mjs require-clean/);
+  assert.match(workflow, /typescript-diagnostic-summary\.test\.mjs/);
   assert.match(workflow, /require-test-summary\.test\.mjs/);
   assert.match(workflow, /isolated-cypress-proxy\.test\.mjs/);
   const contractJob = jobBlock('workflow-contracts');

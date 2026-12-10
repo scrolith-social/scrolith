@@ -79,16 +79,17 @@ function safeTestId(rawName) {
 function classifyCypressFailure(tagName, failureAttributes, safeBodyText = '') {
   const type = failureAttributes.type ?? '';
   const message = failureAttributes.message ?? '';
-  const signature = `${type} ${message} ${safeBodyText}`;
+  const diagnosticText = `${message} ${safeBodyText}`;
+  const signature = `${type} ${diagnosticText}`;
   if (/timeout|timed out|retrying after\s+\d+\s*ms/i.test(signature)) return 'timeout';
   if (/network|socket|ECONN(?:REFUSED|RESET|TIMEOUT)|ERR_(?:NETWORK|CONNECTION)|failed to fetch|connection refused|could not connect/i.test(signature)) return 'network';
-  if (/assert|expect|chai/i.test(type) || /\bexpected\b|assertion failed|should have/i.test(message)) return 'assertion';
+  if (/assert|expect|chai/i.test(type) || /\bexpected\b|assertion failed|should have/i.test(diagnosticText)) return 'assertion';
   if (/\bTypeError\b/i.test(type)) return 'type-error';
   if (/\bReferenceError\b/i.test(type)) return 'reference-error';
   // Cypress reports command failures with the generic CypressError type.
   // Classify a recognized command before falling back to that generic label;
   // only the command name is emitted, never the message or stack.
-  if (/\bcy\.(?:visit|get|contains|click|wait|request|intercept|selectFile)\s*\(/i.test(message)) return 'cypress-command';
+  if (/\bcy\.(?:visit|get|contains|click|wait|request|intercept|selectFile)\s*\(/i.test(diagnosticText)) return 'cypress-command';
   if (/\bCypressError\b/i.test(type)) return 'cypress-error';
   if (tagName === 'error' || /exception|error/i.test(type) || /uncaught|unhandled exception/i.test(message)) return 'exception';
   return 'test-failure';

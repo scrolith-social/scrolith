@@ -96,12 +96,22 @@ function validateGuardReport(bound) {
         assertion?.title !== contract.tests[index]
       ) return { error: 'assertion-identity' };
       if (!['pending', 'skipped'].includes(assertion?.status)) return { error: 'assertion-status' };
-      // Jest records the exact describe() title even though each suite is
-      // intentionally skipped until disposable-role approval is enabled.
-      // Keep this one-element ancestry exact so nested or unrelated suites
-      // cannot inherit the pending-test allowance.
-      if (JSON.stringify(assertion?.ancestorTitles) !== JSON.stringify([contract.ancestorTitle])) {
-        return { error: 'assertion-ancestry' };
+      // Bind the pending allowance to the reviewed top-level describe title,
+      // while allowing a bounded number of nested describes inside that
+      // source-bound suite. Nested test organization must not make a valid
+      // guarded suite fail, and unrelated suites must never inherit the
+      // allowance.
+      const ancestry = assertion?.ancestorTitles;
+      if (
+        !Array.isArray(ancestry) || ancestry.length < 1 || ancestry.length > 8 ||
+        ancestry[0] !== contract.ancestorTitle ||
+        ancestry.some((title) => typeof title !== 'string' || title.length < 1 || title.length > 256 || title.trim() !== title)
+      ) {
+        return {
+          error: 'assertion-ancestry',
+          rootMatches: Array.isArray(ancestry) && ancestry[0] === contract.ancestorTitle,
+          ancestryDepth: Array.isArray(ancestry) ? ancestry.length : 0,
+        };
       }
     }
     guardedTests += assertions.length;
@@ -183,7 +193,10 @@ if (format === 'node') {
   const guard = validateGuardReport(bound);
   if (guard.error) {
     const statusDetail = guard.observedStatus ? ` observed_status=${guard.observedStatus}` : '';
-    fail(`guard baseline is invalid reason=${guard.error}${statusDetail}`);
+    const ancestryDetail = guard.error === 'assertion-ancestry'
+      ? ` root_matches=${guard.rootMatches} depth=${guard.ancestryDepth}`
+      : '';
+    fail(`guard baseline is invalid reason=${guard.error}${statusDetail}${ancestryDetail}`);
   }
   console.log(`jest_guard_disposition suites=${guard.suites} guarded_tests=${guard.tests} approval_marker=unset decision=reviewed-nonexecution`);
 } else {

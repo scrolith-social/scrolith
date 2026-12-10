@@ -44,8 +44,18 @@ test('general CI runs explicit nonempty suites and a production build', () => {
   const validate = jobBlock(ci, 'validate');
   for (const script of ['test:assets:unit', 'test:cert:unit', 'test:mobile:unit']) assert.ok(validate.includes(script));
   assert.match(validate, /require-test-summary\.mjs[\s\S]*node/);
+  const typecheck = validate.match(/- name: Capture and enforce redacted frontend TypeScript diagnostics[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(typecheck, /typescript-diagnostic-summary\.mjs capture/);
+  assert.match(typecheck, /typescript-diagnostic-summary\.mjs require-clean/);
+  assert.doesNotMatch(typecheck, /tee|cat \S+\.log/);
   const frontendBuild = validate.match(/- name: Build production frontend against inert backend URL[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
-  assert.match(frontendBuild, /\.\/node_modules\/\.bin\/tsc --noEmit[\s\S]*npm run build/);
+  assert.match(frontendBuild, /id: frontend_build/);
+  assert.match(frontendBuild, /steps\.install_dependencies\.outcome == 'success'/);
+  assert.match(frontendBuild, /npm run build/);
+  assert.doesNotMatch(frontendBuild, /tsc --noEmit|typescript-diagnostic-summary/);
+  assert.match(validate, /Record nondeployable frontend build provenance\r?\n\s+if:.*steps\.frontend_build\.outcome == 'success'/);
+  assert.match(validate, /Upload nondeployable frontend build artifact\r?\n\s+if:.*steps\.frontend_build\.outcome == 'success'/);
+  assert.match(validate, /typescript-diagnostic-summary\.test\.mjs/);
   assert.match(validate, /npm run build/);
   assert.doesNotMatch(validate, /--if-present/);
   assert.doesNotMatch(validate, /cypress run|run_e2e/);
@@ -198,6 +208,7 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   assert.match(remoteValidation, /mobile\/package-lock\.json/);
   assert.match(remoteValidation, /require-test-summary\.mjs[\s\S]*jest/);
   assert.match(remoteValidation, /require-test-summary\.mjs[\s\S]*node/);
+  assert.match(remoteValidation, /typescript-diagnostic-summary\.test\.mjs/);
   assert.match(contractJob, /Open3\.capture2\("git", "ls-files", "-z"/);
   assert.match(contractJob, /abort "no tracked workflow YAML files found"/);
   assert.match(contractJob, /node --test scripts\/probe-loopback-redis\.test\.mjs/);
@@ -243,7 +254,38 @@ test('authorized remote validation is dedicated-branch, read-only, and credentia
   }
   assert.match(unitStep, /npm run "\$command"[\s\S]*require-test-summary\.mjs/);
   const buildStep = remoteValidation.match(/- name: Build production frontend with inert backend origin[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
-  assert.match(buildStep, /tsc --noEmit[\s\S]*npm run build/);
+  assert.match(buildStep, /id: frontend_build/);
+  assert.match(buildStep, /steps\.install_dependencies\.outcome == 'success'/);
+  assert.match(buildStep, /npm run build/);
+  assert.doesNotMatch(buildStep, /tsc --noEmit|typescript-diagnostic-summary/);
+  const typecheckStep = remoteValidation.match(/- name: Capture and enforce redacted frontend TypeScript diagnostics[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(typecheckStep, /typescript-diagnostic-summary\.mjs capture/);
+  assert.match(typecheckStep, /typescript-diagnostic-summary\.mjs require-clean/);
+  assert.doesNotMatch(typecheckStep, /continue-on-error|tee|cat \S+\.log/);
+  const baseCheckout = remoteValidation.match(/- name: Checkout exact PR base for TypeScript comparison[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(baseCheckout, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  assert.match(baseCheckout, /path: \.ci-main-typescript-baseline/);
+  assert.match(baseCheckout, /persist-credentials:\s*false/);
+  assert.match(baseCheckout, /submodules:\s*false/);
+  const baseVerify = remoteValidation.match(/- name: Verify exact PR base checkout[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(baseVerify, /BASE_SOURCE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| '' \}\}/);
+  assert.match(baseVerify, /git -C \.ci-main-typescript-baseline rev-parse HEAD/);
+  assert.match(baseVerify, /test "\$\(git -C \.ci-main-typescript-baseline rev-parse HEAD\)" = "\$BASE_SOURCE_SHA"/);
+  const baselineTypes = remoteValidation.match(/- name: Capture exact-base TypeScript diagnostics with candidate lockfile toolchain[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(baselineTypes, /typescript-diagnostic-summary\.mjs capture/);
+  assert.match(baselineTypes, /BASE_SOURCE_SHA/);
+  assert.match(baselineTypes, /\.ci-main-typescript-baseline\/tsconfig\.json/);
+  assert.match(baselineTypes, /steps\.install_dependencies\.outcome == 'success'/);
+  assert.doesNotMatch(baselineTypes, /steps\.frontend_unit_tests\.outcome/,
+    'baseline diagnostics remain available when unrelated frontend unit tests fail');
+  const compareTypes = remoteValidation.match(/- name: Compare exact-base and PR TypeScript diagnostics[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(compareTypes, /always\(\)/);
+  assert.match(compareTypes, /typescript-diagnostic-summary\.mjs compare/);
+  assert.match(compareTypes, /typescript-comparison-node-/);
+  const releaseControlSuiteStep = remoteValidation.match(/- name: Run all release-control and workflow policy regression suites[\s\S]*?(?=\n      - name:|\n  [a-z0-9_-]+:|$)/)?.[0] ?? '';
+  assert.equal([...releaseControlSuiteStep.matchAll(/scripts\/windows-build-diagnostic-summary\.test\.mjs/g)].length, 1,
+    'the Windows diagnostic test runs once in the release-control group');
+  assert.match(remoteValidation, /Hash emitted frontend production assets\r?\n\s+if:.*steps\.frontend_build\.outcome == 'success'/);
   const candidateFrontend = jobBlock(remoteValidation, 'candidate-frontend-artifact');
   assert.match(candidateFrontend, /4443d68e78064dcb03af64f622bb8503bcd8c52b/);
   assert.match(candidateFrontend, /4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e/);

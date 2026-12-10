@@ -186,7 +186,7 @@ test('Jest accepts only exact source-bound guarded suites and test identities', 
     (report) => { report.jest.numTodoTests = Number.NaN; },
     (report) => { report.jest.testResults[0].name = '/unexpected/profile.runtime-role.integration.test.ts'; },
     (report) => { report.jest.testResults[0].assertionResults[0].ancestorTitles = ['forged suite']; },
-    (report) => { report.jest.testResults[1].assertionResults[0].ancestorTitles = ['financial-history routes under the runtime database role', 'nested suite']; },
+    (report) => { report.jest.testResults[1].assertionResults[0].ancestorTitles = ['financial-history routes under the runtime database role', ...Array(8).fill('nested suite')]; },
     (report) => { report.jest.numTotalTests = 11; },
   ]) {
     const malformed = structuredClone(guard);
@@ -200,6 +200,18 @@ test('Jest accepts only exact source-bound guarded suites and test identities', 
   assert.equal(diagnostic.status, 1);
   assert.match(diagnostic.stderr, /reason=assertion-ancestry/);
   assert.doesNotMatch(`${diagnostic.stdout}${diagnostic.stderr}`, /synthetic-secret-marker|4443d68|4ba640f/i);
+
+  const exactNestedSuite = structuredClone(guard);
+  exactNestedSuite.jest.testResults[1].assertionResults[0].ancestorTitles.push('expected nested group');
+  const nestedDiagnostic = await run(exactNestedSuite, 'jest-guards');
+  assert.equal(nestedDiagnostic.status, 0, nestedDiagnostic.stderr);
+
+  const unrelatedNestedSuite = structuredClone(guard);
+  unrelatedNestedSuite.jest.testResults[1].assertionResults[0].ancestorTitles = ['unrelated root', 'financial-history routes under the runtime database role'];
+  const unrelatedDiagnostic = await run(unrelatedNestedSuite, 'jest-guards');
+  assert.equal(unrelatedDiagnostic.status, 1);
+  assert.match(unrelatedDiagnostic.stderr, /reason=assertion-ancestry root_matches=false/);
+  assert.doesNotMatch(`${unrelatedDiagnostic.stdout}${unrelatedDiagnostic.stderr}`, /unrelated root/);
 
   const aggregate = jestSummary({
     numTotalTests: 16, numPassedTests: 4, numPendingTests: 12,

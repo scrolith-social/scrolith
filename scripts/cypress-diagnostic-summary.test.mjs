@@ -189,6 +189,34 @@ test('JUnit failure bodies add fixed categories and prefer application locations
     assert.equal(summary.cypress.failedTests[0].kind, 'timeout');
     assert.doesNotMatch(JSON.stringify(summary), /body-secret|body-token|Bearer-body-secret/);
   });
+
+  await withJUnitReports({
+    failed: [composerTitles[0]],
+    failureType: 'CypressError',
+    failureMessage: 'CypressError',
+    failureBody: `Expected private marker to be visible ${privateMarkers}`,
+  }, async (reports) => {
+    const summary = await createCypressDiagnosticSummary({
+      state: goodState({ cypressExitCode: 1 }),
+      cypressJUnitReports: reports,
+    });
+    assert.equal(summary.cypress.failedTests[0].kind, 'assertion');
+    assert.doesNotMatch(JSON.stringify(summary), /private marker|body-secret|body-token|Bearer-body-secret/);
+  });
+
+  await withJUnitReports({
+    failed: [composerTitles[0]],
+    failureType: 'CypressError',
+    failureMessage: 'CypressError',
+    failureBody: `cy.get('[data-testid="private"]') failed ${privateMarkers}`,
+  }, async (reports) => {
+    const summary = await createCypressDiagnosticSummary({
+      state: goodState({ cypressExitCode: 1 }),
+      cypressJUnitReports: reports,
+    });
+    assert.equal(summary.cypress.failedTests[0].kind, 'cypress-command');
+    assert.doesNotMatch(JSON.stringify(summary), /data-testid|body-secret|body-token|Bearer-body-secret/);
+  });
 });
 
 test('failure summaries retain only an allowlisted source path and line', async () => {

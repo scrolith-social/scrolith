@@ -81,7 +81,7 @@ jobs:
           scripts/ci-secrets-workflow-policy.test.mjs
           scripts/npm-audit-report.test.mjs
           scripts/require-test-summary.test.mjs
-          scripts/windows-build-diagnostic-summary.test.mjs
+          scripts/typescript-diagnostic-summary.test.mjs
           scripts/bind-runtime-role-guard-report.test.mjs
           scripts/cypress-diagnostic-summary.test.mjs
           scripts/write-validation-provenance.test.mjs
@@ -602,6 +602,7 @@ jobs:
         run: node scripts/runner-storage-monitor.mjs start --label frontend-validation --path "workspace=$GITHUB_WORKSPACE" --path "runner_temp=$RUNNER_TEMP" --output "$RUNNER_TEMP/runner-storage-frontend-validation.json"
 
       - name: Install exact lockfile with strict engines
+        id: install_dependencies
         env:
           CYPRESS_INSTALL_BINARY: '0'
           npm_config_engine_strict: 'true'
@@ -634,6 +635,7 @@ jobs:
           rm -f "$report"
 
       - name: Run assets, certification, and mobile unit tests
+        id: frontend_unit_tests
         shell: bash
         env:
           SCROLITH_TEST_BACKEND_ROOT: ${{ github.workspace }}/test-dependencies/candidate-integration/geezle-backend
@@ -652,17 +654,93 @@ jobs:
             rm -f "$report"
           done
 
+      - name: Checkout exact PR base for TypeScript comparison
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .ci-main-typescript-baseline
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify exact PR base checkout
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE_SOURCE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          test -n "$BASE_SOURCE_SHA"
+          test "$(git -C .ci-main-typescript-baseline rev-parse HEAD)" = "$BASE_SOURCE_SHA"
+          printf 'typescript_baseline_source=%s checkout=exact\n' "$BASE_SOURCE_SHA"
+
+      - name: Capture and enforce redacted frontend TypeScript diagnostics
+        id: typescript_capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/typescript-candidate-node-${{ matrix.node }}.json"
+          node scripts/typescript-diagnostic-summary.mjs capture \
+            --tsc ./node_modules/.bin/tsc \
+            --source-root "$GITHUB_WORKSPACE" \
+            --config tsconfig.json \
+            --source-sha "$(git rev-parse HEAD)" \
+            --output "$report"
+          node scripts/typescript-diagnostic-summary.mjs require-clean --candidate "$report"
+
+      - name: Capture exact-base TypeScript diagnostics with candidate lockfile toolchain
+        id: baseline_typescript_capture
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install_dependencies.outcome == 'success' }}
+        shell: bash
+        env:
+          BASE_SOURCE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          test -n "$BASE_SOURCE_SHA"
+          report="$RUNNER_TEMP/typescript-baseline-node-${{ matrix.node }}.json"
+          node scripts/typescript-diagnostic-summary.mjs capture \
+            --tsc "$GITHUB_WORKSPACE/node_modules/.bin/tsc" \
+            --source-root "$GITHUB_WORKSPACE/.ci-main-typescript-baseline" \
+            --config "$GITHUB_WORKSPACE/.ci-main-typescript-baseline/tsconfig.json" \
+            --source-sha "$BASE_SOURCE_SHA" \
+            --output "$report"
+
+      - name: Compare exact-base and PR TypeScript diagnostics
+        if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && steps.typescript_capture.outcome != 'skipped' && steps.baseline_typescript_capture.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/typescript-diagnostic-summary.mjs compare \
+            --baseline "$RUNNER_TEMP/typescript-baseline-node-${{ matrix.node }}.json" \
+            --candidate "$RUNNER_TEMP/typescript-candidate-node-${{ matrix.node }}.json" \
+            --output "$RUNNER_TEMP/typescript-comparison-node-${{ matrix.node }}.json"
+
+      - name: Upload redacted TypeScript baseline and candidate summaries
+        if: ${{ always() && !cancelled() && steps.install_dependencies.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typescript-diagnostic-summaries-node-${{ matrix.node }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/typescript-baseline-node-${{ matrix.node }}.json
+            ${{ runner.temp }}/typescript-candidate-node-${{ matrix.node }}.json
+            ${{ runner.temp }}/typescript-comparison-node-${{ matrix.node }}.json
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Build production frontend with inert backend origin
+        id: frontend_build
+        if: ${{ !cancelled() && steps.install_dependencies.outcome == 'success' }}
         shell: bash
         env:
           VITE_BACKEND_URL: https://backend.invalid
           BACKEND_URL: https://backend.invalid
         run: |
           set -euo pipefail
-          ./node_modules/.bin/tsc --noEmit
           npm run build
 
       - name: Hash emitted frontend production assets
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -712,7 +790,7 @@ jobs:
           retention-days: 7
 
       - name: Retain frontend build digests for both Node LTS runs
-        if: success()
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: root-frontend-build-digests-node-${{ matrix.node }}-${{ github.run_id }}
