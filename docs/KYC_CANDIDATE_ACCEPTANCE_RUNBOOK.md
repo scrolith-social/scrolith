@@ -477,12 +477,25 @@ Container Apps' existing Redis command/arguments remain unchanged. This retains
 Redis 7 behavior while replacing the inherited vulnerable OS layers and unsafe
 image configuration from the old mirror-only approach.
 
-The bridge builder uses the official Go 1.27.4 Alpine 3.24 linux/amd64 digest
-`sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586`;
-the image build asserts `go version` is 1.27.4 before compiling the pinned bridge
-source. The digest was checked against Docker Hub's public tag metadata for
-`golang:1.27.4-alpine3.24`; it is a build-stage input and is not copied into the
-scratch runtime.
+The previous Go 1.27.4 bridge build was rejected by scan run
+[48473174377](https://github.com/scrolith-social/scrolith/actions/runs/48473174377)
+for six Go standard-library advisories (CVE-2026-97044, CVE-2026-97047,
+CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, and CVE-2026-97053), reported
+fixed by Go 1.27.5. The official [Go release history](https://go.dev/doc/devel/release)
+records Go 1.27.5 as released on 2026-12-08 and includes security fixes in
+`encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`, and `net/http`.
+
+The proposed bridge builder now pins official Go 1.27.5 on Alpine 3.24 for
+linux/amd64 to platform manifest
+`sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c`;
+the corresponding multi-platform index is
+`sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968`.
+Docker Hub's official image metadata identifies the linux/amd64 manifest and
+the source revision `6a281cfd65917e30ce60ab1398cf98e1e661c124`. The Dockerfile
+asserts Go 1.27.5 and rebuilds both bridge binaries; the toolchain stays in the
+build stage and is not copied into the scratch runtime. This replacement has
+not yet been built or rescanned; the previous scan failure remains the last
+verified scan result until fresh exact-head CI completes.
 
 The credential-free build job also starts the rebuilt Redis image on an
 isolated Docker network using the same loopback bind, port, snapshot, and AOF

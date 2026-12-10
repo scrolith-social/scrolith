@@ -4,8 +4,9 @@ import test from 'node:test';
 
 const workflowUrl = new URL('../.github/workflows/ci-secrets.yml', import.meta.url);
 const workflow = await readFile(workflowUrl, 'utf8');
-const frontendApiSource = await readFile(new URL('../src/services/api.ts', import.meta.url), 'utf8');
+const frontendWorkflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const lines = workflow.split(/\r?\n/);
+const frontendLines = frontendWorkflow.split(/\r?\n/);
 
 function topLevelJobRange(jobName) {
   const start = lines.findIndex((line) => line === `  ${jobName}:`);
@@ -18,6 +19,15 @@ function topLevelJobRange(jobName) {
 
 const buildJob = topLevelJobRange('build');
 const deployJob = topLevelJobRange('deploy');
+function frontendJobRange(jobName) {
+  const start = frontendLines.findIndex((line) => line === `  ${jobName}:`);
+  assert.notEqual(start, -1, `frontend workflow must define the ${jobName} job`);
+  let end = frontendLines.findIndex((line, index) => index > start && /^  [A-Za-z0-9_-]+:\s*$/.test(line));
+  if (end === -1) end = frontendLines.length;
+  return frontendLines.slice(start, end).join('\n');
+}
+const frontendValidateJob = frontendJobRange('validate');
+const frontendDeployJob = frontendJobRange('deploy');
 const jobsStart = lines.findIndex((line) => line === 'jobs:');
 assert.notEqual(jobsStart, -1, 'workflow must define jobs');
 const beforeJobs = lines.slice(0, jobsStart).join('\n');
@@ -56,7 +66,7 @@ test('checkout credentials are not persisted for code-executing jobs', () => {
     .map((line, index) => ({ line, index }))
     .filter(({ line }) => /uses:\s*actions\/checkout@/.test(line));
 
-  assert.equal(checkoutUses.length, 2, 'expected build and deploy checkout steps');
+  assert.equal(checkoutUses.length, 3, 'expected build, preflight, and deploy checkout steps');
   for (const { index } of checkoutUses) {
     const nextStep = lines.findIndex((line, candidate) => candidate > index && /^      - name:/.test(line));
     const step = lines.slice(index, nextStep === -1 ? lines.length : nextStep).join('\n');
@@ -72,16 +82,37 @@ test('deployment is restricted to manually authorized main runs and the protecte
   assert.doesNotMatch(buildJob, /\$\{\{\s*secrets\./);
 });
 
-test('production URL is deployment-only and the production job does not consume the check build output', () => {
-  assert.match(buildJob, /VITE_BACKEND_URL:\s*https:\/\/backend\.invalid/);
-  assert.match(buildJob, /BACKEND_URL:\s*https:\/\/backend\.invalid/);
-  assert.match(frontendApiSource, /vite\.VITE_BACKEND_URL/);
-  assert.match(frontendApiSource, /if\s*\(vite\.PROD\s*&&\s*!hasBackendEnv\)/);
-  assert.match(frontendApiSource, /throw new Error\('VITE_BACKEND_URL \(or VITE_API_URL\) must be set when building for production'/);
+test('legacy backend deployment requires a successful secret-free source preflight', () => {
+  const start = lines.findIndex((line) => line === '  backend-release-preflight:');
+  assert.notEqual(start, -1);
+  const end = lines.findIndex((line, index) => index > start && /^  [A-Za-z0-9_-]+:\s*$/.test(line));
+  const preflight = lines.slice(start, end < 0 ? lines.length : end).join('\n');
+  assert.match(preflight, /EXPECTED_BACKEND_RELEASE_SHA:\s*UNVERIFIED/);
+  assert.match(preflight, /geezle-backend\/package\.json/);
+  assert.match(preflight, /geezle-backend\/package-lock\.json/);
+  assert.doesNotMatch(preflight, /\$\{\{\s*secrets\.|id-token:\s*write/);
+  assert.match(deployJob, /needs:\s*\[build,\s*backend-release-preflight\]/);
+  assert.match(deployJob, /needs\.backend-release-preflight\.result == 'success'/);
+  assert.doesNotMatch(deployJob.slice(0, deployJob.indexOf('- name: Validate deployment configuration')), /\$\{\{\s*secrets\./);
+});
+
+test('frontend CI uses an inert URL and production builds use the protected deployment URL', () => {
+  assert.match(frontendValidateJob, /VITE_BACKEND_URL:\s*https:\/\/backend\.invalid/);
+  assert.match(frontendValidateJob, /BACKEND_URL:\s*https:\/\/backend\.invalid/);
+  assert.doesNotMatch(frontendValidateJob, /\$\{\{\s*secrets\./);
+  const productionBuild = frontendDeployJob.match(/- name: Build frontend for production[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(productionBuild, /BACKEND_URL:\s*\$\{\{\s*secrets\.BACKEND_URL\s*\}\}/);
+  assert.match(productionBuild, /npm run build/);
+  const artifactStep = frontendValidateJob.match(/- name: Upload nondeployable frontend build artifact[\s\S]*?(?=\n      - name:|$)/)?.[0] ?? '';
+  assert.match(artifactStep, /uses:\s*actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\s+# v7\.0\.2/);
+  assert.match(artifactStep, /name:\s*frontend-dist-node-\$\{\{\s*matrix\.node\s*\}\}/);
+  assert.match(artifactStep, /retention-days:\s*7/);
+  assert.match(frontendValidateJob, /deploymentEligible:\s*false/);
+  assert.match(frontendValidateJob, /backendUrlClass:\s*'inert-backend\.invalid'/);
+  assert.doesNotMatch(frontendDeployJob, /download-artifact/);
+  assert.doesNotMatch(frontendDeployJob, /frontend-dist-node-/);
+  // Backend deployment still synchronizes the backend source after protected approval.
   assert.match(deployJob, /BACKEND_URL:\s*\$\{\{\s*secrets\.BACKEND_URL\s*\}\}/);
-  // This workflow deploys backend source only; its Vite check output must not be promoted.
-  assert.doesNotMatch(buildJob, /upload-artifact/);
-  assert.doesNotMatch(deployJob, /download-artifact/);
   assert.match(deployJob, /rsync[\s\S]*\.\/geezle-backend\//);
   assert.match(deployJob, /npm ci --omit=dev/);
   assert.doesNotMatch(deployJob, /npm run build/);
