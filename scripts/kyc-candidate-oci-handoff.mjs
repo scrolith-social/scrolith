@@ -13,8 +13,8 @@ export const EXPECTED_BUILD_SOURCES = Object.freeze({
   frontend: Object.freeze({ row: 'none', provenance: null }),
   clamav: Object.freeze({ row: 'none', provenance: null }),
   'clamav-tls-bridge': Object.freeze({
-    row: 'golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586',
-    provenance: 'golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586',
+    row: 'golang:1.27.5-alpine3.24@sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c',
+    provenance: 'golang:1.27.5-alpine3.24@sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c',
   }),
   redis: Object.freeze({ row: REDIS_SOURCE, provenance: REDIS_SOURCE }),
 });

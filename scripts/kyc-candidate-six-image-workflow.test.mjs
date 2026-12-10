@@ -279,8 +279,9 @@ test('the TLS bridge image uses a tested scanner-aware health check and the exac
   assert.match(builder, /kyc-candidate-clamav-tlsbridge\.Dockerfile/);
   assert.match(builder, /tlsbridge\/go\.mod/);
   assert.match(builder, /tlsbridge\/main\.go/);
-  assert.match(bridgeDockerfile, /golang:1\.27\.4-alpine3\.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586/);
-  assert.match(bridgeDockerfile, /go version \| grep -F 'go1\.27\.4'/);
+  assert.match(bridgeDockerfile, /golang:1\.27\.5-alpine3\.24@sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c/);
+  assert.match(bridgeDockerfile, /go version \| grep -F 'go1\.27\.5'/);
+  assert.doesNotMatch(bridgeDockerfile, /golang:1\.27\.4|go1\.27\.4/);
   assert.match(bridgeDockerfile, /go test -count=1 \.\/\.\.\./);
   assert.match(bridgeDockerfile, /FROM scratch AS runtime/);
   assert.match(bridgeDockerfile, /USER 65532:65532/);

@@ -1,5 +1,34 @@
 # KYC candidate image and acceptance runbook
 
+## KYC validation record — 2026-12-10 UTC
+
+This dated record supersedes earlier status summaries for the evidence below; historical records remain unchanged. Use live GitHub and Azure state for any later changes.
+
+### Release-control validation
+
+The scan-only validation run [#48541427334](https://github.com/scrolith-social/scrolith/actions/runs/48541427334) succeeded at PR #243 control head `6b8e17128b5cd0b77fbeb9e8e5a3d51cbebcab8d` (base `main` at `d8c6a4b050a86eda3724fe036630d31168054481`). The six-image job checked out application root `c45ae40c8f054abd35c8698f838056be9122663d` and frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`, built `linux/amd64` OCI archives, generated SBOM/provenance evidence, and scanned the resulting images using Trivy 0.76.2. The refreshed vulnerability database was downloaded at `2026-12-10T12:03:07Z` (`UpdatedAt` `2026-12-10T09:47:28Z`). The run was scan-only: it did not publish or deploy images.
+
+The six-image handoff validator ran against the generated evidence and archives before archive upload and emitted `validated_scanned_oci_handoffs=6` in the job log. Publisher and production deployment jobs were skipped. The following are **local OCI index digests only**; they are neither ACR digests nor deployed images:
+
+| Image | Local OCI index digest | Unsuppressed Trivy result |
+|---|---|---|
+| API | `sha256:57455a6680f90adfeb52c71ba9daa5133e9094c0ab596722cbf1fdeee482ba42` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| Migrator | `sha256:92494c250edbdc189067aa2e1182cd3f4519695148309081804f2439264bd28d` | 0 vulnerabilities, one visible LOW `DS-0026`, 0 secrets |
+| Frontend | `sha256:da73202aefbe2eae93122dc5c3c42b402a8bf20c7a349b1a1d25c3f26fecc197` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| ClamAV | `sha256:fa1ce666439a123b652df82ad51554f2aaf884e6de8abdeb46a17847d76bd4ba` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| ClamAV TLS bridge | `sha256:e6db2749acc85a3a006269552f36dcd88e3f2846217b0f19f8348f239b6ef322` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| Redis | `sha256:aedc556f4518973e54950367e06f8eb11c88bb4d57a1e0feaa00be7571a25308` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+
+The migrator `DS-0026` finding remains visible and covered only by the existing candidate-only disposition expiring `2027-03-04`; it was not suppressed. Evidence artifact `16403921069` (expires `2026-12-24T12:07:29Z`) and diagnostic artifact `16404061025` (expires `2026-12-24T12:07:29Z`) are retained by the run. The OCI archive artifact `16403536188` is 614,792,396 bytes and expires `2026-12-11T12:07:30Z`; it was not downloaded to the constrained workstation. No image from this run was published or imported.
+
+### Candidate acceptance remains NO-GO
+
+The read-only Azure inventory on 2026-12-10 found the candidate Container Apps environment `cae-kyc-pr179-cand-20261127` in the approved candidate resource group with an internal VNet configuration. The candidate API `ca-kyc-pr179-api-cand` still has an `ActivationFailed`/unhealthy active revision and app ingress marked external; the candidate frontend ingress is also marked external. Do not use that signup path for acceptance or provide it as a private account-creation URL. No synthetic authenticated upload acceptance was run. The browser VM exists on the candidate VNet, but a private browser-to-application path and authenticated session have not been verified.
+
+A durable PostgreSQL 17 Flexible Server and private Blob storage are present in the candidate resource group. No SQL was run: migration-ledger state and runtime database authentication remain unverified. The API template’s loopback Redis sidecar is ephemeral and is not a durable Redis architecture. No inference, KYC, profile-photo, malware, scanner-outage, or reload-persistence acceptance is established by image scans or health metadata.
+
+The subscription’s `$200` budget is a baseline-inclusive alert, not an incremental pilot cap or spending stop. The account-specific Cost Management query was throttled (`HTTP 429`), so current usage/forecast and a complete short-window estimate remain unavailable. Do not start or create billable candidate workloads until the owner approves a bounded spend target, test window, cleanup deadline, and cleanup owner, and a private authenticated path is verified. Production remains outside this candidate procedure and unchanged.
+
 **Current decision (2026-12-08): Candidate acceptance is NO-GO.** PRs #229, #231, and #232 are merged: #229 at `c16e4a1a1a6b7cb132adb39b618b440418dec754`, #231 at `4443d68e78064dcb03af64f622bb8503bcd8c52b` into candidate branch `codex/image-upload-persistence-20261201`, and #232 at `44c5de943af6ebbf9f525ec643c0677e85a390fe`. GitHub still reports that candidate branch at `4443d68e78064dcb03af64f622bb8503bcd8c52b`; the reviewed root `c45ae40c8f054abd35c8698f838056be9122663d` is its ancestor. This does not make the candidate source part of `main` or `backend/main`. The exact-head Backend PR Verification runs passed for #229 ([#47813318370](https://github.com/scrolith-social/scrolith/actions/runs/47813318370), source `cc1f50626f96d6380609a1e2925652cf0e6ae82e`) and #231 ([#47829922305](https://github.com/scrolith-social/scrolith/actions/runs/47829922305), source `c45ae40c8f054abd35c8698f838056be9122663d`).
 
 PR #230 remains open and draft at reviewed head `469603a49277a4e41196d45b0f818f307c6fe4a3`. Its exact-head six-image run [#47759466687](https://github.com/scrolith-social/scrolith/actions/runs/47759466687) built and scanned six OCI archives from the corrected c45 source; publisher was skipped. The one-shot migrator's LOW `DS-0026` exception is candidate-only and expires after 2027-03-04. No c45 image was published or deployed.
@@ -477,12 +506,39 @@ Container Apps' existing Redis command/arguments remain unchanged. This retains
 Redis 7 behavior while replacing the inherited vulnerable OS layers and unsafe
 image configuration from the old mirror-only approach.
 
-The bridge builder uses the official Go 1.27.4 Alpine 3.24 linux/amd64 digest
-`sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586`;
-the image build asserts `go version` is 1.27.4 before compiling the pinned bridge
-source. The digest was checked against Docker Hub's public tag metadata for
-`golang:1.27.4-alpine3.24`; it is a build-stage input and is not copied into the
-scratch runtime.
+The previous Go 1.27.4 bridge build was rejected by scan run
+[48473174377](https://github.com/scrolith-social/scrolith/actions/runs/48473174377)
+for six Go standard-library advisories (CVE-2026-97044, CVE-2026-97047,
+CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, and CVE-2026-97053), reported
+fixed by Go 1.27.5. The official [Go release history](https://go.dev/doc/devel/release)
+records Go 1.27.5 as released on 2026-12-08 and includes security fixes in
+`encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`, and `net/http`.
+
+The bridge builder pins official Go 1.27.5 on Alpine 3.24 for linux/amd64 to
+platform manifest
+`sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c`;
+the corresponding multi-platform index is
+`sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968`.
+Docker Hub's official image metadata identifies the linux/amd64 manifest and
+source revision `6a281cfd65917e30ce60ab1398cf98e1e661c124`. The Dockerfile
+asserts Go 1.27.5 and rebuilds both bridge binaries; the toolchain remains in
+the build stage and is not copied into the scratch runtime.
+
+**Existing scan evidence (not this follow-up branch's exact-head result):**
+KYC scan-only run
+[48492752119](https://github.com/scrolith-social/scrolith/actions/runs/48492752119)
+used PR #239 head `84448bf198d69980ff596d84fcd6a58dcc872abf`, which includes
+this Go 1.27.5 correction. On that source, the local OCI TLS-bridge artifact
+`sha256:501e0b9ace0556b72f958ddac64dd88ac93687cee25b4e45f79c56c834b0ab6c`
+had zero reported vulnerabilities, misconfigurations, and secrets in the
+unsuppressed Trivy 0.76.2 scan using the database refreshed at
+2026-12-10 07:07:36 UTC. The same run completed all six OCI handoff checks;
+the migrator had a separate LOW DS-0026 finding under its candidate-only,
+dated exception. Publication was skipped: these are local OCI artifacts, not
+ACR images. The six-image evidence is retained in GitHub artifact 16374319643
+and the build artifact 16375374701; these artifacts expire 2026-12-24 and
+2026-12-11 07:12:27 UTC respectively. Fresh exact-head CI for this isolated
+follow-up is still required; this historical run is not a substitute for it.
 
 The credential-free build job also starts the rebuilt Redis image on an
 isolated Docker network using the same loopback bind, port, snapshot, and AOF
