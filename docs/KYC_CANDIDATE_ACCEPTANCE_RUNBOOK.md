@@ -485,17 +485,31 @@ fixed by Go 1.27.5. The official [Go release history](https://go.dev/doc/devel/r
 records Go 1.27.5 as released on 2026-12-08 and includes security fixes in
 `encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`, and `net/http`.
 
-The proposed bridge builder now pins official Go 1.27.5 on Alpine 3.24 for
-linux/amd64 to platform manifest
+The bridge builder pins official Go 1.27.5 on Alpine 3.24 for linux/amd64 to
+platform manifest
 `sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c`;
 the corresponding multi-platform index is
 `sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968`.
 Docker Hub's official image metadata identifies the linux/amd64 manifest and
-the source revision `6a281cfd65917e30ce60ab1398cf98e1e661c124`. The Dockerfile
-asserts Go 1.27.5 and rebuilds both bridge binaries; the toolchain stays in the
-build stage and is not copied into the scratch runtime. This replacement has
-not yet been built or rescanned; the previous scan failure remains the last
-verified scan result until fresh exact-head CI completes.
+source revision `6a281cfd65917e30ce60ab1398cf98e1e661c124`. The Dockerfile
+asserts Go 1.27.5 and rebuilds both bridge binaries; the toolchain remains in
+the build stage and is not copied into the scratch runtime.
+
+**Existing scan evidence (not this follow-up branch's exact-head result):**
+KYC scan-only run
+[48492752119](https://github.com/scrolith-social/scrolith/actions/runs/48492752119)
+used PR #239 head `84448bf198d69980ff596d84fcd6a58dcc872abf`, which includes
+this Go 1.27.5 correction. On that source, the local OCI TLS-bridge artifact
+`sha256:501e0b9ace0556b72f958ddac64dd88ac93687cee25b4e45f79c56c834b0ab6c`
+had zero reported vulnerabilities, misconfigurations, and secrets in the
+unsuppressed Trivy 0.76.2 scan using the database refreshed at
+2026-12-10 07:07:36 UTC. The same run completed all six OCI handoff checks;
+the migrator had a separate LOW DS-0026 finding under its candidate-only,
+dated exception. Publication was skipped: these are local OCI artifacts, not
+ACR images. The six-image evidence is retained in GitHub artifact 16374319643
+and the build artifact 16375374701; these artifacts expire 2026-12-24 and
+2026-12-11 07:12:27 UTC respectively. Fresh exact-head CI for this isolated
+follow-up is still required; this historical run is not a substitute for it.
 
 The credential-free build job also starts the rebuilt Redis image on an
 isolated Docker network using the same loopback bind, port, snapshot, and AOF
