@@ -14,13 +14,15 @@ This plan is limited to the isolated KYC candidate resources in subscription
 database, Redis, storage, DNS, or identity. The subscription's production apps
 and the separate Scrolitha candidate are out of scope.
 
-The PR #201 application baseline at the start of this follow-up is root
-`23e96dd642f5a06580ab4892397b962b54165fed` and frontend submodule
-`4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. This follow-up changes only the
-candidate deployment inputs, validator, tests, and runbook; runtime application
-source is unchanged. Record the exact root commit used for API/migrator image
-build provenance, and keep the frontend source pin at the exact submodule
-commit below. The previously pinned frontend
+The approved application root is `c45ae40c8f054abd35c8698f838056be9122663d`;
+the frontend gitlink is `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. The
+candidate integration tip is `4443d68e78064dcb03af64f622bb8503bcd8c52b`; it
+is a separate integration commit and must not be reported as the immutable
+application-root pin. This proposal additionally integrates the verified
+`backend/main` database CA and Redis changes and the scoped runtime-role and
+community-metrics follow-ups. Record both application-root and integration
+source identities in build provenance. Do not silently repin either source.
+The previously pinned frontend
 digest `sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f`
 was built from older frontend source and is not evidence for PR #201. The PR #201
 frontend image must be built and scanned from the exact submodule commit above.
@@ -31,6 +33,34 @@ or the older digest. The frontend source allows only the candidate API host
 The template output must match that exact origin before a browser test; if the
 existing environment's default domain has changed, this frontend image is not
 usable and must be rebuilt, reviewed, and scanned.
+
+## Owner-reported database checks and current blocker (2026-12-06)
+
+From the private browser VM, the owner reports a successful PostgreSQL 17.11
+connection to the candidate server's canonical hostname using
+`sslmode=verify-full`; the session reported TLS 1.3. The pinned first-launch
+`preflight.sql` completed successfully and reported no public application
+objects.
+
+The first two executions of the previous `bootstrap-roles.sql` stopped at its
+membership guard. A diagnostic transaction created the four candidate role
+names and found four PostgreSQL 17 automatic memberships from `kycbootstrap`,
+each granted by `azuresu` (`rolsuper=true`) with `ADMIN TRUE, INHERIT FALSE,
+SET FALSE`. A separate catalog check confirmed `kycbootstrap` has
+`CREATEROLE`, is not a superuser, and is a member of `azure_pg_admin`. The
+transaction ended with an explicit `ROLLBACK`, and the subsequent catalog
+check showed all four names absent and no memberships. No application
+roles/ACLs persisted; no migration, role password, Key Vault secret, workload,
+or traffic change occurred.
+
+The SQL correction is under review. It accounts for only the four server-
+generated creator memberships, while continuing to require the two exact
+application login/group links and to reject any other membership. The corrected
+PG17 harness models an Azure-like CREATEROLE administrator. **Do not run the
+older bootstrap file again.** After the correction is reviewed and merged,
+download the scripts from the exact merge commit, repeat the read-only preflight,
+and follow the updated database readiness guide. This finding is separate from
+the remaining image, secret, workload, and authenticated acceptance gates below.
 
 ## Verified starting inventory
 
@@ -44,13 +74,40 @@ The read-only inventory checked for this change found:
 | Blob account `scrolithkycpr179b27` | Standard LRS, public access disabled, default-deny network, existing private endpoint |
 | Candidate ACR `scrolithkyccand20261126` | Basic, legacy registry mode; located in separate resource group `rg-scrolith-kyc-private-candidate-20261126`; its previously observed frontend digest is stale for PR #201 |
 | Candidate API, frontend, scanner apps and migrator job | No Container Apps or jobs exist in the candidate resource group |
-| Private browser runner/VM | No VM/runner was found; the subnet exists but is not itself a browser runner |
+| Private browser VM | Existing VM `vm-kyc-pr179-browser-20261205`, Linux `Standard_FX2ms_v2`, provisioning `Succeeded`, power state `running`; its NIC is attached to `vnet-kyc-pr179-cand-20261127/subnets/owner-browser-vm` |
 
 Accordingly, the baked API hostname does **not** currently identify a running
 candidate API, and no candidate scanner is present. Do not send a signup URL
 or begin acceptance requests until the candidate apps are deployed, healthy,
-reachable from an owner-approved private runner, and confirmed not to route to
-production.
+reachable from the existing VM through an owner-approved private browser
+session, and confirmed not to route to production. The VM's existence and
+subnet attachment are inventory facts; they do not establish that a browser
+runner session is configured or that any application endpoint is reachable.
+
+### Private connectivity evidence
+
+The recorded candidate-network check confirms the VM and its NIC's
+`owner-browser-vm` subnet attachment. The owner additionally reports successful
+libpq `verify-full` validation from that VM with the matching test hostname and
+trusted CA, and rejection when the hostname did not match the server
+certificate. This is owner-reported client-side TLS evidence; raw command
+output and certificate material are not included here. It does not verify
+password authentication, candidate Azure secret configuration, or the API's
+Prisma clients. A read-only guest DNS/TCP probe specifically to the candidate
+PostgreSQL private endpoint did not return a retained result, so candidate DNS
+resolution and TCP 5432 connectivity remain **unverified** here unless the
+owner's libpq test is separately tied to that exact endpoint.
+The previously reported `job-pg-private-preflight` DNS/TCP success was for a
+different production Container Apps environment and is not evidence for this
+candidate VNet. Before any candidate database operation, the owner must run and
+retain a redacted private-path check from the existing VM: resolve the exact
+candidate PostgreSQL FQDN, test TCP 5432, and then prove PostgreSQL TLS
+`verify-full` using the approved CA and canonical hostname. Do not run SQL or
+put credentials in the probe. A DNS/TCP pass alone is not certificate or
+database-authentication validation. The exact Prisma CLI and Node runtime TLS
+matrix is tracked separately in
+[`KYC_CANDIDATE_DATABASE_SECRET_READINESS.md`](KYC_CANDIDATE_DATABASE_SECRET_READINESS.md);
+it uses only disposable local PostgreSQL, not this Azure candidate server.
 
 The current task's deployment boundary permits resource changes only in
 `rg-scrolith-kyc-pr179-candidate-20261127`. Building/pushing images to the
@@ -91,9 +148,31 @@ documents may be used.
 to the candidate resource group. It calls
 `deploy/azure/kyc-candidate-acceptance-resources.bicep`; the only cross-resource-
 group grant is in `deploy/azure/kyc-candidate-acr-pull.bicep` and is `AcrPull`
-on the candidate ACR. The template reuses the existing candidate environment,
+on the candidate ACR. That registry is in a different resource group. Its role
+assignment module now requires both workload deployment approval and the exact
+`externalAcrScopeApproval` value
+`ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP`. The parameter validator
+also rejects a workload deployment request without that explicit acknowledgment.
+With the default `deployWorkloads=false`, the module is not instantiated and
+the infrastructure-only what-if must contain no resource changes in the ACR's
+resource group. The template reuses the existing candidate environment,
 VNet, PostgreSQL server, Blob account, and candidate ACR. It does not create or
 update production resources or a second Container Apps environment.
+
+### Infrastructure-only what-if evidence
+
+A read-only subscription what-if was run on 2026-12-05 against the template
+with `deployWorkloads=false`, the external ACR acknowledgement omitted, and
+synthetic validation-only Key Vault names. It returned 46 entries: 25 `Ignore`,
+15 `Deploy`, and 6 `Create`. The six creates were limited to the three named
+candidate Key Vault placeholders and their three candidate-scoped role
+assignments. No resource change targeted
+`rg-scrolith-kyc-private-candidate-20261126`, the separate ACR resource group;
+the conditional ACR role module was absent from the plan. This confirms the
+infrastructure-only gate structurally, but is not a deployable what-if because
+the vault names were synthetic. Before any future approval, rerun what-if with
+the reviewed, unique candidate vault names and retain the full plan for review.
+No Azure resource was changed by this check.
 
 The first (infrastructure-only) phase creates a separate database
 `scrolith_kyc_acceptance_test`, a private Blob container
@@ -130,8 +209,13 @@ key references, server-name verification, a 15-second timeout, one retry, and
 configured. Azure ingress restrictions and network isolation are additional
 boundaries; mTLS remains required at the scanner protocol.
 
-All new application secrets are referenced by versioned Key Vault secret URI
-and user-assigned identity. Store secret material only through the approved
+All application secrets are referenced by versioned Key Vault secret URI
+and user-assigned identity. The API and migrator each receive a separate raw PEM
+`postgres-ca-bundle` secret from their own vault, mounted at
+`/mnt/kyc-postgres-ca/ca-bundle.pem` as a Secret volume. The value is the
+concatenated Microsoft RSA Root CA 2017 and DigiCert Global Root G2 PEM bundle,
+not base64 text; the API URL uses it via `sslrootcert`, while Prisma CLI uses it
+via `sslcert` with `sslaccept=strict`. Store secret material only through the approved
 secret-management channel. Do not put secret values in Bicep parameters,
 command arguments, source, deployment output, logs, or the PR. The parameter
 validator rejects unapproved parameter names, non-digest image values, and
@@ -208,6 +292,17 @@ image publication and deployment remain NO-GO until the security owner makes a
 documented policy decision or a technically valid remediation is established;
 no finding is suppressed.
 
+The OCI archives, scan reports, SBOMs, and provenance from run `47190908786`
+are GitHub Actions workflow artifacts. They were not pushed to
+`scrolithkyccand20261126.azurecr.io`, and the run produced no ACR manifest
+digest. The previously observed ACR frontend digest
+`sha256:00e028b491ebf5befc62c480739db4f6884956a282f6d05e8870030bbd5daf6f`
+is stale for the approved PR #201 frontend source. No API, migrator, frontend,
+ClamAV, bridge, or Redis image from the approved root/frontend source pair is
+verified as published to the candidate ACR. A local or workflow OCI archive is
+not a registry publication and must not be passed to the deployment template
+as if it were an ACR digest.
+
 The official sources used for package review are the
 [Alpine v3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json),
 [Alpine package index](https://pkgs.alpinelinux.org/packages?arch=x86_64&branch=v3.24&repo=main),
@@ -226,7 +321,8 @@ were **not run** for this PR.
    path, digest availability, and `AcrPull` behavior. Stop on any mismatch.
 2. Review a fresh what-if. Use a protected parameter file containing only the
    three unique candidate vault names for this first pass and
-   `deployWorkloads=false`; no secret values or workload URIs are needed:
+   `deployWorkloads=false`; leave `externalAcrScopeApproval` unset and provide
+   no secret values or workload URIs:
 
    ```powershell
    az account show --query '{subscription:id,tenant:tenantId}' -o json
@@ -240,8 +336,14 @@ were **not run** for this PR.
 
    The reviewer must confirm every create/update/delete in the what-if belongs
    to the isolated candidate RG and does not modify the existing environment,
-   VNet, PG server, Blob account, or ACR settings. Then deploy this phase only
-   after separate owner authorization. No deployment is approved by this PR.
+   VNet, PG server, Blob account, or ACR settings, and that no change is scoped
+   to `rg-scrolith-kyc-private-candidate-20261126`. The cross-resource-group
+   ACR pull role assignment is not part of this infrastructure-only phase. A
+   future workload what-if requires both
+   `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS` and
+   `externalAcrScopeApproval=ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP`;
+   do not supply the latter until the owner explicitly authorizes that external
+   scope. No deployment is approved by this PR.
 3. Before workload deployment, obtain reviewed, built, scanned immutable
    candidate ACR digests for API runtime, migrator, frontend, ClamAV, mTLS
    bridge, and Redis. Every application image must have provenance for the
@@ -274,8 +376,9 @@ were **not run** for this PR.
    Required settings are `deployWorkloads=true`,
    `workloadApproval=DEPLOY_KYC_CANDIDATE_WORKLOADS`, and
    `frontendSourceCommit=4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. Bicep also requires six
-   64-character digest inputs and nine HTTPS secret references containing a
-   `/secrets/` path. Before deployment, run the parameter validator above; it
+   64-character digest inputs and eleven HTTPS secret references containing a
+   `/secrets/` path, including separate versioned PostgreSQL CA bundle references
+   in the API and migrator vaults. Before deployment, run the parameter validator above; it
    enforces lowercase 64-character SHA-256 hex digests, the exact reviewed
    frontend source commit, and versioned
    `*.vault.azure.net/secrets/<name>/<version>` references, and checks that
@@ -288,9 +391,10 @@ were **not run** for this PR.
 5. Wait for role assignments and Key Vault references to become usable. From
    an owner-approved temporary browser runner actually connected to the
    `owner-browser-vm` subnet, verify DNS, TLS and access to the frontend/API;
-   from an unapproved subnet, verify they are not reachable. The browser runner
-   does not currently exist. The owner must approve its setup/access method and
-   cleanup deadline before any URL is handed out. Use normal signup, Human
+   from an unapproved subnet, verify they are not reachable. The existing
+   private VM is not yet confirmed as an approved browser session, and no
+   temporary browser-runner setup/access approval or cleanup deadline is
+   recorded. The owner must approve those details before any URL is handed out. Use normal signup, Human
    Verification, consent, and authenticated routes. Never turn on development
    auth bypass or use real accounts. Candidate registration/Human Verification
    configuration and synthetic mail/access requirements must be checked before
@@ -300,6 +404,18 @@ were **not run** for this PR.
    job is manual and has no retries. Record its immutable image digest, output
    exit status, migration ledger count, and final grants without recording a
    connection string or user row.
+   The read-only `inspect.sql` ledger report must use the candidate migrator
+   login with its versioned connection's startup option
+   `options=-c role=scrolith_kyc_acceptance_migrator`, so the NOLOGIN migrator
+   group owns and can read `_prisma_migrations`. The runtime login is
+   intentionally denied access to that ledger; do not add a runtime grant to
+   make inspection succeed. Keep the connection TLS-verified with the
+   canonical PostgreSQL hostname. `inspect.sql` briefly switches to the
+   authenticated login to inspect its own `pg_stat_ssl` row, then restores the
+   NOLOGIN migrator group before reading the catalog. Its TLS assertion proves
+   encryption for that session; it does not prove the client validated the
+   server certificate or hostname. The candidate connection must still pass
+   `verify-full` with the approved CA before SQL is run.
 7. Confirm API `/api/health` and `/api/readyz`, frontend route readiness, and
    bridge `/startupz`, `/readyz`, and `/healthz`. Verify the scanner server
    certificate chain, hostname, client certificate rejection/acceptance, that

@@ -113,7 +113,20 @@ jobs:
         working-directory: .
         run: |
           node --check scripts/validate-kyc-candidate-params.mjs
-          node --test --test-reporter=spec scripts/kyc-candidate-acceptance-contract.test.mjs
+          node --test --test-reporter=spec \
+            scripts/kyc-candidate-acceptance-contract.test.mjs \
+            scripts/kyc-candidate-db-secret-contract.test.mjs
+
+      - name: Compile candidate KYC Bicep templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          az bicep build \
+            --file deploy/azure/kyc-candidate-acceptance.bicep \
+            --outfile "$RUNNER_TEMP/kyc-candidate-acceptance.json"
+          az bicep build \
+            --file deploy/azure/kyc-candidate-acceptance-resources.bicep \
+            --outfile "$RUNNER_TEMP/kyc-candidate-acceptance-resources.json"
 
       - name: Build the candidate frontend image without publishing
         working-directory: .

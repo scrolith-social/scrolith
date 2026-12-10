@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const WORKLOAD_ACK = 'DEPLOY_KYC_CANDIDATE_WORKLOADS';
+const EXTERNAL_ACR_SCOPE_ACK = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP';
 const EXPECTED_FRONTEND_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
 const DIGEST_KEYS = [
   'apiImageDigestHex',
@@ -15,6 +16,7 @@ const DIGEST_KEYS = [
 ];
 const SECRET_URI_KEYS = [
   'runtimeDatabaseUrlSecretUri',
+  'apiPostgresCaBundleSecretUri',
   'jwtSecretUri',
   'scannerClientCaSecretUri',
   'scannerClientCertificateSecretUri',
@@ -22,13 +24,14 @@ const SECRET_URI_KEYS = [
   'scannerServerCertificateSecretUri',
   'scannerServerPrivateKeySecretUri',
   'scannerClientAuthoritySecretUri',
-  'migratorDatabaseUrlSecretUri'
+  'migratorDatabaseUrlSecretUri',
+  'migratorPostgresCaBundleSecretUri'
 ];
 const VAULT_URI_GROUPS = [
   {
     vaultKey: 'apiVaultName',
     uriKeys: [
-      'runtimeDatabaseUrlSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
+      'runtimeDatabaseUrlSecretUri', 'apiPostgresCaBundleSecretUri', 'jwtSecretUri', 'scannerClientCaSecretUri',
       'scannerClientCertificateSecretUri', 'scannerClientPrivateKeySecretUri'
     ]
   },
@@ -39,10 +42,10 @@ const VAULT_URI_GROUPS = [
       'scannerClientAuthoritySecretUri'
     ]
   },
-  { vaultKey: 'migratorVaultName', uriKeys: ['migratorDatabaseUrlSecretUri'] }
+  { vaultKey: 'migratorVaultName', uriKeys: ['migratorDatabaseUrlSecretUri', 'migratorPostgresCaBundleSecretUri'] }
 ];
 const ALLOWED_KEYS = new Set([
-  'deployWorkloads', 'workloadApproval',
+  'deployWorkloads', 'workloadApproval', 'externalAcrScopeApproval',
   'apiVaultName', 'scannerVaultName', 'migratorVaultName',
   'frontendSourceCommit',
   ...DIGEST_KEYS,
@@ -99,6 +102,10 @@ export function validateCandidateParameters(document) {
 
   if (paramValue(parameters, 'workloadApproval') !== WORKLOAD_ACK) {
     throw new Error('Workload deployment acknowledgment is missing.');
+  }
+
+  if (paramValue(parameters, 'externalAcrScopeApproval') !== EXTERNAL_ACR_SCOPE_ACK) {
+    throw new Error('Explicit cross-resource-group candidate ACR scope approval is required.');
   }
 
   if (paramValue(parameters, 'frontendSourceCommit') !== EXPECTED_FRONTEND_SOURCE_COMMIT) {
