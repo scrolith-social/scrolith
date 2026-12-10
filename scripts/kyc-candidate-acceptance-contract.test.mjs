@@ -367,10 +367,26 @@ test('backend PR workflow compiles both Bicep entrypoints without cloud credenti
   assert.doesNotMatch(workflow, /azure\/login|id-token:\s*write/);
 });
 
-test('runbook separates baseline scan evidence from unresolved exact-head and Azure acceptance gates', async () => {
+test('runbook separates the current checkpoint from historical scan and Azure evidence', async () => {
   const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
-  assert.match(runbook, /Verified baseline evidence before this follow-up.*2026-12-11/);
-  assert.match(runbook, /PR #244[\s\S]{0,200}b3a06fdbb62185e66485d8f3ce90e541ef0f64ae/);
+  const current = runbook.match(/## Current verified checkpoint[^\n]*\n([\s\S]*?)\n## Historical checkpoint/);
+  assert.ok(current, 'current checkpoint must precede the preserved historical snapshot');
+  assert.match(runbook, /## Current verified checkpoint — 2026-12-10 UTC/);
+  assert.match(current[1], /PR #244[\s\S]{0,500}c0fb5c02aa5212fe15dec5bfcf412d57cd4373ad/);
+  assert.match(current[1], /16 commits ahead/);
+  assert.match(current[1], /29 commits ahead, zero behind/);
+  assert.match(current[1], /48656746692/);
+  assert.match(current[1], /1,488 passed, 0 failed, and 12 guarded tests[\s\S]{0,30}pending/);
+  assert.match(current[1], /PR #241[\s\S]*zero findings/);
+  assert.match(current[1], /no complete,[\s\S]*exact-source six-image scan/);
+  assert.match(current[1], /API revision[\s\S]*unhealthy/);
+  assert.match(current[1], /existing unconditioned registry-wide `AcrPush`/);
+  assert.match(current[1], /byte-identical to[\s\S]*PR #243/);
+  assert.match(current[1], /fresh Azure what-if/);
+  assert.doesNotMatch(current[1], /b3a06fdbb62185e66485d8f3ce90e541ef0f64ae|48637500343|ActivationFailed/);
+
+  assert.match(runbook, /Historical checkpoint.*2026-12-11 Asia\/Singapore \(superseded\)/);
+  assert.match(runbook, /b3a06fdbb62185e66485d8f3ce90e541ef0f64ae/);
   assert.match(runbook, /PR #241[\s\S]{0,200}97a00403fc2c95ca560731fa1bd8038b704ca391/);
   assert.match(runbook, /48631972830/);
   assert.match(runbook, /48637500343/);
@@ -383,7 +399,7 @@ test('runbook separates baseline scan evidence from unresolved exact-head and Az
 test('runbook gives an ancestry-safe review sequence without reapplying superseded patches', async () => {
   const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
   assert.match(runbook, /Proposed PR and source reconciliation order — not executed/);
-  assert.match(runbook, /6f9dcbd050a59bf6c4a3f4537f5728267816b411[\s\S]*27 commits ahead and zero behind/);
+  assert.match(runbook, /6f9dcbd050a59bf6c4a3f4537f5728267816b411[\s\S]*29 commits ahead and zero behind/);
   assert.match(runbook, /PR #201[\s\S]*conflicting[\s\S]*approvals refer to older commits/);
   assert.match(runbook, /PRs #240 and #242[\s\S]*Do not cherry-pick or reapply/);
   assert.match(runbook, /PR #241[\s\S]*no approval on that exact[\s\S]*source-pin transition/);

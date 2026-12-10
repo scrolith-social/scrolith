@@ -5,9 +5,94 @@ plan for review only. No Azure resource, secret, database, app, image, or traffi
 was changed for this PR. Do not treat successful template compilation or the
 existing frontend scan as a completed candidate deployment.
 
-## Verified baseline evidence before this follow-up — 2026-12-11
+## Current verified checkpoint — 2026-12-10 UTC
 
-Refresh mutable GitHub run state after any new commit. This block supersedes older status text below where it differs. No merge,
+This is the newest read-only GitHub, local Git, and candidate Azure checkpoint.
+Older dated inventories below are historical and must not override this
+section. No Azure resource, database, secret, image, production setting, or
+traffic was changed.
+
+- Protected refs are `main` `d8c6a4b050a86eda3724fe036630d31168054481` and
+  `backend/main` `6f9dcbd050a59bf6c4a3f4537f5728267816b411`. The local PR #244
+  root is `c0fb5c02aa5212fe15dec5bfcf412d57cd4373ad`, a descendant of
+  `backend/main` (29 commits ahead, zero behind) and of its stacked base
+  `4443d68e78064dcb03af64f622bb8503bcd8c52b` (16 commits ahead). PR #244 is
+  open, draft, and mergeable; its base is still
+  `codex/image-upload-persistence-20261201`. Its frontend gitlink is
+  `97a00403fc2c95ca560731fa1bd8038b704ca391`.
+- Exact-head Backend PR Verification [run #48656746692](https://github.com/scrolith-social/scrolith/actions/runs/48656746692)
+  completed successfully on `c0fb5c02aa5212fe15dec5bfcf412d57cd4373ad`.
+  The full Jest suite reported 1,488 passed, 0 failed, and 12 guarded tests
+  pending (not passed); all 37 execution groups completed. The PostgreSQL 17
+  runtime-role harness, TypeScript, dependency gate, Bicep compilation,
+  candidate frontend build, and authenticated signup/Human Verification,
+  desktop/mobile, cross-account, and logout checks passed. This is not
+  authenticated KYC or profile-photo upload/reload acceptance.
+- PR #244 has no submitted review, no unresolved review threads, and no
+  requested reviewer. PR #241 is open/draft at frontend commit
+  `97a00403fc2c95ca560731fa1bd8038b704ca391`; exact-head run
+  [#48631972830](https://github.com/scrolith-social/scrolith/actions/runs/48631972830)
+  passed 737 tests, typecheck, production build, and Windows packaging. Its
+  production and full-tree dependency audits report zero findings. The full
+  report is retained through 2026-12-24 and has SHA-256
+  `77288D501B68CEF4301ACE2C31C2EF83D21BCD9181B3E8CD9F75F1C3DC200401`.
+  Independent approval on that exact head is still pending; `webskilldesign`
+  is already requested on #241.
+- The deployment source pins remain the approved application root
+  `c45ae40c8f054abd35c8698f838056be9122663d` and frontend
+  `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. PR #244 proposes gitlink `97a`
+  but has not changed those pins. Its candidate source has no complete,
+  exact-source six-image scan. The older scan-only run
+  [#48542965057](https://github.com/scrolith-social/scrolith/actions/runs/48542965057)
+  covers only `c45ae40...` plus `4ba640...`: API, frontend, ClamAV, TLS bridge,
+  and Redis each had zero vulnerability, misconfiguration, and secret
+  findings; the migrator had one LOW `DS-0026`, with a candidate-only
+  disposition through 2027-03-04. All six OCI handoffs were validated, but no
+  image was published/imported. At this checkpoint GitHub reports the OCI
+  artifact unexpired with expiry `2026-12-11T12:17:23Z`; evidence and
+  diagnostics expire `2026-12-24T12:17:22Z` and `2026-12-24T12:17:21Z`.
+  These are local workflow artifacts, not ACR digests or deployable images.
+- The candidate ACA environment `cae-kyc-pr179-cand-20261127` is internal,
+  Consumption-only, and `Succeeded`. API revision
+  `ca-kyc-pr179-api-cand--oc05yr3` is active with one replica but unhealthy on
+  the older API digest `sha256:2b3e6a901a5ca53e53c21271fc378e56c9932f6effbce7d565accb80f6aef127`.
+  The frontend is healthy on a stale digest; the scanner and bridge are
+  healthy on older digests. Their provisioning/health state does not prove
+  upload acceptance. The API/frontend ingress is inside the internal
+  environment and reachable only over its VNet path; it is not proven reachable
+  from the public internet. The loopback Redis sidecar is ephemeral, not a
+  durable Redis service.
+- PostgreSQL `scrolithkycpg179sea27` is PostgreSQL 17, Ready, private-network
+  only, HA disabled, with 7-day backups. The existing private Blob service is
+  present. API database password authentication, API-side DNS/TCP/TLS,
+  Prisma `verify-full`, database grants/migration state, and Key Vault reference
+  resolution remain unverified. No SQL was run. The private browser VM exists,
+  is running without a public IP, and a Developer Bastion resource is
+  provisioned; however, no approved interactive browser session or verified
+  candidate signup path exists.
+- The publication ACR is Basic with ABAC repository permissions and public
+  network access enabled. Its candidate writer/reader assignments are
+  repository-conditioned. The separate workload ACR is Basic, uses legacy
+  permissions, and has an existing unconditioned registry-wide `AcrPush`
+  assignment; this requires owner security review and was not changed. No
+  current-template what-if was run. There is no account-specific cost quote,
+  approved test window, cleanup deadline, named cleanup owner, or enforceable
+  spending cap. The existing `$200` subscription budget includes baseline
+  charges and is an alert, not a hard or incremental cap.
+- The two candidate Bicep entrypoints in this proposal are byte-identical to
+  those on `main` at `d8c6a4b050a86eda3724fe036630d31168054481` and to the
+  corresponding Bicep files in PR #243. They retain the workload-ACR pull
+  acknowledgment, PostgreSQL TLS acknowledgment, pinned environment-domain
+  check, optional conditioned publication-ACR access, and separate
+  publication/workload registry handling. This source comparison and local
+  compilation do not replace a fresh Azure what-if. PR #243 remains a separate
+  open draft; its proposed Go bridge release-control changes have not been
+  merged or applied.
+
+## Historical checkpoint — 2026-12-11 Asia/Singapore (superseded)
+
+This retained snapshot records the state before the `c0fb5c0` update. It is
+historical; use the current checkpoint above for live status. No merge,
 publication/import, database execution, Azure mutation, workload deployment, or
 production change is authorized by this review.
 
@@ -49,11 +134,12 @@ database/secret/TLS, private access, cost, and cleanup gates first.
 ## Proposed PR and source reconciliation order — not executed
 
 The current remote `backend/main` (`6f9dcbd050a59bf6c4a3f4537f5728267816b411`)
-is an ancestor of PR #244 head `b3a06fdbb62185e66485d8f3ce90e541ef0f64ae`;
-the branch is 27 commits ahead and zero behind that ref. PR #244 is currently
-based on the stacked candidate branch at `4443d68e78064dcb03af64f622bb8503bcd8c52b`,
-so its visible PR diff does not include the candidate work inherited from that
-base. No retarget or merge has been performed.
+is an ancestor of PR #244 head `c0fb5c02aa5212fe15dec5bfcf412d57cd4373ad`;
+the branch is 29 commits ahead and zero behind that ref. PR #244 is based on
+the stacked candidate branch at `4443d68e78064dcb03af64f622bb8503bcd8c52b`
+and contains 16 commits beyond that base. Its visible PR diff does not include
+the candidate work inherited from that base. No retarget or merge has been
+performed.
 
 Recommended review sequence:
 
@@ -70,7 +156,8 @@ Recommended review sequence:
    at `4443d68e78064dcb03af64f622bb8503bcd8c52b`. PR #201 itself is conflicting
    against the current base and its approvals refer to older commits. Rather
    than replaying candidate patches, the owner may choose to retarget PR #244
-   to `backend/main` after inspecting its complete 27-commit diff. This makes
+   to `backend/main` after inspecting its complete 29-commit ancestry from that
+   branch. This makes
    the inherited candidate work visible for one fresh exact-head review; it
    does not transfer old approvals. Request independent review and require all
    checks on the final head before any merge. Alternatively, PR #201 must first
