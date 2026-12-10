@@ -50,7 +50,7 @@ function createHandoff({
     const expectedBuildSource = EXPECTED_BUILD_SOURCES[key];
     const wrongBridge = wrongBridgeSource && key === 'clamav-tls-bridge';
     const buildSource = wrongBridge
-      ? `golang:1.27.4-alpine3.24@sha256:${'0'.repeat(64)}`
+      ? 'golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586'
       : expectedBuildSource.provenance;
     const rowSource = wrongBridge ? buildSource : expectedBuildSource.row;
     const archive = Buffer.from(`synthetic OCI archive bytes for ${key}`);
@@ -228,8 +228,8 @@ test('publisher handoff rejects a tampered OCI index digest', async () => {
   }
 });
 
-test('publisher handoff accepts only the exact pinned Go source image for the scanner bridge', async () => {
-  const expectedBridgeSource = 'golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586';
+test('publisher handoff accepts only the exact patched Go source image for the scanner bridge', async () => {
+  const expectedBridgeSource = 'golang:1.27.5-alpine3.24@sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c';
   assert.deepEqual(EXPECTED_BUILD_SOURCES['clamav-tls-bridge'], {
     row: expectedBridgeSource,
     provenance: expectedBridgeSource,
