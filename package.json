@@ -118,7 +118,7 @@
       }
     ],
     "win": {
-      "icon": "public/favicon.ico",
+      "icon": "public/icon-512.png",
       "signtoolOptions": {
         "publisherName": "Scrolith"
       }

@@ -96,6 +96,15 @@ test('obsolete vulnerable favicon conversion chain is absent', () => {
   assert.ok(lock.packages['node_modules/png-to-ico']);
 });
 
+test('Windows packaging uses the existing 512px icon source', () => {
+  assert.equal(manifest.build.win.icon, 'public/icon-512.png');
+  assert.ok(manifest.build.files.includes('public/icon-512.png'));
+  const icon = readFileSync(new URL('../public/icon-512.png', import.meta.url));
+  assert.deepEqual([...icon.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(icon.readUInt32BE(16), 512);
+  assert.equal(icon.readUInt32BE(20), 512);
+});
+
 test('frontend and desktop CI stays credential-free and cannot publish packages', () => {
   assert.match(workflow, /^permissions:\s*\r?\n\s+contents:\s*read/m);
   assert.equal((workflow.match(/persist-credentials:\s*false/g) ?? []).length, 3);
