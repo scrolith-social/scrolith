@@ -89,6 +89,44 @@ jobs:
       - name: Inspect generated bundle
         run: node scripts/verify-frontend-build-artifact.mjs dist --expected-api-host backend.invalid --forbidden-api-hosts api.scrolith.com
 
+      - name: Full dependency tree audit
+        run: |
+          set +e
+          npm audit --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/frontend-audit-full.json"
+          audit_status=$?
+          set -e
+          echo "full_tree_audit_exit=$audit_status"
+          node --input-type=module - "$RUNNER_TEMP/frontend-audit-full.json" <<'NODE'
+          import { readFileSync } from 'node:fs';
+
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const vulnerabilities = Object.values(report.vulnerabilities ?? {});
+          const counts = Object.fromEntries(['critical', 'high', 'moderate', 'low', 'info'].map((severity) => [
+            severity,
+            vulnerabilities.filter((item) => item.severity === severity).length,
+          ]));
+          console.log(`full_tree_audit_counts=${JSON.stringify(counts)}`);
+          for (const item of vulnerabilities) {
+            const advisories = (item.via ?? []).filter((entry) => typeof entry === 'object')
+              .map(({ source, title, range, url }) => `${source}:${title}:${range}:${url}`)
+              .join(';');
+            console.log(`finding=${item.name}|${item.severity}|range=${item.range}|direct=${item.isDirect}|fixAvailable=${JSON.stringify(item.fixAvailable)}|advisories=${advisories}`);
+          }
+          NODE
+          if [ "$audit_status" -ne 0 ]; then
+            echo "::error::Full dependency tree audit reported findings or failed; inspect the retained report artifact."
+            exit "$audit_status"
+          fi
+
+      - name: Retain full dependency tree audit report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-full-audit-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-audit-full.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload non-deployable CI artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

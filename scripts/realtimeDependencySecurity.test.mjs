@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 
 const compareVersions = (left, right) => {
   const a = left.split('.').map(Number);
@@ -51,4 +52,18 @@ test('Socket.IO transport dependency edges remain present in the lockfile', () =
   assert.ok(lock.packages['node_modules/socket.io-client'].dependencies['engine.io-client']);
   assert.ok(lock.packages['node_modules/engine.io-client'].dependencies.ws);
   assert.ok(lock.packages['node_modules/socket.io-adapter'].dependencies.ws);
+});
+
+test('CI retains a full-tree audit report and keeps the production audit gate intact', () => {
+  assert.match(workflow, /npm audit --omit=dev --audit-level=high --registry=https:\/\/registry\.npmjs\.org/);
+  assert.match(workflow, /npm audit --json --registry=https:\/\/registry\.npmjs\.org > "\$RUNNER_TEMP\/frontend-audit-full\.json"/);
+  assert.match(workflow, /echo "full_tree_audit_exit=\$audit_status"/);
+  assert.match(workflow, /full_tree_audit_counts=/);
+  assert.match(workflow, /finding=\$\{item\.name\}\|\$\{item\.severity\}/);
+  assert.match(workflow, /if: always\(\)[\s\S]*?name: frontend-full-audit-\$\{\{ github\.sha \}\}[\s\S]*?retention-days: 14/);
+  assert.match(workflow, /if-no-files-found: error/);
+  assert.match(workflow, /exit "\$audit_status"/);
+  assert.doesNotMatch(workflow, /npm audit fix|--force/);
+  assert.match(workflow, /permissions:\r?\n  contents: read/);
+  assert.doesNotMatch(workflow, /id-token:\s*write/);
 });
