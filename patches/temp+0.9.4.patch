@@ -1,0 +1,29 @@
+diff --git a/node_modules/temp/lib/temp.js b/node_modules/temp/lib/temp.js
+index 106e649..6e43888 100644
+--- a/node_modules/temp/lib/temp.js
++++ b/node_modules/temp/lib/temp.js
+@@ -6 +6,2 @@ let os         = require('os');
+-let rimraf     = require('rimraf');
++let rimrafModule = require('rimraf');
++let rimraf = typeof rimrafModule === 'function' ? rimrafModule : rimrafModule.rimraf;
+@@ -10 +11,7 @@ let osTmpdir   = require('os').tmpdir();
+-const rimrafSync = rimraf.sync;
++const rimrafSync = rimrafModule.rimrafSync || rimraf.sync;
++const removePath = (target, callback) => {
++  rimraf(target, { maxRetries: 6 }).then(
++    () => callback(null),
++    (error) => callback(error),
++  );
++};
+@@ -126 +133 @@ function cleanupFilesSync() {
+-    rimrafSync(toDelete, { maxBusyTries: 6 });
++    rimrafSync(toDelete, { maxRetries: 6 });
+@@ -168 +175 @@ function cleanupFiles(callback) {
+-    rimraf(toDelete, { maxBusyTries: 6 }, rimrafCallback);
++    removePath(toDelete, rimrafCallback);
+@@ -180 +187 @@ function cleanupDirsSync() {
+-    rimrafSync(toDelete, { maxBusyTries: 6 });
++    rimrafSync(toDelete, { maxRetries: 6 });
+@@ -222 +229 @@ function cleanupDirs(callback) {
+-    rimraf(toDelete, { maxBusyTries: 6 }, rimrafCallback);
++    removePath(toDelete, rimrafCallback);

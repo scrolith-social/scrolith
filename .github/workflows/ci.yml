@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Checkout pinned backend and mobile test dependencies
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,6 +37,7 @@ jobs:
           repository: scrolith-social/scrolith
           ref: 923ca7e25d4ee36ee00aa415eae2b6a60fc9777b
           path: test-dependencies/backend
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -48,12 +51,17 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --registry=https://registry.npmjs.org --no-audit --no-fund
 
+      - name: Verify frontend security and favicon dependency contracts
+        run: node --test scripts/frontendDependencySecurity.test.mjs scripts/dependencyPatchInstall.test.mjs scripts/generate-favicon.test.mjs scripts/tempRimrafCompatibility.test.mjs
+
       - name: Verify patched realtime dependency tree
         run: |
           npm ls --omit=dev ws engine.io-client socket.io-adapter
           npm explain ws
           npm explain engine.io-client
           npm explain socket.io-adapter
+          npm explain @electron/asar @electron/universal electron-builder electron-winstaller glob minimatch rimraf tar temp
+          npm explain patch-package
           npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
 
       - name: Production TypeScript check
@@ -134,3 +142,37 @@ jobs:
           path: dist
           if-no-files-found: error
           retention-days: 3
+
+  desktop-packaging:
+    name: Windows desktop packaging compatibility
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install locked dependencies without credentials
+        run: npm ci --registry=https://registry.npmjs.org --no-audit --no-fund
+
+      - name: Verify patched packaging dependency tree
+        run: |
+          npm ls electron electron-builder @electron/asar @electron/universal electron-winstaller glob minimatch rimraf tar temp
+          npm explain patch-package
+          node --test scripts/dependencyPatchInstall.test.mjs
+          node --test scripts/tempRimrafCompatibility.test.mjs
+          npm audit --json --registry=https://registry.npmjs.org
+
+      - name: Build existing NSIS and portable desktop packages without publishing
+        run: |
+          npm run desktop:dist:nsis -- --publish never
+          npm run desktop:dist:portable -- --publish never
