@@ -42,8 +42,19 @@ jobs:
           node-version: '22'
           cache: npm
 
+      - name: Check realtime dependency lock policy
+        run: node --test scripts/realtimeDependencySecurity.test.mjs
+
       - name: Install locked dependencies
         run: npm ci --registry=https://registry.npmjs.org --no-audit --no-fund
+
+      - name: Verify patched realtime dependency tree
+        run: |
+          npm ls --omit=dev ws engine.io-client socket.io-adapter
+          npm explain ws
+          npm explain engine.io-client
+          npm explain socket.io-adapter
+          npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
 
       - name: Production TypeScript check
         run: npm run typecheck:production
