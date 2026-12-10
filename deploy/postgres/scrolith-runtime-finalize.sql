@@ -107,7 +107,7 @@ DECLARE
   column_row RECORD;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
-    'AppSetting', 'HumanVerificationSettings',
+    'User', 'AppSetting', 'HumanVerificationSettings',
     'Transaction', 'Wallet', 'WalletFundingIntent', 'OrderPaymentIntent',
     'WithdrawalRequest', 'GcoinWallet', 'Order', 'Escrow',
     'GcoinConversionRequest', 'AdPayment', 'GcoinEarningEvent',
@@ -134,6 +134,7 @@ END
 $revoke_column_updates$;
 
 REVOKE UPDATE ON TABLE
+  :"application_schema"."User",
   :"application_schema"."AppSetting",
   :"application_schema"."HumanVerificationSettings",
   :"application_schema"."Transaction",
@@ -169,6 +170,18 @@ GRANT UPDATE ("data", "updatedAt")
   ON TABLE :"application_schema"."AppSetting" TO :"runtime_role";
 GRANT UPDATE ("data", "updatedBy", "updatedAt")
   ON TABLE :"application_schema"."HumanVerificationSettings" TO :"runtime_role";
+-- Match the reviewed production User allowlist. Bootstrap's table-wide UPDATE
+-- grant is removed above, then only verified application write columns are
+-- restored; credentials such as twoFactorSecret remain protected.
+GRANT UPDATE ("authSessionVersion", "avatar", "country", "currency_preference_updated_at",
+              "email", "followOnboardingCompletedAt", "followOnboardingRequired",
+              "isActive", "isOnline", "isVerified", "kycStatus",
+              "languagePreferencesConfirmed", "languagePreferencesUpdatedAt",
+              "lastLoginAt", "lastSeenAt", "loginApprovalWaivedById",
+              "loginApprovalWaivedReason", "loginApprovalWaivedUntil", "name",
+              "passwordHash", "preferred_currency", "profilePhotoFileId", "refreshToken",
+              "role", "understoodLanguages", "updatedAt", "username")
+  ON TABLE :"application_schema"."User" TO :"runtime_role";
 -- Profile edits are limited to updateUserProfile and the approved Scrolitha
 -- profile-advisor fields; identity and aggregate columns are intentionally excluded.
 GRANT UPDATE ("bio", "certifications", "city", "country", "countryCode",
@@ -258,6 +271,16 @@ DECLARE
     'region', 'showBirthMonthDayPublic', 'skills', 'state', 'title',
     'updatedAt', 'websiteUrl'
   ];
+  user_update_columns TEXT[] := ARRAY[
+    'authSessionVersion', 'avatar', 'country', 'currency_preference_updated_at',
+    'email', 'followOnboardingCompletedAt', 'followOnboardingRequired',
+    'isActive', 'isOnline', 'isVerified', 'kycStatus',
+    'languagePreferencesConfirmed', 'languagePreferencesUpdatedAt',
+    'lastLoginAt', 'lastSeenAt', 'loginApprovalWaivedById',
+    'loginApprovalWaivedReason', 'loginApprovalWaivedUntil', 'name',
+    'passwordHash', 'preferred_currency', 'profilePhotoFileId', 'refreshToken',
+    'role', 'understoodLanguages', 'updatedAt', 'username'
+  ];
 BEGIN
   IF has_schema_privilege('scrolith_runtime', 'public', 'CREATE') THEN
     RAISE EXCEPTION 'runtime role unexpectedly has CREATE on public schema';
@@ -282,6 +305,20 @@ BEGIN
           AND NOT profile_column.column_name = ANY(profile_update_columns)
      ) THEN
     RAISE EXCEPTION 'runtime Profile UPDATE allowlist does not match the profile write paths';
+  END IF;
+  IF has_table_privilege('scrolith_runtime', 'public."User"', 'UPDATE')
+     OR EXISTS (
+       SELECT 1 FROM unnest(user_update_columns) AS allowed(column_name)
+        WHERE NOT has_column_privilege('scrolith_runtime', 'public."User"', allowed.column_name, 'UPDATE')
+     )
+     OR EXISTS (
+       SELECT 1 FROM information_schema.columns AS user_column
+        WHERE user_column.table_schema = 'public'
+          AND user_column.table_name = 'User'
+          AND has_column_privilege('scrolith_runtime', 'public."User"', user_column.column_name, 'UPDATE')
+          AND NOT user_column.column_name = ANY(user_update_columns)
+     ) THEN
+    RAISE EXCEPTION 'runtime User UPDATE allowlist does not match the reviewed application writes';
   END IF;
   IF has_table_privilege('scrolith_runtime', 'public."HumanVerificationSettings"', 'UPDATE')
      OR NOT has_column_privilege('scrolith_runtime', 'public."HumanVerificationSettings"', 'data', 'UPDATE')
