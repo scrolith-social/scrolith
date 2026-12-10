@@ -19,7 +19,7 @@ const knownCypressTests = new Map([
   ['6) admin can open Scrolitha module tab', 'scrolitha.admin-tab'],
   ['7) admin updates Scrolitha policies', 'scrolitha.admin-policy'],
   ['8) admin approves application via Scrolitha with confirmation', 'scrolitha.admin-confirmed-action'],
-  ['9) permission denied for admin tool from non-admin user', 'scrolitha.admin-scope-denial'],
+  ['9) isolated API proxy rejects an admin-only execution request', 'scrolitha.admin-scope-denial'],
   ['10) admin audit and analytics load from Scrolitha tab', 'scrolitha.admin-audit-analytics'],
   ['saves on close, restores after a full page reload, and deletes the draft on discard', 'composer.save-reload-discard'],
   ['does not restore another account’s session draft', 'composer.account-isolation'],

@@ -14,7 +14,7 @@ const scrolithaTitles = [
   '6) admin can open Scrolitha module tab',
   '7) admin updates Scrolitha policies',
   '8) admin approves application via Scrolitha with confirmation',
-  '9) permission denied for admin tool from non-admin user',
+  '9) isolated API proxy rejects an admin-only execution request',
   '10) admin audit and analytics load from Scrolitha tab',
 ];
 const composerTitles = [

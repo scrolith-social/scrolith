@@ -8,14 +8,17 @@ const reviewedGuardSource = Object.freeze({
 });
 const reviewedGuardSuites = new Map([
   ['src/__tests__/profile.runtime-role.integration.test.ts', {
-    ancestorTitle: 'authenticated profile save through the production server and runtime role',
+    // Jest's JSON reporter records an empty ancestorTitles array for these
+    // tests when their source-bound describe.skip wrapper is active. This was
+    // confirmed in the exact candidate run; keep the observed shape exact.
+    ancestorTitles: [],
     tests: [
       'GET creates/reloads a profile and PUT persists editable fields with HTTP success',
       'language preference save and follow onboarding completion persist and reload under the narrow runtime role',
     ],
   }],
   ['src/__tests__/community.financial-history.runtime.integration.test.ts', {
-    ancestorTitle: 'financial-history routes under the runtime database role',
+    ancestorTitles: [],
     tests: [
       'creator deletion archives paid ads, preserves payment evidence, and still deletes an unpaid draft',
       'synthetic signed ad-payment webhook updates only permitted settlement fields',
@@ -96,20 +99,20 @@ function validateGuardReport(bound) {
         assertion?.title !== contract.tests[index]
       ) return { error: 'assertion-identity' };
       if (!['pending', 'skipped'].includes(assertion?.status)) return { error: 'assertion-status' };
-      // Bind the pending allowance to the reviewed top-level describe title,
-      // while allowing a bounded number of nested describes inside that
-      // source-bound suite. Nested test organization must not make a valid
-      // guarded suite fail, and unrelated suites must never inherit the
-      // allowance.
+      // For a skipped suite, Jest omits describe ancestry in assertionResults.
+      // Bind the allowance to the exact source-pinned suite path and test title,
+      // and require the observed empty ancestry shape. A non-empty ancestry is
+      // rejected so a changed or forged nesting structure cannot inherit the
+      // pending-test allowance.
       const ancestry = assertion?.ancestorTitles;
       if (
-        !Array.isArray(ancestry) || ancestry.length < 1 || ancestry.length > 8 ||
-        ancestry[0] !== contract.ancestorTitle ||
+        !Array.isArray(ancestry) ||
+        JSON.stringify(ancestry) !== JSON.stringify(contract.ancestorTitles) ||
         ancestry.some((title) => typeof title !== 'string' || title.length < 1 || title.length > 256 || title.trim() !== title)
       ) {
         return {
           error: 'assertion-ancestry',
-          rootMatches: Array.isArray(ancestry) && ancestry[0] === contract.ancestorTitle,
+          ancestryMatches: Array.isArray(ancestry) && JSON.stringify(ancestry) === JSON.stringify(contract.ancestorTitles),
           ancestryDepth: Array.isArray(ancestry) ? ancestry.length : 0,
         };
       }
@@ -194,7 +197,7 @@ if (format === 'node') {
   if (guard.error) {
     const statusDetail = guard.observedStatus ? ` observed_status=${guard.observedStatus}` : '';
     const ancestryDetail = guard.error === 'assertion-ancestry'
-      ? ` root_matches=${guard.rootMatches} depth=${guard.ancestryDepth}`
+      ? ` ancestry_matches=${guard.ancestryMatches} depth=${guard.ancestryDepth}`
       : '';
     fail(`guard baseline is invalid reason=${guard.error}${statusDetail}${ancestryDetail}`);
   }
