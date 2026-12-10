@@ -8,6 +8,35 @@ const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const postgresRoot = resolve(backendRoot, '..', 'deploy', 'postgres');
 const readSql = (name) => readFile(resolve(postgresRoot, name), 'utf8');
 
+test('disposable runtime finalizer replaces bootstrap User-wide UPDATE with the reviewed column allowlist', async () => {
+  const finalizer = await readSql('scrolith-runtime-finalize.sql');
+  const productionGrants = await readSql('scrolith-production-runtime-grants.sql');
+  const userUpdateGrant = (sql) => sql.match(
+    /GRANT UPDATE\s*\((?<columns>[^)]*)\)\s*ON TABLE\s+:"application_schema"\."User"\s+TO\s+:"runtime_role"\s*;/s
+  )?.groups?.columns
+    .split(',')
+    .map((column) => column.trim().replaceAll('"', ''))
+    .sort();
+
+  assert.deepEqual(
+    userUpdateGrant(finalizer),
+    userUpdateGrant(productionGrants),
+    'disposable and production User UPDATE allowlists stay identical'
+  );
+  assert.match(finalizer, /FOREACH table_name IN ARRAY ARRAY\[\s*'User'/,
+    'dynamic column-level bootstrap UPDATE grants are revoked from User');
+  assert.match(finalizer, /REVOKE UPDATE ON TABLE[\s\S]*?:"application_schema"\."User"[\s\S]*?FROM :"runtime_role";/,
+    'table-wide bootstrap UPDATE is revoked before the explicit column grants');
+  assert.match(finalizer, /user_update_columns TEXT\[\] := ARRAY\[[\s\S]*?'updatedAt'[\s\S]*?\];/,
+    'the verifier carries the exact User update allowlist');
+  assert.match(finalizer, /has_table_privilege\('scrolith_runtime', 'public\."User"', 'UPDATE'\)/,
+    'the verifier rejects table-wide User UPDATE');
+  assert.match(finalizer, /has_column_privilege\('scrolith_runtime', 'public\."User"', user_column\.column_name, 'UPDATE'\)[\s\S]*?NOT user_column\.column_name = ANY\(user_update_columns\)/,
+    'the verifier rejects any User UPDATE column outside the allowlist');
+  assert.match(finalizer, /runtime User UPDATE allowlist does not match/,
+    'the finalizer fails transactionally when effective User privileges drift');
+});
+
 test('test-only role scripts still reject non-test/e2e database targets', async () => {
   for (const name of [
     'scrolith-runtime-migrator-roles.sql',
