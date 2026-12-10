@@ -325,12 +325,14 @@ test('runbook states actual source retention behavior and does not claim accepta
 
 test('PR 244 frontend commit and lockfiles are fixed while deployment pin remains approved', async () => {
   const proposedFrontend = '97a00403fc2c95ca560731fa1bd8038b704ca391';
-  const packageHash = createHash('sha256').update(await readFile(new URL('../geezle/package.json', import.meta.url))).digest('hex').toUpperCase();
-  const lockHash = createHash('sha256').update(await readFile(new URL('../geezle/package-lock.json', import.meta.url))).digest('hex').toUpperCase();
+  const packageBytes = execFileSync('git', ['-C', 'geezle', 'show', `${proposedFrontend}:package.json`]);
+  const lockBytes = execFileSync('git', ['-C', 'geezle', 'show', `${proposedFrontend}:package-lock.json`]);
+  const packageHash = createHash('sha256').update(packageBytes).digest('hex').toUpperCase();
+  const lockHash = createHash('sha256').update(lockBytes).digest('hex').toUpperCase();
   const gitlink = execFileSync('git', ['ls-tree', 'HEAD', 'geezle'], { encoding: 'utf8' }).trim();
   assert.match(gitlink, new RegExp(`^160000 commit ${proposedFrontend}\\s+geezle$`));
-  assert.equal(packageHash, '5206766F75C4256C46542524668497981A5941ADE333B77F8F9C16206D5D5A94');
-  assert.equal(lockHash, '6CEA07DF1051A06D5A3291D7BC81647181969F7211EA181822F2D27BF63FAA49');
+  assert.equal(packageHash, '4ADDF6B7841B61B2614B6A84C79ECBD78ED2B8F745B4ADB0A6309DBC146C8A47');
+  assert.equal(lockHash, 'DB7EB4AAAC642E1688939119C000E41A47ADD20F39CAD1A3D18F863E330D0CF1');
   const wrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
   const resources = await read('../deploy/azure/kyc-candidate-acceptance-resources.bicep');
   const runbook = await read('../docs/KYC_CANDIDATE_ACCEPTANCE_RUNBOOK.md');
