@@ -1,29 +1,29 @@
 # KYC candidate image and acceptance runbook
 
-## Current status snapshot — 2026-12-10 UTC
+## KYC validation record — 2026-12-10 UTC
 
-This snapshot supersedes earlier dated status summaries below; historical records remain unchanged.
+This dated record supersedes earlier status summaries for the evidence below; historical records remain unchanged. Use live GitHub and Azure state for any later changes.
 
 ### Release-control validation
 
-PR #243 is open and draft at `a5cacc544dfda69a8c9d6dba7eff4f5f14f449c8`, based on `main` at `d8c6a4b050a86eda3724fe036630d31168054481`. It contains the Go TLS-bridge toolchain correction and related release-control/runbook changes. It has not been independently reviewed or merged. The exact-head run [#48532982953](https://github.com/scrolith-social/scrolith/actions/runs/48532982953) succeeded. Its six-image job checked out application root `c45ae40c8f054abd35c8698f838056be9122663d` and frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`, built `linux/amd64` OCI archives, generated SBOM/provenance evidence, and scanned the resulting images using Trivy 0.76.2. The refreshed vulnerability database was downloaded at `2026-12-10T11:13:16Z` (`UpdatedAt` `2026-12-10T09:47:28Z`).
+The scan-only validation run [#48541427334](https://github.com/scrolith-social/scrolith/actions/runs/48541427334) succeeded at PR #243 control head `6b8e17128b5cd0b77fbeb9e8e5a3d51cbebcab8d` (base `main` at `d8c6a4b050a86eda3724fe036630d31168054481`). The six-image job checked out application root `c45ae40c8f054abd35c8698f838056be9122663d` and frontend gitlink `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`, built `linux/amd64` OCI archives, generated SBOM/provenance evidence, and scanned the resulting images using Trivy 0.76.2. The refreshed vulnerability database was downloaded at `2026-12-10T12:03:07Z` (`UpdatedAt` `2026-12-10T09:47:28Z`). The run was scan-only: it did not publish or deploy images.
 
 The six-image handoff validator ran against the generated evidence and archives before archive upload and emitted `validated_scanned_oci_handoffs=6` in the job log. Publisher and production deployment jobs were skipped. The following are **local OCI index digests only**; they are neither ACR digests nor deployed images:
 
 | Image | Local OCI index digest | Unsuppressed Trivy result |
 |---|---|---|
-| API | `sha256:88a0e83cb19bcc9f49eb33894761ab73591ac6195e2ef72ac51ac2798c46b8f2` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
-| Migrator | `sha256:e59f4377f65d31720a7bce9f58b84778817f2cb7ede0b333b5039f3aa7624643` | 0 vulnerabilities, one visible LOW `DS-0026`, 0 secrets |
-| Frontend | `sha256:7251568b2dc0ee775acc87d1f55ba7ba564de69af6524ebb916d2f34b7f286a8` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
-| ClamAV | `sha256:8373f401079d8b7fa4f245abc979b78eeef64b988531f4c33489d99adac9ffc6` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
-| ClamAV TLS bridge | `sha256:402af8baaa061e25f938c027854d3c4463116bce5904795018e71da3f0cde351` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
-| Redis | `sha256:dd35e818d068d2d97b61cffcc7a6ae9cb5944272d1f6d49c3f0b27183f9e4f62` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| API | `sha256:57455a6680f90adfeb52c71ba9daa5133e9094c0ab596722cbf1fdeee482ba42` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| Migrator | `sha256:92494c250edbdc189067aa2e1182cd3f4519695148309081804f2439264bd28d` | 0 vulnerabilities, one visible LOW `DS-0026`, 0 secrets |
+| Frontend | `sha256:da73202aefbe2eae93122dc5c3c42b402a8bf20c7a349b1a1d25c3f26fecc197` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| ClamAV | `sha256:fa1ce666439a123b652df82ad51554f2aaf884e6de8abdeb46a17847d76bd4ba` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| ClamAV TLS bridge | `sha256:e6db2749acc85a3a006269552f36dcd88e3f2846217b0f19f8348f239b6ef322` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
+| Redis | `sha256:aedc556f4518973e54950367e06f8eb11c88bb4d57a1e0feaa00be7571a25308` | 0 vulnerabilities, 0 misconfigurations, 0 secrets |
 
-The migrator `DS-0026` finding remains visible and covered only by the existing candidate-only disposition expiring `2027-03-04`; it was not suppressed. Evidence artifact `16398778317` (expires `2026-12-24T11:17:57Z`) and diagnostic artifact `16399747639` (expires `2026-12-24T11:17:55Z`) are retained by the run. The OCI archive artifact `16398854295` is 614,797,004 bytes and expires `2026-12-11T11:17:59Z`; it was not downloaded to the constrained workstation. No image from this run was published or imported.
+The migrator `DS-0026` finding remains visible and covered only by the existing candidate-only disposition expiring `2027-03-04`; it was not suppressed. Evidence artifact `16403921069` (expires `2026-12-24T12:07:29Z`) and diagnostic artifact `16404061025` (expires `2026-12-24T12:07:29Z`) are retained by the run. The OCI archive artifact `16403536188` is 614,792,396 bytes and expires `2026-12-11T12:07:30Z`; it was not downloaded to the constrained workstation. No image from this run was published or imported.
 
 ### Candidate acceptance remains NO-GO
 
-The read-only Azure inventory found the candidate Container Apps environment `cae-kyc-pr179-cand-20261127` in the approved candidate resource group with an internal VNet configuration. The candidate API `ca-kyc-pr179-api-cand` still has an `ActivationFailed`/unhealthy active revision and app ingress marked external; the candidate frontend ingress is also marked external. Do not use that signup path for acceptance or provide it as a private account-creation URL. No synthetic authenticated upload acceptance was run. The browser VM exists on the candidate VNet, but a private browser-to-application path and authenticated session have not been verified.
+The read-only Azure inventory on 2026-12-10 found the candidate Container Apps environment `cae-kyc-pr179-cand-20261127` in the approved candidate resource group with an internal VNet configuration. The candidate API `ca-kyc-pr179-api-cand` still has an `ActivationFailed`/unhealthy active revision and app ingress marked external; the candidate frontend ingress is also marked external. Do not use that signup path for acceptance or provide it as a private account-creation URL. No synthetic authenticated upload acceptance was run. The browser VM exists on the candidate VNet, but a private browser-to-application path and authenticated session have not been verified.
 
 A durable PostgreSQL 17 Flexible Server and private Blob storage are present in the candidate resource group. No SQL was run: migration-ledger state and runtime database authentication remain unverified. The API template’s loopback Redis sidecar is ephemeral and is not a durable Redis architecture. No inference, KYC, profile-photo, malware, scanner-outage, or reload-persistence acceptance is established by image scans or health metadata.
 
