@@ -31,6 +31,31 @@ describe('Community metrics endpoints', () => {
     expect(res.body).toHaveProperty('success', true);
   });
 
+  test('view metrics count active comments from the comment relation', async () => {
+    const emit = jest.fn();
+    const previousCommunityIo = app.get('communityIo');
+    const commentCount = jest.spyOn(prisma.communityPostComment, 'count').mockResolvedValue(7 as never);
+    app.set('communityIo', { emit });
+
+    try {
+      const res = await request(app)
+        .post(`/api/community/posts/${postId}/view`)
+        .set('x-dev-role', 'freelancer')
+        .send({ sessionHash: `metrics-comment-count-${Date.now()}-${Math.random()}` });
+
+      expect(res.statusCode).toBe(200);
+      expect(commentCount).toHaveBeenCalledWith({ where: { postId, status: 'active' } });
+      expect(emit).toHaveBeenCalledWith('community:post_metrics_updated', expect.objectContaining({
+        postId,
+        metric: 'view',
+        interactions: expect.objectContaining({ comments: 7 })
+      }));
+    } finally {
+      commentCount.mockRestore();
+      app.set('communityIo', previousCommunityIo);
+    }
+  });
+
   test('POST /api/community/posts/:id/like requires auth', async () => {
     const res = await request(app)
       .post(`/api/community/posts/${postId}/like`)
