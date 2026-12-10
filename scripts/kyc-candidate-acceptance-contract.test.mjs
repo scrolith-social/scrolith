@@ -72,7 +72,9 @@ test('deployment defaults to infrastructure-only and requires the PR #201 fronte
 
 test('frontend image stages postinstall helper and patch before npm ci', async () => {
   const dockerfile = await read('../deploy/docker/frontend.Dockerfile');
+  const dockerignore = await read('../.dockerignore');
   const packageManifest = JSON.parse(await read('../geezle/package.json'));
+  const patchFile = await read('../geezle/patches/temp+0.9.4.patch');
   const installIndex = dockerfile.indexOf('RUN npm ci');
   const helperCopyIndex = dockerfile.indexOf('COPY geezle/scripts/applyDependencyPatches.cjs ./scripts/');
   const patchCopyIndex = dockerfile.indexOf('COPY geezle/patches/temp+0.9.4.patch ./patches/');
@@ -83,6 +85,9 @@ test('frontend image stages postinstall helper and patch before npm ci', async (
     'the postinstall helper must be available before npm ci runs package lifecycle scripts');
   assert.ok(patchCopyIndex >= 0 && patchCopyIndex < installIndex,
     'the patch-package payload must be available before the postinstall helper runs');
+  assert.match(dockerignore, /^!geezle\/patches\/\r?\n!geezle\/patches\/temp\+0\.9\.4\.patch$/m,
+    'the build context must include the patch directory and exact patch payload');
+  assert.ok(patchFile.includes('diff --git a/node_modules/temp/lib/temp.js'));
   assert.ok(fullSourceCopyIndex > installIndex,
     'the complete frontend source remains copied after dependency installation');
 });

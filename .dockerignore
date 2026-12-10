@@ -23,6 +23,8 @@ geezle/*
 !geezle/tailwind.config.js
 !geezle/scripts/
 !geezle/scripts/getBackendTarget.js
+!geezle/patches/
+!geezle/patches/temp+0.9.4.patch
 !geezle/public/
 !geezle/public/**
 !geezle/src/
