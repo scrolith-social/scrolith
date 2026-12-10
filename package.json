@@ -10,6 +10,7 @@
     "dev": "vite --config ./vite.config.ts",
     "build": "vite build",
     "typecheck:production": "tsc --noEmit --pretty false --project tsconfig.production.json",
+    "postinstall": "node scripts/applyDependencyPatches.cjs",
     "preview": "vite preview",
     "desktop:dist": "npm run desktop:dist:nsis && npm run desktop:dist:portable",
     "desktop:dist:nsis": "electron-builder --win nsis --x64 -c.win.artifactName=Scrolith-Desktop-Setup-${version}-${arch}.${ext}",
@@ -64,8 +65,8 @@
     "react-dom": "^19.2.3",
     "react-router-dom": "^7.18.5",
     "recharts": "^3.6.0",
-    "socket.io": "^4.8.1",
-    "socket.io-client": "^4.8.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
     "stripe": "^14.10.0"
   },
   "devDependencies": {
@@ -76,20 +77,21 @@
     "@types/node": "^22.14.0",
     "@types/react": "19.2.3",
     "@types/react-dom": "19.2.3",
-    "@vitejs/plugin-react": "^5.0.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "autoprefixer": "^10.4.0",
-    "cypress": "^15.9.0",
-    "electron": "^37.2.6",
-    "electron-builder": "^26.0.12",
+    "cypress": "^15.21.2",
+    "electron": "^42.11.16",
+    "electron-builder": "^26.18.1",
     "playwright": "^1.58.1",
-    "postcss": "^8.4.0",
+    "patch-package": "8.0.1",
+    "postcss": "^8.5.10",
     "prisma": "^5.7.0",
     "tailwindcss": "^3.4.0",
-    "to-ico": "^1.0.0",
+    "png-to-ico": "^3.0.2",
     "tsx": "^4.7.0",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0",
-    "vitest": "^3.2.4"
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
   },
   "build": {
     "appId": "com.scrolith.desktop",
@@ -116,7 +118,7 @@
       }
     ],
     "win": {
-      "icon": "public/favicon.ico",
+      "icon": "public/icon-512.png",
       "signtoolOptions": {
         "publisherName": "Scrolith"
       }
@@ -130,8 +132,27 @@
     }
   },
   "overrides": {
+    "@electron/asar": "^4.3.4",
+    "@electron/universal": "^3.0.6",
+    "@xmldom/xmldom": "^0.8.15",
+    "baseline-browser-mapping": "^2.11.0",
+    "browserslist": "^4.28.7",
+    "cross-spawn": "^7.1.1",
     "engine.io": "^6.6.13",
+    "engine.io-client": "^6.6.8",
+    "glob": "^15.0.3",
+    "minimatch": "^11.0.12",
+    "picomatch@^2.3.1": "^2.3.2",
+    "picomatch@^4.0.3": "^4.0.4",
+    "postcss-selector-parser@^6.1.2": "^6.1.5",
+    "rimraf": "^6.1.4",
     "qs": "^6.16.0",
-    "react-router": "^7.18.5"
+    "react-router": "^7.18.5",
+    "rollup": "^4.59.0",
+    "socket.io-adapter": "^2.5.9",
+    "tar": "^8.1.7",
+    "tmp": "^0.2.6",
+    "yaml": "^2.8.3",
+    "ws": "^8.23.1"
   }
 }
