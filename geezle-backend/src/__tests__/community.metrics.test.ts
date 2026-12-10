@@ -34,6 +34,15 @@ describe('Community metrics endpoints', () => {
   test('view metrics count active comments from the comment relation', async () => {
     const emit = jest.fn();
     const previousCommunityIo = app.get('communityIo');
+    // The test auth bypass uses a stable actor id, and view events are
+    // idempotent per actor/post/day. Mock only that event insert/read so the
+    // HTTP path always reaches the metrics helper, regardless of test order.
+    const earningCreate = jest.spyOn(prisma.gcoinEarningEvent, 'createMany').mockResolvedValue({ count: 1 } as never);
+    const earningRead = jest.spyOn(prisma.gcoinEarningEvent, 'findUnique').mockResolvedValue({
+      id: 'synthetic-community-metrics-event',
+      eventKey: 'synthetic-community-metrics-event'
+    } as never);
+    const earningCount = jest.spyOn(prisma.gcoinEarningEvent, 'count').mockResolvedValue(0 as never);
     const commentCount = jest.spyOn(prisma.communityPostComment, 'count').mockResolvedValue(7 as never);
     app.set('communityIo', { emit });
 
@@ -52,6 +61,9 @@ describe('Community metrics endpoints', () => {
       }));
     } finally {
       commentCount.mockRestore();
+      earningCount.mockRestore();
+      earningRead.mockRestore();
+      earningCreate.mockRestore();
       app.set('communityIo', previousCommunityIo);
     }
   });
