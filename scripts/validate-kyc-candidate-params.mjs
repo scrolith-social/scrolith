@@ -4,8 +4,12 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const WORKLOAD_ACK = 'DEPLOY_KYC_CANDIDATE_WORKLOADS';
-const EXTERNAL_ACR_SCOPE_ACK = 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP';
+const WORKLOAD_ACR_PULL_ACK = 'USE_VERIFIED_KYC_WORKLOAD_ACR_PULL';
+const POSTGRES_TLS_ACK = 'VERIFY_FULL_CANDIDATE_POSTGRES_TLS';
+const ACR_ACCESS_ACK = 'UPDATE_KYC_CANDIDATE_ACR_ABAC';
 const EXPECTED_FRONTEND_SOURCE_COMMIT = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
+const EXPECTED_ROOT_SOURCE_COMMIT = 'c45ae40c8f054abd35c8698f838056be9122663d';
+const EXPECTED_CANDIDATE_ENVIRONMENT_DOMAIN = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io';
 const DIGEST_KEYS = [
   'apiImageDigestHex',
   'migratorImageDigestHex',
@@ -45,9 +49,12 @@ const VAULT_URI_GROUPS = [
   { vaultKey: 'migratorVaultName', uriKeys: ['migratorDatabaseUrlSecretUri', 'migratorPostgresCaBundleSecretUri'] }
 ];
 const ALLOWED_KEYS = new Set([
-  'deployWorkloads', 'workloadApproval', 'externalAcrScopeApproval',
+  'deployWorkloads', 'workloadApproval', 'workloadAcrPullAccessApproval', 'postgresTlsVerificationApproval',
+  'configureCandidateAcrRepositoryAccess', 'acrRepositoryAccessApproval',
+  'candidateEnvironmentDomain',
   'apiVaultName', 'scannerVaultName', 'migratorVaultName',
   'frontendSourceCommit',
+  'rootSourceCommit',
   ...DIGEST_KEYS,
   ...SECRET_URI_KEYS
 ]);
@@ -98,18 +105,41 @@ export function validateCandidateParameters(document) {
   if (typeof deployWorkloads !== 'boolean') {
     throw new Error('deployWorkloads must be a boolean.');
   }
-  if (!deployWorkloads) return { workloadDeploymentReady: false };
+  const configureAcrAccess = paramValue(parameters, 'configureCandidateAcrRepositoryAccess') ?? false;
+  if (typeof configureAcrAccess !== 'boolean') {
+    throw new Error('configureCandidateAcrRepositoryAccess must be a boolean.');
+  }
+  if (configureAcrAccess && paramValue(parameters, 'acrRepositoryAccessApproval') !== ACR_ACCESS_ACK) {
+    throw new Error('The separate candidate ACR repository-access acknowledgment is missing.');
+  }
+  if (!deployWorkloads) {
+    return configureAcrAccess
+      ? { workloadDeploymentReady: false, acrRepositoryAccessReady: true }
+      : { workloadDeploymentReady: false };
+  }
 
   if (paramValue(parameters, 'workloadApproval') !== WORKLOAD_ACK) {
     throw new Error('Workload deployment acknowledgment is missing.');
   }
 
-  if (paramValue(parameters, 'externalAcrScopeApproval') !== EXTERNAL_ACR_SCOPE_ACK) {
-    throw new Error('Explicit cross-resource-group candidate ACR scope approval is required.');
+  if (paramValue(parameters, 'workloadAcrPullAccessApproval') !== WORKLOAD_ACR_PULL_ACK) {
+    throw new Error('The existing workload ACR pull-access acknowledgment is missing.');
+  }
+
+  if (paramValue(parameters, 'postgresTlsVerificationApproval') !== POSTGRES_TLS_ACK) {
+    throw new Error('The strict candidate PostgreSQL TLS verification acknowledgment is missing.');
   }
 
   if (paramValue(parameters, 'frontendSourceCommit') !== EXPECTED_FRONTEND_SOURCE_COMMIT) {
-    throw new Error('The frontend source commit must match the reviewed PR #201 frontend pin.');
+    throw new Error('The frontend source commit must match the reviewed candidate frontend pin.');
+  }
+
+  if (paramValue(parameters, 'rootSourceCommit') !== EXPECTED_ROOT_SOURCE_COMMIT) {
+    throw new Error('The root source commit must match the reviewed candidate root pin.');
+  }
+
+  if (paramValue(parameters, 'candidateEnvironmentDomain') !== EXPECTED_CANDIDATE_ENVIRONMENT_DOMAIN) {
+    throw new Error('The candidate environment domain must match the verified frontend API host pin.');
   }
 
   for (const key of DIGEST_KEYS) {

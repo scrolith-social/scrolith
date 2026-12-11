@@ -808,18 +808,38 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       REDIS_TEST_MODE: 'local',
       REDIS_RATE_LIMIT_FAIL_CLOSED: 'true',
       ALLOW_DEV_AUTH_BYPASS: 'false',
+      ALLOW_DEV_ADMIN_BYPASS: 'false',
       DISABLE_BACKGROUND_WORKERS: 'true',
       SCROLITH_MONEY_MOVEMENT_ENABLED: 'false',
       EXTERNAL_PLATFORM_API_ENABLED: 'false',
       SCROLITHA_PROVIDER: 'disabled',
       UPLOAD_DRIVER: 'local',
-      JWT_SECRET: randomBytes(48).toString('base64url')
+      JWT_SECRET: randomBytes(48).toString('base64url'),
+      STRIPE_WEBHOOK_SECRET: `whsec_local_synthetic_${randomBytes(32).toString('base64url')}`
     };
     run('authenticated language-preference save, onboarding completion, reload, and denied-column HTTP regression on disposable cloned PG17 under scrolith_runtime', process.execPath, [
       resolve(backendRoot, 'node_modules', 'jest', 'bin', 'jest.js'),
       '--config', 'jest.config.cjs', '--runInBand', '--runTestsByPath',
       'src/__tests__/profile.runtime-role.integration.test.ts', '--testTimeout=60000'
     ], { cwd: backendRoot, env: httpEnv, timeout: 180000 });
+
+    const financialHistoryRun = run('authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime', process.execPath, [
+      resolve(backendRoot, 'node_modules', 'jest', 'bin', 'jest.js'),
+      '--config', 'jest.config.cjs', '--runInBand', '--runTestsByPath',
+      'src/__tests__/community.financial-history.runtime.integration.test.ts', '--testTimeout=180000'
+    ], { cwd: backendRoot, env: httpEnv, timeout: 360000 });
+    const financialHistorySuiteSummary = financialHistoryRun.output.match(/Test Suites:\s*([^\r\n]+)/)?.[1] ?? '';
+    const financialHistoryTestSummary = financialHistoryRun.output.match(/Tests:\s*([^\r\n]+)/)?.[1] ?? '';
+    const financialHistoryCounts = Object.fromEntries(
+      [...financialHistoryTestSummary.matchAll(/(\d+)\s+(failed|skipped|passed|pending|todo|total)/g)]
+        .map((match) => [match[2], Number(match[1])])
+    );
+    assert.match(financialHistorySuiteSummary, /^1 passed,\s*1 total$/,
+      'guarded financial-history suite must execute, not be skipped');
+    assert.equal(financialHistoryCounts.passed, 9, 'all nine guarded financial-history HTTP cases must pass');
+    assert.equal(financialHistoryCounts.skipped ?? 0, 0, 'approved financial-history execution contains only real guarded cases');
+    assert.equal(financialHistoryCounts.total, 9, 'all nine guarded financial-history cases must be reported');
+    assert.equal(financialHistoryCounts.failed ?? 0, 0, 'guarded financial-history HTTP cases must not fail');
 
     const finalMigrationState = query('record exact migration count, marker state, and effective roles', 'synthetic_bootstrap_admin', `
       SELECT (SELECT count(*)::text FROM public."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) || ':' ||
@@ -829,7 +849,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     `);
     assert.equal(finalMigrationState, '143:true:scrolith_backup=NOLOGIN,scrolith_migrator=NOLOGIN,scrolith_runtime=LOGIN');
     resultSummary.finalState = finalMigrationState;
-    resultSummary.runtimeOperations = 'synthetic inserts, language preference and follow-onboarding updates/reloads, exact User allowlist, forbidden security-column update, financial field denial, direct and cascading-delete protection including restrictive Order-to-Gig retention, DDL/ledger denial passed';
+    resultSummary.runtimeOperations = 'synthetic inserts, guarded financial-history HTTP cases, Profile language preference and follow-onboarding updates/reloads, exact User allowlist, forbidden security-column update, financial field denial, direct and cascading-delete protection including restrictive Order-to-Gig retention, DDL/ledger denial passed';
 
     psql('temporarily enable migrator only inside disposable existing-database permission test', 'synthetic_bootstrap_admin', 'scrolith', 'ALTER ROLE scrolith_migrator LOGIN;');
 

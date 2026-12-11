@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - backend/main
+      - codex/image-upload-persistence-20261201
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -67,7 +68,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
           submodules: true
+
+      - name: Checkout base workflow contract for exact-source CI
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .workflow-contract-base
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
 
       - name: Set up Node.js 22.18.0
         uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
@@ -76,11 +87,27 @@ jobs:
           cache: npm
           cache-dependency-path: geezle-backend/package-lock.json
 
+      - name: Verify backend PR workflow contract
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract_test="$GITHUB_WORKSPACE/.workflow-contract-base/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
+          if [[ ! -f "$contract_test" ]]; then
+            contract_test="$GITHUB_WORKSPACE/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
+          fi
+          test -f "$contract_test"
+          node --test "$contract_test"
+
       - name: Check KYC frontend and ClamAV runtime Dockerfile contracts
         run: >-
           node --test
           scripts/kyc-frontend-runtime-contract.test.mjs
           scripts/kyc-clamav-runtime-contract.test.mjs
+
+      - name: Check the minimal migrator image contract when present in the PR source
+        if: ${{ hashFiles('geezle-backend/scripts/migrator-image.contract.test.mjs') != '' }}
+        run: node --test scripts/migrator-image.contract.test.mjs
 
       - name: Validate isolated KYC acceptance deployment contract
         working-directory: .
@@ -89,6 +116,18 @@ jobs:
           node --test --test-reporter=spec \
             scripts/kyc-candidate-acceptance-contract.test.mjs \
             scripts/kyc-candidate-db-secret-contract.test.mjs
+
+      - name: Compile candidate KYC Bicep templates
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          az bicep build \
+            --file deploy/azure/kyc-candidate-acceptance.bicep \
+            --outfile "$RUNNER_TEMP/kyc-candidate-acceptance.json"
+          az bicep build \
+            --file deploy/azure/kyc-candidate-acceptance-resources.bicep \
+            --outfile "$RUNNER_TEMP/kyc-candidate-acceptance-resources.json"
 
       - name: Build the candidate frontend image without publishing
         working-directory: .

@@ -62,11 +62,21 @@ RUN DATABASE_URL=postgresql://127.0.0.1:5432/prisma_build \
 RUN npm run build:prod
 RUN find dist -type f -name '*.map' -delete
 
-FROM builder AS migrator
-ENV NODE_ENV=production
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm
+FROM node-base AS migrator
+WORKDIR /app/geezle-backend/migrator
+COPY geezle-backend/deploy/migrator/package*.json ./
+ENV NPM_CONFIG_REGISTRY=https://registry.npmjs.org
+ENV NPM_CONFIG_REPLACE_REGISTRY_HOST=always
+RUN npm ci --no-audit --no-fund --replace-registry-host=always \
+  --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 \
+  && npm cache clean --force \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm
+COPY geezle-backend/prisma ./prisma
+COPY geezle-backend/prisma.config.ts ./prisma.config.ts
 RUN addgroup -S migrator \
-  && adduser -S -G migrator migrator
+  && adduser -S -G migrator migrator \
+  && chown -R migrator:migrator /app/geezle-backend/migrator
+ENV NODE_ENV=production
 USER migrator
 CMD ["./node_modules/.bin/prisma", "migrate", "deploy"]
 
