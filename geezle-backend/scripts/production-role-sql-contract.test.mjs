@@ -299,10 +299,12 @@ test('PG17 runtime-role harness executes both guarded Profile and financial-hist
     'both suites exercise JWT authentication without development bypass');
   assert.match(postgresHarness, /ALLOW_DEV_ADMIN_BYPASS:\s*'false'/,
     'admin-route coverage must not inherit Jest’s enabled development-admin bypass default');
+  assert.match(postgresHarness, /STRIPE_WEBHOOK_SECRET:\s*`whsec_local_synthetic_\$\{randomBytes\(32\)/,
+    'signed webhook coverage uses only an ephemeral synthetic test secret');
   assert.match(postgresHarness, /authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime/);
   assert.match(postgresHarness, /financialHistoryCounts\.passed, 9/);
-  assert.match(postgresHarness, /financialHistoryCounts\.skipped, 1/);
-  assert.match(postgresHarness, /financialHistoryCounts\.total, 10/);
+  assert.match(postgresHarness, /financialHistoryCounts\.skipped \?\? 0, 0/);
+  assert.match(postgresHarness, /financialHistoryCounts\.total, 9/);
 });
 
 test('existing-database inspection is read-only and reports only role, marker, ownership, and ACL metadata', async () => {

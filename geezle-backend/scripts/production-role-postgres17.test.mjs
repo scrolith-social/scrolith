@@ -814,7 +814,8 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       EXTERNAL_PLATFORM_API_ENABLED: 'false',
       SCROLITHA_PROVIDER: 'disabled',
       UPLOAD_DRIVER: 'local',
-      JWT_SECRET: randomBytes(48).toString('base64url')
+      JWT_SECRET: randomBytes(48).toString('base64url'),
+      STRIPE_WEBHOOK_SECRET: `whsec_local_synthetic_${randomBytes(32).toString('base64url')}`
     };
     run('authenticated language-preference save, onboarding completion, reload, and denied-column HTTP regression on disposable cloned PG17 under scrolith_runtime', process.execPath, [
       resolve(backendRoot, 'node_modules', 'jest', 'bin', 'jest.js'),
@@ -836,8 +837,8 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     assert.match(financialHistorySuiteSummary, /^1 passed,\s*1 total$/,
       'guarded financial-history suite must execute, not be skipped');
     assert.equal(financialHistoryCounts.passed, 9, 'all nine guarded financial-history HTTP cases must pass');
-    assert.equal(financialHistoryCounts.skipped, 1, 'only the explicit guarded-suite placeholder may be skipped');
-    assert.equal(financialHistoryCounts.total, 10, 'the nine guarded cases and one placeholder must be reported');
+    assert.equal(financialHistoryCounts.skipped ?? 0, 0, 'approved financial-history execution contains only real guarded cases');
+    assert.equal(financialHistoryCounts.total, 9, 'all nine guarded financial-history cases must be reported');
     assert.equal(financialHistoryCounts.failed ?? 0, 0, 'guarded financial-history HTTP cases must not fail');
 
     const finalMigrationState = query('record exact migration count, marker state, and effective roles', 'synthetic_bootstrap_admin', `
