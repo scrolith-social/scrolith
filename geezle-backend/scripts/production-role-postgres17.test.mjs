@@ -808,6 +808,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       REDIS_TEST_MODE: 'local',
       REDIS_RATE_LIMIT_FAIL_CLOSED: 'true',
       ALLOW_DEV_AUTH_BYPASS: 'false',
+      ALLOW_DEV_ADMIN_BYPASS: 'false',
       DISABLE_BACKGROUND_WORKERS: 'true',
       SCROLITH_MONEY_MOVEMENT_ENABLED: 'false',
       EXTERNAL_PLATFORM_API_ENABLED: 'false',

@@ -297,6 +297,8 @@ test('PG17 runtime-role harness executes both guarded Profile and financial-hist
     'guarded suites are explicitly approved only for the cloned disposable role database');
   assert.match(postgresHarness, /ALLOW_DEV_AUTH_BYPASS:\s*'false'/,
     'both suites exercise JWT authentication without development bypass');
+  assert.match(postgresHarness, /ALLOW_DEV_ADMIN_BYPASS:\s*'false'/,
+    'admin-route coverage must not inherit Jest’s enabled development-admin bypass default');
   assert.match(postgresHarness, /authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime/);
   assert.match(postgresHarness, /financialHistoryCounts\.passed, 9/);
   assert.match(postgresHarness, /financialHistoryCounts\.skipped, 1/);
