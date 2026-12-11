@@ -26,6 +26,7 @@ const repositories = [
 
 const workflow = (await read('../.github/workflows/kyc-candidate-six-image-release.yml')).replace(/\r\n/g, '\n');
 const builder = (await read('./build-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
+const sourceProfiles = (await read('./kyc-candidate-source-profiles.mjs')).replace(/\r\n/g, '\n');
 const acceptanceWrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
 const ociArchiveValidator = await read('./kyc-candidate-oci-archive.py');
 const ociLayoutValidator = await read('./kyc-candidate-oci-layout.mjs');
@@ -82,11 +83,17 @@ test('the build checks out the exact candidate root and frontend pin with both a
   assert.match(workflow, /'scripts\/kyc-candidate-oci-layout\.test\.mjs'/);
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
-  assert.match(builder, new RegExp(`readonly previous_root_sha='${PREVIOUS_ROOT_SHA}'`));
-  assert.match(builder, new RegExp(`readonly established_candidate_root_sha='${ESTABLISHED_CANDIDATE_ROOT_SHA}'`));
-  assert.match(builder, /merge-base --is-ancestor "\$established_candidate_root_sha" "\$expected_root_sha"/);
-  assert.match(builder, /merge-base --is-ancestor "\$previous_root_sha" "\$expected_root_sha"/);
-  assert.match(builder, new RegExp(`rootCommit: '${ROOT_SHA}'`));
+  assert.match(builder, /source_profile_name="\$\{KYC_SOURCE_PROFILE:-approved-release\}"/);
+  assert.match(builder, /kyc-candidate-source-profiles\.mjs/);
+  assert.match(builder, /requiredRootAncestors/);
+  assert.match(builder, /requiredFrontendAncestors/);
+  assert.match(builder, /rootCommit: process\.env\.ROOT_COMMIT/);
+  assert.match(builder, /frontendGitlink: process\.env\.FRONTEND_GITLINK/);
+  assert.match(builder, /sourceProfile: process\.env\.SOURCE_PROFILE/);
+  assert.match(sourceProfiles, new RegExp(`rootCommit: APPROVED_ROOT`));
+  assert.match(sourceProfiles, new RegExp(`frontendGitlink: APPROVED_FRONTEND`));
+  assert.match(sourceProfiles, new RegExp(`'18b574e454f6d48e4eb7c79656a87d822bef3c5b'`));
+  assert.match(sourceProfiles, new RegExp(`'${PREVIOUS_ROOT_SHA}'`));
 });
 
 test('build job passes the evidence directory variable required by the image builder', () => {
@@ -374,7 +381,7 @@ test('publisher validates downloaded archive evidence before Azure login and aga
   assert.match(publisher, /kyc-candidate-local:\$\{key\}-\$\{run_id\}-\$\{run_attempt\}-\$\{source_tag_suffix\}/);
   assert.match(publisher, /readonly_tag="kyc-\$\{run_id\}-\$\{run_attempt\}-\$\{key\}-\$\{source_tag_suffix\}"/);
   assert.doesNotMatch(publisher, /readonly_tag=.*18b574e4/);
-  assert.match(ociHandoff, /sourceImageLocalTag\(expectedKey, localTagParts\[2\], localTagParts\[3\], expectedRootSha\)/);
+  assert.match(ociHandoff, /sourceImageLocalTag\(expectedKey, localTagParts\[2\], localTagParts\[3\], sourceProfile\.rootCommit\)/);
   assert.doesNotMatch(ociHandoff, /local_tag.*18b574e4/);
   assert.match(ociHandoff, /scan_summary_sha256/);
   assert.match(ociHandoff, /scan_input_identity_sha256/);

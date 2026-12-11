@@ -1,0 +1,181 @@
+name: KYC final-source six-image scan-only certification
+
+on:
+  pull_request:
+    branches:
+      - codex/kyc-go-bridge-release-20261210
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/kyc-final-source-six-image-scan.yml'
+      - 'scripts/build-kyc-candidate-images.sh'
+      - 'scripts/kyc-candidate-source-profiles.mjs'
+      - 'scripts/kyc-candidate-source-profiles.test.mjs'
+      - 'scripts/kyc-candidate-oci-handoff.mjs'
+      - 'scripts/kyc-candidate-oci-handoff.test.mjs'
+      - 'scripts/kyc-candidate-six-image-workflow.test.mjs'
+      - 'scripts/kyc-final-source-six-image-scan.test.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kyc-final-source-six-image-scan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_CONTROL_BRANCH: codex/kyc-go-bridge-release-20261210
+  RELEASE_CONTROL_SHA: 333d3f6a6b487a95ca57884f0b3f7e25dc9f291c
+  SOURCE_ROOT_SHA: 2889c62614f9456ef7f3d9cc8420f104ec2ad665
+  SOURCE_FRONTEND_SHA: 97a00403fc2c95ca560731fa1bd8038b704ca391
+
+jobs:
+  build-scan-validate:
+    name: Build, scan, and validate six final-source OCI artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact PR merge tree as workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-tools
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Require the isolated PR base and immutable release-control ancestor
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'scrolith-social/scrolith'
+          test "$GITHUB_EVENT_NAME" = 'pull_request'
+          test "$PR_BASE_REF" = "$RELEASE_CONTROL_BRANCH"
+          test "$PR_BASE_SHA" = "$RELEASE_CONTROL_SHA"
+          git -C workflow-tools cat-file -e "$RELEASE_CONTROL_SHA^{commit}"
+          git -C workflow-tools merge-base --is-ancestor "$RELEASE_CONTROL_SHA" "$PR_HEAD_SHA"
+          git -C workflow-tools merge-base --is-ancestor "$RELEASE_CONTROL_SHA" HEAD
+          test "$(git -C workflow-tools rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Check out the exact proposed application root without submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 2889c62614f9456ef7f3d9cc8420f104ec2ad665
+          path: source
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify application ancestry, tree gitlink, and full frontend history
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_ROOT_SHA"
+          for ancestor in \
+            c45ae40c8f054abd35c8698f838056be9122663d \
+            18b574e454f6d48e4eb7c79656a87d822bef3c5b \
+            eee4fa18f3a84d554aadea5ac0b2073f0dd51efb \
+            4443d68e78064dcb03af64f622bb8503bcd8c52b; do
+            git merge-base --is-ancestor "$ancestor" "$SOURCE_ROOT_SHA"
+          done
+          gitlink="$(git ls-tree "$SOURCE_ROOT_SHA" geezle | awk '$1 == "160000" {print $3}')"
+          test "$gitlink" = "$SOURCE_FRONTEND_SHA"
+          git submodule update --init geezle
+          test "$(git -C geezle rev-parse HEAD)" = "$SOURCE_FRONTEND_SHA"
+          git -C geezle merge-base --is-ancestor \
+            4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e "$SOURCE_FRONTEND_SHA"
+          printf 'application_root=%s\nfrontend_gitlink=%s\n' "$SOURCE_ROOT_SHA" "$gitlink"
+
+      - name: Run source-profile, handoff, and release-control contract tests
+        env:
+          SOURCE_DIR: ${{ github.workspace }}/source
+        run: |
+          set -euo pipefail
+          node --check workflow-tools/scripts/kyc-candidate-source-profiles.mjs
+          node --check workflow-tools/scripts/kyc-candidate-oci-handoff.mjs
+          node --test \
+            workflow-tools/scripts/kyc-candidate-source-profiles.test.mjs \
+            workflow-tools/scripts/kyc-candidate-oci-handoff.test.mjs \
+            workflow-tools/scripts/kyc-candidate-six-image-workflow.test.mjs \
+            workflow-tools/scripts/kyc-final-source-six-image-scan.test.mjs
+          bash -n workflow-tools/scripts/build-kyc-candidate-images.sh
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Install Skopeo for OCI archive validation
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends --yes skopeo
+          fi
+          skopeo --version
+
+      - name: Install pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241 # v0.2.0
+        with:
+          version: v0.76.2
+          cache: false
+
+      - name: Create isolated evidence and private workspaces
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/kyc-final-source-evidence"
+          archives="$RUNNER_TEMP/kyc-final-source-oci-archives"
+          private="$(mktemp -d "$RUNNER_TEMP/kyc-final-source-private.XXXXXX")"
+          cache="$RUNNER_TEMP/kyc-final-source-trivy-cache"
+          mkdir -p "$evidence" "$archives" "$cache"
+          chmod 700 "$private" "$archives"
+          printf 'EVIDENCE_DIR=%s\nIMAGE_ARCHIVE_DIR=%s\nPRIVATE_SCAN_DIR=%s\nTRIVY_CACHE_DIR=%s\nSOURCE_DIR=%s\nWORKFLOW_TOOLS_DIR=%s\n' \
+            "$evidence" "$archives" "$private" "$cache" \
+            "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/workflow-tools" >> "$GITHUB_ENV"
+
+      - name: Build six exact proposed-source images and run unsuppressed scans
+        id: build-scan
+        env:
+          KYC_SOURCE_PROFILE: final-source-scan-only
+        run: bash workflow-tools/scripts/build-kyc-candidate-images.sh
+
+      - name: Validate every actual scanned OCI archive before evidence upload
+        id: validate-handoff
+        if: steps.build-scan.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if node workflow-tools/scripts/kyc-candidate-oci-handoff.mjs \
+            "$EVIDENCE_DIR" "$IMAGE_ARCHIVE_DIR" --final-source-scan-only; then
+            :
+          else
+            status=$?
+            printf 'validation=failed\nfailure_class=final_source_oci_handoff_failed\nexit_code=%s\n' "$status" \
+              > "$EVIDENCE_DIR/oci-handoff-validation-diagnostic.txt"
+            exit "$status"
+          fi
+
+      - name: Upload redacted scans, SBOMs, source provenance, digests, and diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-final-source-six-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-final-source-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: false
+
+      - name: Upload exact scanned local OCI archives for review only
+        if: steps.build-scan.outcome == 'success' && steps.validate-handoff.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-final-source-six-image-oci-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-final-source-oci-archives/*.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          include-hidden-files: false

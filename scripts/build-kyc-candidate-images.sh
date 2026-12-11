@@ -3,11 +3,12 @@ set -euo pipefail
 set +x
 umask 077
 
-readonly expected_root_sha='c45ae40c8f054abd35c8698f838056be9122663d'
-readonly established_candidate_root_sha='18b574e454f6d48e4eb7c79656a87d822bef3c5b'
-readonly previous_root_sha='eee4fa18f3a84d554aadea5ac0b2073f0dd51efb'
-readonly expected_frontend_sha='4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
-readonly registry='scrolithkycpr179cand20261203.azurecr.io'
+readonly source_profile_name="${KYC_SOURCE_PROFILE:-approved-release}"
+readonly source_profile_json="$(node "${WORKFLOW_TOOLS_DIR:?WORKFLOW_TOOLS_DIR is required}/scripts/kyc-candidate-source-profiles.mjs" "$source_profile_name")"
+readonly expected_root_sha="$(jq -er '.rootCommit' <<< "$source_profile_json")"
+readonly expected_frontend_sha="$(jq -er '.frontendGitlink' <<< "$source_profile_json")"
+readonly archive_suffix="$(jq -er '.archiveSuffix' <<< "$source_profile_json")"
+readonly candidate_registry_target='scrolithkycpr179cand20261203.azurecr.io'
 readonly redis_source='redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446'
 readonly source_dir="${SOURCE_DIR:?SOURCE_DIR is required}"
 readonly tools_dir="${WORKFLOW_TOOLS_DIR:?WORKFLOW_TOOLS_DIR is required}"
@@ -25,12 +26,18 @@ printf 'key\trepository\tlocal_tag\tarchive_sha256\tindex_digest\tplatform_manif
 
 actual_root_sha="$(git -C "$source_dir" rev-parse HEAD)"
 test "$actual_root_sha" = "$expected_root_sha"
-git -C "$source_dir" merge-base --is-ancestor "$established_candidate_root_sha" "$expected_root_sha"
-git -C "$source_dir" merge-base --is-ancestor "$previous_root_sha" "$expected_root_sha"
+while IFS= read -r required_ancestor; do
+  [[ "$required_ancestor" =~ ^[a-f0-9]{40}$ ]]
+  git -C "$source_dir" merge-base --is-ancestor "$required_ancestor" "$expected_root_sha"
+done < <(jq -er '.requiredRootAncestors[]' <<< "$source_profile_json")
 gitlink="$(git -C "$source_dir" ls-tree "$expected_root_sha" geezle | awk '$1 == "160000" {print $3}')"
 test "$gitlink" = "$expected_frontend_sha"
 actual_frontend_sha="$(git -C "$source_dir/geezle" rev-parse HEAD)"
 test "$actual_frontend_sha" = "$expected_frontend_sha"
+while IFS= read -r required_frontend_ancestor; do
+  [[ "$required_frontend_ancestor" =~ ^[a-f0-9]{40}$ ]]
+  git -C "$source_dir/geezle" merge-base --is-ancestor "$required_frontend_ancestor" "$expected_frontend_sha"
+done < <(jq -er '.requiredFrontendAncestors[]' <<< "$source_profile_json")
 
 root_parents="$(git -C "$source_dir" show -s --format=%P "$expected_root_sha")"
 set +e
@@ -62,8 +69,8 @@ trivy --cache-dir "$cache_dir" image --download-db-only > "$private_dir/trivy-db
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$evidence_dir/trivy-db-refresh-completed-utc.txt"
 cp "$cache_dir/db/metadata.json" "$evidence_dir/trivy-db-metadata.json"
 
-printf 'root_commit=%s\nroot_parents=%s\nfrontend_gitlink=%s\nfrontend_commit=%s\nregistry=%s\nplatform=linux/amd64\n' \
-  "$actual_root_sha" "$root_parents" "$gitlink" "$actual_frontend_sha" "$registry" \
+printf 'source_profile=%s\nroot_commit=%s\nroot_parents=%s\nfrontend_gitlink=%s\nfrontend_commit=%s\nartifact_destination=local-oci-archive\npublished=false\ncandidate_registry_target=%s\nplatform=linux/amd64\n' \
+  "$source_profile_name" "$actual_root_sha" "$root_parents" "$gitlink" "$actual_frontend_sha" "$candidate_registry_target" \
   > "$evidence_dir/source-verification.txt"
 
 failures=0
@@ -226,7 +233,7 @@ build_and_scan_image() {
   local key="$1" repository="$2" dockerfile="$3" context="$4" target="$5" source_image="$6"
   local local_tag="kyc-candidate-local:${key}-${run_id}-${run_attempt}-${expected_root_sha:0:8}"
   local metadata="$evidence_dir/${key}-buildx-metadata.json"
-  local output_archive="$archive_dir/${key}.tar"
+  local output_archive="$archive_dir/${key}${archive_suffix}.tar"
   local archive_identity="$evidence_dir/${key}-oci-archive-identity.json"
   local build_log="$private_dir/${key}-build.log"
   local build_status config_digest archive_sha256 index_digest platform_manifest_digest dockerfile_sha256 provenance_path raw_report scan_log summary sbom_path
@@ -577,7 +584,9 @@ build_and_scan_image() {
     DOCKERFILE_SHA256="$dockerfile_sha256" \
     BUILD_CONTEXT_SHA256="$context_hash" WORKFLOW_TOOLS_COMMIT="$workflow_tools_commit" \
     EFFECTIVE_DOCKERFILE="$effective_dockerfile_label" BUILD_METADATA_PATH="$metadata" \
-    ROOT_PARENTS="$root_parents" node --input-type=module > "$provenance_path" <<'NODE'
+    ROOT_PARENTS="$root_parents" SOURCE_PROFILE="$source_profile_name" \
+    ROOT_COMMIT="$expected_root_sha" FRONTEND_GITLINK="$expected_frontend_sha" \
+    ARCHIVE_FILE="$(basename "$output_archive")" node --input-type=module > "$provenance_path" <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const metadataPath = process.env.BUILD_METADATA_PATH;
@@ -589,9 +598,10 @@ const record = {
   schemaVersion: 1,
   source: {
     repository: 'scrolith-social/scrolith',
-    rootCommit: 'c45ae40c8f054abd35c8698f838056be9122663d',
+    sourceProfile: process.env.SOURCE_PROFILE,
+    rootCommit: process.env.ROOT_COMMIT,
     rootParents: process.env.ROOT_PARENTS,
-    frontendGitlink: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e',
+    frontendGitlink: process.env.FRONTEND_GITLINK,
     workflowToolsCommit: process.env.WORKFLOW_TOOLS_COMMIT
   },
   build: {
@@ -605,6 +615,10 @@ const record = {
   },
   artifact: {
     repository: process.env.IMAGE_REPOSITORY,
+    destination: 'local-oci-archive',
+    published: false,
+    registry: null,
+    archiveFile: process.env.ARCHIVE_FILE,
     ociArchiveSha256: process.env.OCI_ARCHIVE_SHA256,
     ociIndexDigest: process.env.OCI_INDEX_DIGEST,
     platformManifestDigest: process.env.OCI_PLATFORM_MANIFEST_DIGEST,
@@ -689,6 +703,37 @@ NODE
     failures=1
     write_image_phase "$key" sbom_failed
   else
+    if ! SOURCE_PROFILE="$source_profile_name" ROOT_COMMIT="$expected_root_sha" \
+      FRONTEND_GITLINK="$expected_frontend_sha" OCI_ARCHIVE_SHA256="$archive_sha256" \
+      OCI_INDEX_DIGEST="$index_digest" node --input-type=module - "$sbom_path" \
+      > "$private_dir/${key}-sbom-source-binding.log" 2>&1 <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const path = process.argv[2];
+const document = JSON.parse(readFileSync(path, 'utf8'));
+if (document.bomFormat !== 'CycloneDX' || !document.metadata || typeof document.metadata !== 'object') {
+  process.exit(1);
+}
+const values = [
+  ['scrolith.source.profile', process.env.SOURCE_PROFILE],
+  ['scrolith.source.rootCommit', process.env.ROOT_COMMIT],
+  ['scrolith.source.frontendGitlink', process.env.FRONTEND_GITLINK],
+  ['scrolith.artifact.ociArchiveSha256', process.env.OCI_ARCHIVE_SHA256],
+  ['scrolith.artifact.ociIndexDigest', process.env.OCI_INDEX_DIGEST],
+];
+if (values.some(([, value]) => typeof value !== 'string' || value.length === 0)) process.exit(1);
+const prior = Array.isArray(document.metadata.properties) ? document.metadata.properties : [];
+const names = new Set(values.map(([name]) => name));
+document.metadata.properties = prior.filter((property) => !names.has(property?.name));
+document.metadata.properties.push(...values.map(([name, value]) => ({ name, value })));
+writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600 });
+NODE
+    then
+      echo "SBOM source binding failed for $key; diagnostics are omitted." >&2
+      failures=1
+      write_image_phase "$key" sbom_failed
+      return 0
+    fi
+    rm -f -- "$private_dir/${key}-sbom-source-binding.log"
     write_image_phase "$key" sbom_generated
   fi
 
@@ -700,7 +745,7 @@ NODE
     [[ -n "$tsv_source_image" ]] || tsv_source_image='none'
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$key" "$repository" "$local_tag" "$archive_sha256" "$index_digest" \
-      "$platform_manifest_digest" "$config_digest" "$tsv_source_image" "$key.tar" \
+      "$platform_manifest_digest" "$config_digest" "$tsv_source_image" "$(basename "$output_archive")" \
       "$sbom_sha256" "$scan_summary_sha256" "$scan_input_identity_sha256" >> "$evidence_dir/local-images.tsv"
     write_image_phase "$key" image_evidence_recorded
   else
