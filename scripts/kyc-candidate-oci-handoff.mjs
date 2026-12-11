@@ -3,9 +3,10 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveSourceProfile, SOURCE_PROFILES } from './kyc-candidate-source-profiles.mjs';
 
-export const ROOT_SHA = 'c45ae40c8f054abd35c8698f838056be9122663d';
-export const FRONTEND_SHA = '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e';
+export const ROOT_SHA = SOURCE_PROFILES['approved-release'].rootCommit;
+export const FRONTEND_SHA = SOURCE_PROFILES['approved-release'].frontendGitlink;
 const REDIS_SOURCE = 'redis:7.4.12-alpine3.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446';
 export const EXPECTED_BUILD_SOURCES = Object.freeze({
   api: Object.freeze({ row: 'none', provenance: null }),
@@ -123,7 +124,7 @@ async function validateFindingsPolicy(evidenceDir, expectedKey, summary) {
   }
 }
 
-async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expectedRepository, expectedRootSha) {
+async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expectedRepository, sourceProfile) {
   if (fields.length !== columns.length) fail();
   const row = Object.fromEntries(columns.map((column, index) => [column, fields[index]]));
   if (row.key !== expectedKey || row.repository !== expectedRepository) fail();
@@ -131,13 +132,27 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (!expectedBuildSource || row.source_image !== expectedBuildSource.row) fail();
   const localTagParts = /^kyc-candidate-local:([a-z0-9-]+)-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{8})$/.exec(row.local_tag);
   if (!localTagParts || localTagParts[1] !== expectedKey ||
-      localTagParts[4] !== expectedRootSha.slice(0, 8) ||
-      sourceImageLocalTag(expectedKey, localTagParts[2], localTagParts[3], expectedRootSha) !== row.local_tag) fail();
-  if (row.archive_file !== `${expectedKey}.tar`) fail();
+      localTagParts[4] !== sourceProfile.rootCommit.slice(0, 8) ||
+      sourceImageLocalTag(expectedKey, localTagParts[2], localTagParts[3], sourceProfile.rootCommit) !== row.local_tag) fail();
+  if (row.archive_file !== `${expectedKey}${sourceProfile.archiveSuffix}.tar`) fail();
   for (const field of ['archive_sha256', 'sbom_sha256', 'scan_summary_sha256', 'scan_input_identity_sha256']) assertSha256(row[field]);
   for (const field of ['index_digest', 'platform_manifest_digest', 'config_digest']) assertSha256(row[field], true);
   if (await sha256File(resolve(archiveDir, row.archive_file)) !== row.archive_sha256) fail();
-  if (await sha256File(resolve(evidenceDir, `${expectedKey}-sbom.cdx.json`)) !== row.sbom_sha256) fail();
+  const sbomPath = resolve(evidenceDir, `${expectedKey}-sbom.cdx.json`);
+  if (await sha256File(sbomPath) !== row.sbom_sha256) fail();
+  const sbom = JSON.parse(await readFile(sbomPath, 'utf8'));
+  const sbomProperties = sbom?.metadata?.properties;
+  if (sbom?.bomFormat !== 'CycloneDX' || !Array.isArray(sbomProperties)) fail();
+  const sourceProperties = new Map();
+  for (const property of sbomProperties) {
+    if (typeof property?.name !== 'string' || sourceProperties.has(property.name)) fail();
+    sourceProperties.set(property.name, property.value);
+  }
+  if (sourceProperties.get('scrolith.source.profile') !== sourceProfile.name ||
+      sourceProperties.get('scrolith.source.rootCommit') !== sourceProfile.rootCommit ||
+      sourceProperties.get('scrolith.source.frontendGitlink') !== sourceProfile.frontendGitlink ||
+      sourceProperties.get('scrolith.artifact.ociArchiveSha256') !== row.archive_sha256 ||
+      sourceProperties.get('scrolith.artifact.ociIndexDigest') !== row.index_digest) fail();
 
   const scanInputPath = resolve(evidenceDir, `${expectedKey}-scan-input-identity.json`);
   if (await sha256File(scanInputPath) !== row.scan_input_identity_sha256) fail();
@@ -157,8 +172,12 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (scanStatus.get('scanner_exit_code') !== '0' || scanStatus.has('findings_or_scanner_failure')) fail();
 
   const provenance = JSON.parse(await readFile(resolve(evidenceDir, `${expectedKey}-source-image-provenance.json`), 'utf8'));
-  if (provenance?.source?.rootCommit !== expectedRootSha || provenance?.source?.frontendGitlink !== FRONTEND_SHA ||
+  if (provenance?.source?.sourceProfile !== sourceProfile.name ||
+      provenance?.source?.rootCommit !== sourceProfile.rootCommit ||
+      provenance?.source?.frontendGitlink !== sourceProfile.frontendGitlink ||
       provenance?.build?.sourceImage !== expectedBuildSource.provenance ||
+      provenance?.artifact?.destination !== 'local-oci-archive' || provenance?.artifact?.published !== false ||
+      provenance?.artifact?.registry !== null || provenance?.artifact?.archiveFile !== row.archive_file ||
       provenance?.artifact?.ociArchiveSha256 !== row.archive_sha256 ||
       provenance?.artifact?.ociIndexDigest !== row.index_digest ||
       provenance?.artifact?.platformManifestDigest !== row.platform_manifest_digest ||
@@ -171,31 +190,42 @@ async function validateRow(fields, archiveDir, evidenceDir, expectedKey, expecte
   if (descriptorDigest !== undefined && ![row.index_digest, row.platform_manifest_digest].includes(descriptorDigest)) fail();
 }
 
-async function validateHandoffForRoot(evidenceDir, archiveDir, expectedRootSha) {
-  if (!SOURCE_SHA_PATTERN.test(expectedRootSha)) fail();
+async function validateHandoffForSourceProfile(evidenceDir, archiveDir, sourceProfile) {
+  if (!sourceProfile || !SOURCE_SHA_PATTERN.test(sourceProfile.rootCommit) ||
+      !SOURCE_SHA_PATTERN.test(sourceProfile.frontendGitlink) ||
+      sourceProfile.artifactDestination !== 'local-oci-archive') fail();
   const source = parseKeyValues(await readFile(resolve(evidenceDir, 'source-verification.txt'), 'utf8'));
-  if (source.get('root_commit') !== expectedRootSha || source.get('frontend_gitlink') !== FRONTEND_SHA) fail();
+  if (source.get('source_profile') !== sourceProfile.name ||
+      source.get('root_commit') !== sourceProfile.rootCommit ||
+      source.get('frontend_gitlink') !== sourceProfile.frontendGitlink ||
+      source.get('artifact_destination') !== 'local-oci-archive' ||
+      source.get('published') !== 'false') fail();
   const lines = (await readFile(resolve(evidenceDir, 'local-images.tsv'), 'utf8')).trimEnd().split(/\r?\n/);
   if (lines.shift() !== columns.join('\t') || lines.length !== expectedImages.length) fail();
   for (let index = 0; index < expectedImages.length; index += 1) {
-    await validateRow(lines[index].split('\t'), archiveDir, evidenceDir, ...expectedImages[index], expectedRootSha);
+    await validateRow(lines[index].split('\t'), archiveDir, evidenceDir, ...expectedImages[index], sourceProfile);
   }
   return { validatedImages: expectedImages.length };
 }
 
-// Test seam for proving tags are bound to a reviewed source other than this
-// branch's pinned production CLI source. The CLI below always uses ROOT_SHA.
-export async function validateHandoffForExpectedSource(evidenceDir, archiveDir, expectedRootSha) {
-  return validateHandoffForRoot(evidenceDir, archiveDir, expectedRootSha);
+export async function validateFinalSourceScanOnlyHandoff(evidenceDir, archiveDir) {
+  return validateHandoffForSourceProfile(evidenceDir, archiveDir,
+    resolveSourceProfile('final-source-scan-only'));
 }
 
 export async function validateHandoff(evidenceDir, archiveDir) {
-  return validateHandoffForRoot(evidenceDir, archiveDir, ROOT_SHA);
+  return validateHandoffForSourceProfile(evidenceDir, archiveDir,
+    resolveSourceProfile('approved-release'));
 }
 
 async function main(args) {
-  if (args.length !== 2) throw new Error('invalid arguments');
-  await validateHandoff(args[0], args[1]);
+  if (args.length === 2) {
+    await validateHandoff(args[0], args[1]);
+  } else if (args.length === 3 && args[2] === '--final-source-scan-only') {
+    await validateFinalSourceScanOnlyHandoff(args[0], args[1]);
+  } else {
+    throw new Error('invalid arguments');
+  }
   process.stdout.write('validated_scanned_oci_handoffs=6\n');
 }
 
