@@ -284,6 +284,25 @@ test('Profile UPDATE rollback is SQL-derived, guarded, and exercised atomically 
     'ACL rollback assertions do not depend on equivalent ACL array text representations');
 });
 
+test('PG17 runtime-role harness executes both guarded Profile and financial-history HTTP suites', async () => {
+  const postgresHarness = await readFile(resolve(backendRoot, 'scripts', 'production-role-postgres17.test.mjs'), 'utf8');
+  const profileTestPath = 'src/__tests__/profile.runtime-role.integration.test.ts';
+  const financialHistoryTestPath = 'src/__tests__/community.financial-history.runtime.integration.test.ts';
+  const profileInvocation = postgresHarness.indexOf(profileTestPath);
+  const financialHistoryInvocation = postgresHarness.indexOf(financialHistoryTestPath);
+
+  assert.ok(profileInvocation >= 0, 'PG17 harness invokes the Profile runtime-role HTTP tests');
+  assert.ok(financialHistoryInvocation > profileInvocation, 'financial-history tests run after Profile tests on the same disposable clone');
+  assert.match(postgresHarness, /SCROLITH_ROLE_HTTP_TEST_APPROVED:\s*'true'/,
+    'guarded suites are explicitly approved only for the cloned disposable role database');
+  assert.match(postgresHarness, /ALLOW_DEV_AUTH_BYPASS:\s*'false'/,
+    'both suites exercise JWT authentication without development bypass');
+  assert.match(postgresHarness, /authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime/);
+  assert.match(postgresHarness, /financialHistoryCounts\.passed, 9/);
+  assert.match(postgresHarness, /financialHistoryCounts\.skipped, 1/);
+  assert.match(postgresHarness, /financialHistoryCounts\.total, 10/);
+});
+
 test('existing-database inspection is read-only and reports only role, marker, ownership, and ACL metadata', async () => {
   const inspect = await readSql('scrolith-production-user-language-preferences-inspect.sql');
   assert.match(inspect, /BEGIN READ ONLY;/);
