@@ -25,7 +25,7 @@ concurrency:
 env:
   RELEASE_CONTROL_BRANCH: codex/kyc-go-bridge-release-20261210
   RELEASE_CONTROL_SHA: 333d3f6a6b487a95ca57884f0b3f7e25dc9f291c
-  SOURCE_ROOT_SHA: 2889c62614f9456ef7f3d9cc8420f104ec2ad665
+  SOURCE_ROOT_SHA: 6515a054661325da7ae2f82be5973229e8fd33ed
   SOURCE_FRONTEND_SHA: 97a00403fc2c95ca560731fa1bd8038b704ca391
 
 jobs:
@@ -67,7 +67,7 @@ jobs:
       - name: Check out the exact proposed application root without submodules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 2889c62614f9456ef7f3d9cc8420f104ec2ad665
+          ref: 6515a054661325da7ae2f82be5973229e8fd33ed
           path: source
           fetch-depth: 0
           submodules: false
@@ -82,7 +82,8 @@ jobs:
             c45ae40c8f054abd35c8698f838056be9122663d \
             18b574e454f6d48e4eb7c79656a87d822bef3c5b \
             eee4fa18f3a84d554aadea5ac0b2073f0dd51efb \
-            4443d68e78064dcb03af64f622bb8503bcd8c52b; do
+            4443d68e78064dcb03af64f622bb8503bcd8c52b \
+            2889c62614f9456ef7f3d9cc8420f104ec2ad665; do
             git merge-base --is-ancestor "$ancestor" "$SOURCE_ROOT_SHA"
           done
           gitlink="$(git ls-tree "$SOURCE_ROOT_SHA" geezle | awk '$1 == "160000" {print $3}')"

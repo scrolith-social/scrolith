@@ -27,10 +27,11 @@ test('scan workflow is PR-only, pinned to the exact release-control base and has
 });
 
 test('workflow pins proposed root and frontend, verifies history and selects only the fixed scan-only source profile', () => {
-  assert.match(workflow, /SOURCE_ROOT_SHA: 2889c62614f9456ef7f3d9cc8420f104ec2ad665/);
+  assert.match(workflow, /SOURCE_ROOT_SHA: 6515a054661325da7ae2f82be5973229e8fd33ed/);
   assert.match(workflow, /SOURCE_FRONTEND_SHA: 97a00403fc2c95ca560731fa1bd8038b704ca391/);
-  assert.match(workflow, /ref: 2889c62614f9456ef7f3d9cc8420f104ec2ad665/);
+  assert.match(workflow, /ref: 6515a054661325da7ae2f82be5973229e8fd33ed/);
   assert.match(workflow, /git ls-tree "\$SOURCE_ROOT_SHA" geezle/);
+  assert.match(workflow, /2889c62614f9456ef7f3d9cc8420f104ec2ad665; do/);
   assert.match(workflow, /git submodule update --init geezle/);
   assert.doesNotMatch(workflow, /submodule update --init --depth/);
   assert.match(workflow, /test "\$\(git -C geezle rev-parse HEAD\)" = "\$SOURCE_FRONTEND_SHA"/);
