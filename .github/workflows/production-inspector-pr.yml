@@ -69,15 +69,19 @@ jobs:
           node --check geezle-backend/scripts/production-inspector-runner.test.mjs
           node --check geezle-backend/scripts/production-inspector-release-workflow.test.mjs
           node --check geezle-backend/scripts/production-language-preferences-operator.test.mjs
+          node --check scripts/kyc-candidate-inspector-contract.test.mjs
+          node --check scripts/kyc-candidate-inspector-postgres17.test.mjs
           node --test --test-reporter=spec \
             geezle-backend/scripts/production-inspector-sql-contract.test.mjs \
             geezle-backend/scripts/production-inspector-runner.test.mjs \
             geezle-backend/scripts/production-inspector-release-workflow.test.mjs \
-            geezle-backend/scripts/production-language-preferences-operator.test.mjs
+            geezle-backend/scripts/production-language-preferences-operator.test.mjs \
+            scripts/kyc-candidate-inspector-contract.test.mjs
           python3 deploy/postgres/test_extract_inspector_oci_layout.py -v
           sh -n deploy/postgres/run-production-inspector.sh
           sh -n deploy/postgres/run-production-language-preferences-change.sh
           sh -n deploy/postgres/run-production-language-preferences-admin-session.sh
+          sh -n deploy/postgres/kyc-candidate-inspector/run-inspector.sh
 
       - name: Compile inspector Container Apps Job Bicep offline
         shell: bash
@@ -143,6 +147,9 @@ jobs:
           psql "host=localhost port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 \
             --command="CREATE ROLE synthetic_inspector_admin LOGIN CREATEDB CREATEROLE NOSUPERUSER NOINHERIT NOREPLICATION NOBYPASSRLS;"
+          psql "host=localhost port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
+            --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --command="CREATE ROLE synthetic_kyc_inspector_admin LOGIN CREATEDB CREATEROLE NOSUPERUSER NOINHERIT NOREPLICATION NOBYPASSRLS;"
 
       - name: Run guarded PostgreSQL 17 inspector integration harness
         shell: bash
@@ -163,6 +170,26 @@ jobs:
           mkdir -p "$SCROLITH_INSPECTOR_EVIDENCE_DIR"
           node --test --test-reporter=spec geezle-backend/scripts/production-inspector-postgres17.test.mjs 2>&1 \
             | tee "$EVIDENCE_DIR/postgres17-test.log"
+
+      - name: Run candidate-only inspector PostgreSQL 17 negative-permission harness
+        shell: bash
+        env:
+          SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17: '1'
+          SCROLITH_PSQL: /usr/bin/psql
+          SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR: ${{ runner.temp }}/production-inspector-evidence/kyc-candidate-pg17
+          PGHOST: localhost
+          PGPORT: '55432'
+          PGDATABASE: postgres
+          PGUSER: synthetic_kyc_inspector_admin
+          PGSSLMODE: verify-full
+          PGSSLROOTCERT: ${{ runner.temp }}/inspector-pg17-tls/server.crt
+          PGAPPNAME: scrolith-kyc-candidate-inspector-pg17-test
+          PGCONNECT_TIMEOUT: '5'
+        run: |
+          set -euo pipefail
+          mkdir -p "$SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR"
+          node --test --test-reporter=spec scripts/kyc-candidate-inspector-postgres17.test.mjs 2>&1 \
+            | tee "$EVIDENCE_DIR/kyc-candidate-inspector-pg17-test.log"
 
       - name: Record disposable PostgreSQL 17 harness summary
         if: always()
