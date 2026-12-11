@@ -5,90 +5,189 @@ plan for review only. No Azure resource, secret, database, app, image, or traffi
 was changed for this PR. Do not treat successful template compilation or the
 existing frontend scan as a completed candidate deployment.
 
-## Current verified checkpoint — 2026-12-10 UTC
+## Current verified checkpoint — 2026-12-11 UTC
 
-This is the newest read-only GitHub, local Git, and candidate Azure checkpoint.
-Older dated inventories below are historical and must not override this
-section. No Azure resource, database, secret, image, production setting, or
-traffic was changed.
+This checkpoint supersedes older dated inventories below. GitHub and local
+evidence were rechecked on 2026-12-11. Azure observations below are the latest
+read-only snapshot available, not a new live probe. No Azure resource,
+database, secret, image, production setting, or traffic was changed.
 
-- Protected refs are `main` `d8c6a4b050a86eda3724fe036630d31168054481` and
-  `backend/main` `6f9dcbd050a59bf6c4a3f4537f5728267816b411`. The local PR #244
-  root is `c0fb5c02aa5212fe15dec5bfcf412d57cd4373ad`, a descendant of
-  `backend/main` (29 commits ahead, zero behind) and of its stacked base
-  `4443d68e78064dcb03af64f622bb8503bcd8c52b` (16 commits ahead). PR #244 is
-  open, draft, and mergeable; its base is still
-  `codex/image-upload-persistence-20261201`. Its frontend gitlink is
-  `97a00403fc2c95ca560731fa1bd8038b704ca391`.
-- Exact-head Backend PR Verification [run #48656746692](https://github.com/scrolith-social/scrolith/actions/runs/48656746692)
-  completed successfully on `c0fb5c02aa5212fe15dec5bfcf412d57cd4373ad`.
-  The full Jest suite reported 1,488 passed, 0 failed, and 12 guarded tests
-  pending (not passed); all 37 execution groups completed. The PostgreSQL 17
-  runtime-role harness, TypeScript, dependency gate, Bicep compilation,
-  candidate frontend build, and authenticated signup/Human Verification,
-  desktop/mobile, cross-account, and logout checks passed. This is not
-  authenticated KYC or profile-photo upload/reload acceptance.
-- PR #244 has no submitted review, no unresolved review threads, and no
-  requested reviewer. PR #241 is open/draft at frontend commit
-  `97a00403fc2c95ca560731fa1bd8038b704ca391`; exact-head run
-  [#48631972830](https://github.com/scrolith-social/scrolith/actions/runs/48631972830)
-  passed 737 tests, typecheck, production build, and Windows packaging. Its
-  production and full-tree dependency audits report zero findings. The full
-  report is retained through 2026-12-24 and has SHA-256
-  `77288D501B68CEF4301ACE2C31C2EF83D21BCD9181B3E8CD9F75F1C3DC200401`.
-  Independent approval on that exact head is still pending; `webskilldesign`
-  is already requested on #241.
-- The deployment source pins remain the approved application root
-  `c45ae40c8f054abd35c8698f838056be9122663d` and frontend
-  `4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e`. PR #244 proposes gitlink `97a`
-  but has not changed those pins. Its candidate source has no complete,
-  exact-source six-image scan. The older scan-only run
-  [#48542965057](https://github.com/scrolith-social/scrolith/actions/runs/48542965057)
-  covers only `c45ae40...` plus `4ba640...`: API, frontend, ClamAV, TLS bridge,
-  and Redis each had zero vulnerability, misconfiguration, and secret
-  findings; the migrator had one LOW `DS-0026`, with a candidate-only
-  disposition through 2027-03-04. All six OCI handoffs were validated, but no
-  image was published/imported. At this checkpoint GitHub reports the OCI
-  artifact unexpired with expiry `2026-12-11T12:17:23Z`; evidence and
-  diagnostics expire `2026-12-24T12:17:22Z` and `2026-12-24T12:17:21Z`.
-  These are local workflow artifacts, not ACR digests or deployable images.
-- The candidate ACA environment `cae-kyc-pr179-cand-20261127` is internal,
-  Consumption-only, and `Succeeded`. API revision
-  `ca-kyc-pr179-api-cand--oc05yr3` is active with one replica but unhealthy on
-  the older API digest `sha256:2b3e6a901a5ca53e53c21271fc378e56c9932f6effbce7d565accb80f6aef127`.
-  The frontend is healthy on a stale digest; the scanner and bridge are
-  healthy on older digests. Their provisioning/health state does not prove
-  upload acceptance. The API/frontend ingress is inside the internal
-  environment and reachable only over its VNet path; it is not proven reachable
-  from the public internet. The loopback Redis sidecar is ephemeral, not a
-  durable Redis service.
-- PostgreSQL `scrolithkycpg179sea27` is PostgreSQL 17, Ready, private-network
-  only, HA disabled, with 7-day backups. The existing private Blob service is
-  present. API database password authentication, API-side DNS/TCP/TLS,
-  Prisma `verify-full`, database grants/migration state, and Key Vault reference
-  resolution remain unverified. No SQL was run. The private browser VM exists,
-  is running without a public IP, and a Developer Bastion resource is
-  provisioned; however, no approved interactive browser session or verified
-  candidate signup path exists.
-- The publication ACR is Basic with ABAC repository permissions and public
-  network access enabled. Its candidate writer/reader assignments are
-  repository-conditioned. The separate workload ACR is Basic, uses legacy
-  permissions, and has an existing unconditioned registry-wide `AcrPush`
-  assignment; this requires owner security review and was not changed. No
-  current-template what-if was run. There is no account-specific cost quote,
-  approved test window, cleanup deadline, named cleanup owner, or enforceable
-  spending cap. The existing `$200` subscription budget includes baseline
-  charges and is an alert, not a hard or incremental cap.
-- The two candidate Bicep entrypoints in this proposal are byte-identical to
-  those on `main` at `d8c6a4b050a86eda3724fe036630d31168054481` and to the
-  corresponding Bicep files in PR #243. They retain the workload-ACR pull
-  acknowledgment, PostgreSQL TLS acknowledgment, pinned environment-domain
-  check, optional conditioned publication-ACR access, and separate
-  publication/workload registry handling. This source comparison and local
-  compilation do not replace a fresh Azure what-if. PR #243 remains a separate
-  open draft; its proposed Go bridge release-control changes have not been
-  merged or applied.
+### Source states — separate and not interchangeable
 
+- Protected refs: main d8c6a4b050a86eda3724fe036630d31168054481;
+  backend/main 6f9dcbd050a59bf6c4a3f4537f5728267816b411.
+- Approved release pins remain root
+  c45ae40c8f054abd35c8698f838056be9122663d and frontend
+  4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e.
+- PR #244 proposes root 6515a054661325da7ae2f82be5973229e8fd33ed, tested
+  tree 370d7f32b534a3465504e69260c72149f4388b3f, and frontend gitlink
+  97a00403fc2c95ca560731fa1bd8038b704ca391. It is open, ready for review
+  (not draft), based on backend/main at
+  6f9dcbd050a59bf6c4a3f4537f5728267816b411, and GitHub reports it mergeable.
+  This proposed source is not independently approved or merged.
+- Scan-certified proposed pair: root 6515a054661325da7ae2f82be5973229e8fd33ed
+  plus frontend 97a00403fc2c95ca560731fa1bd8038b704ca391, in scan-only run
+  #48713652952. Reviewed/merged proposed pair: none. Publisher-eligible: no.
+  Registry-published: no. Deployed from this source: no.
+
+### PR #244 exact-head checks and guarded tests
+
+All checks ran on PR head 6515a054661325da7ae2f82be5973229e8fd33ed against
+backend/main 6f9dcbd050a59bf6c4a3f4537f5728267816b411:
+
+- Backend PR Verification #48743111184 — pass:
+  https://github.com/scrolith-social/scrolith/actions/runs/48743111184
+- Backend API Production Release #48743111221 — credential-free build/scan
+  passed; publisher and deploy jobs skipped:
+  https://github.com/scrolith-social/scrolith/actions/runs/48743111221
+- Integration Tests #48743111308 — pass:
+  https://github.com/scrolith-social/scrolith/actions/runs/48743111308
+- Inspector SQL/wrapper/Bicep/PostgreSQL 17/image scan #48743111139 — pass:
+  https://github.com/scrolith-social/scrolith/actions/runs/48743111139
+- Prisma Drift #48743111066 — PostgreSQL 16 and 17 pass:
+  https://github.com/scrolith-social/scrolith/actions/runs/48743111066
+
+Backend Jest aggregate: 239 suites, 237 passed and 2 pending; 1,503 tests,
+1,491 passed, 0 failed, 12 pending; 37/37 execution groups completed. Pending
+cases are not passes. Dedicated guarded suites separately show:
+
+- Financial-history actual-server HTTP suite under scrolith_runtime: 9 passed,
+  0 failed.
+- Profile runtime-role integration suite on disposable PostgreSQL 17: 2
+  passed, 0 failed.
+- One explicit placeholder remains skipped. Thus 11 real guarded cases passed;
+  the twelfth placeholder did not run. Aggregate pending counts are not a
+  substitute for dedicated results.
+
+### Development dependency security disposition
+
+Backend production audit: 0 findings. Backend full audit: 21 Moderate
+development-toolchain entries, all propagated from glob@7.2.3 and one
+advisory, GHSA-c6wh-w8c3-cv3g / CVE-2026-144291:
+https://github.com/advisories/GHSA-c6wh-w8c3-cv3g
+Affected paths include Jest 29 reporter/runtime/config packages and
+babel-plugin-istanbul to test-exclude, plus ts-node-dev to rimraf@2 to glob.
+The runtime Docker target installs production dependencies only, so these
+packages are build/test-time exposure and absent from that runtime layer. This
+does not make the finding harmless or accepted. No override or forced upgrade
+has been applied. A compatible toolchain remediation is under test on a
+separate branch. Security-owner disposition is required before classifying
+these findings as non-blocking. Proposed target date 2027-01-10 is not an
+accepted exception.
+
+### PR review readiness
+
+Current heads and reviewer requests were rechecked. webskilldesign is eligible
+and already requested on each; no request was duplicated. No submitted
+approval exists on the exact current head for any of these PRs:
+
+- #241: head 97a00403fc2c95ca560731fa1bd8038b704ca391, base
+  codex/image-upload-persistence-frontend-20261201 at
+  4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e; draft. Run #48631972830 passed
+  737 tests, typecheck/build and Windows packaging; full and production audit
+  reports had zero findings:
+  https://github.com/scrolith-social/scrolith/actions/runs/48631972830
+- #243: head 333d3f6a6b487a95ca57884f0b3f7e25dc9f291c, base main at
+  d8c6a4b050a86eda3724fe036630d31168054481; draft. Runs #48542965033 and
+  #48542965031 passed; production deployment was skipped.
+- #244: head/base as above; ready for review. Exact-head checks passed; review
+  remains pending.
+- #245: head e3527520d14727a113e527b48b259d932045610d, stacked on #243 at
+  333d3f6a6b487a95ca57884f0b3f7e25dc9f291c; draft. Review is pending;
+  scan-only run #48713652952 passed as recorded below.
+
+No unresolved review threads were reported. PRs #201, #240 and #242 remain
+open; supersession is proposed only and none is being closed or merged.
+
+### PR #245 scan-only certification
+
+Run #48713652952, attempt 1, passed on PR head
+e3527520d14727a113e527b48b259d932045610d and exact proposed pair root
+6515a054661325da7ae2f82be5973229e8fd33ed / frontend
+97a00403fc2c95ca560731fa1bd8038b704ca391:
+https://github.com/scrolith-social/scrolith/actions/runs/48713652952
+Workflow-tools commit: fb266f00512919b5a31b7e6aee937c74bed91ba6.
+Platform linux/amd64; Trivy 0.76.2; vulnerability DB updated
+2026-12-11T01:20:18.653Z and downloaded 2026-12-11T04:30:33.592Z.
+Vulnerability, misconfiguration and secret scanners ran with all severities
+and no suppressions. Five images had zero vulnerabilities, misconfigurations
+and secrets. The one-shot migrator had zero vulnerabilities, one LOW DS-0026,
+and zero secrets. Its candidate-only disposition is due for review on
+2027-03-04; it is not a general or production exception. Source,
+workflow-tools and Dockerfile scans had zero findings. The API SBOM had no
+Mongoose/MongoDB driver components.
+
+The actual six-archive validator reported
+validated_scanned_oci_handoffs=6. The published=false run produced local OCI
+evidence, not ACR digests or deployable registry images:
+
+| Image repository | OCI index digest | Platform manifest digest | Archive SHA-256 |
+|---|---|---|---|
+| scrolith/kyc-api | sha256:05a81c503883e7f5f970c73eee4f97746186e78082447470dba94c10834dbae3 | sha256:dcf3bb3eed979d6e074f195de02c104391c3d6975669f404db78d271e69c6d56 | 1dacb9b777aa50b579423d27d7232b8b99335e8183695cc54af93c7bcdd47949 |
+| scrolith/kyc-migrator | sha256:5723e82912058f4b3d801bdb9867d67a26532c7b5c86bc545b670528ec8ba550 | sha256:0875ebddfde7acea29a16d994613e788039ed6e099ac93256fc9371907c46d92 | e5051d21b3270c1b936abcfc955771c27976ee5cfc5ed523c28a4ab9980fffbd |
+| scrolith/kyc-frontend-candidate | sha256:7968d5f2a8531ec2ae7ff3e5e0dc2446751f9fe160dc0f223226adaa11cb34b6 | sha256:d0a2dfc540b22e8b7d84b1d6eca382877c1d99ede8566e3e0ef51c486e3a769e | 2a24ecefadc20dcc3585ce22efbcee9d5721e2176b999da20e353b949c942518 |
+| scrolith/clamav | sha256:86bd7b4882d2131e0b320656916f9aad218a246452252ac5a25167bf31127855 | sha256:9553d1570eceeae5d85b7c50de6af789812dc5983ccc0b8c4196510950b076f2 | ff2bd3108b50c2e2abcbb9c392c1b96dfa9e589127806977ea7aed121cd0fd5f |
+| scrolith/clamav-tls-bridge | sha256:c0e648ec5c57ee66e2dd71f1434f009cd59043ac34bd189283478424e1fb2be2 | sha256:da855311fd5c77837b17a57a8b2d67912f5ffac2fae44fc802c5356990846fe0 | 9b2a3372ca4c9acc601c5effe748dbc2871ba4be9a5cd3df7f6ab9e796179638 |
+| scrolith/kyc-redis | sha256:6a55e04f630e6aa2aa18205df48a29e1a176d4f1b87132de714a2d3c62f79331 | sha256:5d9ab3b63a00039e1faf03258ff0718ea587df6da6a7557efad3d8841739ec24 | 4d0865a06b0eab9846b5d8ef439c2c543bae1995fab43153461a0a72dac6b43c |
+
+Redacted evidence artifact 16487268338 expires 2026-12-25T04:35:08Z; OCI
+archive artifact 16487910188 expires 2026-12-18T04:35:09Z. Ninety-four
+redacted evidence files and the preservation manifest are local under
+D:\scrolith-kyc-evidence-20261211\run-48713652952-evidence; manifest
+SHA-256 is B42CEF307247A0A25D5C5DDE865574D7F6E588DBE113A5225CCB625BE54EB8A2. The large OCI bundle download is not complete:
+the private partial file was observed growing to 315,621,376 bytes at
+2026-12-11 10:16 UTC. Do not use a partial archive as a preserved or validated
+artifact. GitHub retains the original artifact until the stated expiry;
+redacted evidence remains locally preserved.
+
+### Candidate Azure and cost observations
+
+The latest read-only snapshot identified subscription
+d256e51d-950a-4141-9209-462302844a14, tenant
+3d2dc6a0-4ad4-4fa4-8c11-7a26b6bc99e5, and resource group
+rg-scrolith-kyc-pr179-candidate-20261127. Candidate environment
+cae-kyc-pr179-cand-20261127 was Succeeded, internal, Southeast Asia,
+Consumption-only, with private static IP 10.71.1.117. The API app's
+externalIngress=true is scoped inside that internal environment; do not call
+it internet-public. Its latest reported ready revision was
+ca-kyc-pr179-api-cand--oc05yr3 on old workload-registry digest
+sha256:2b3e6a901a5ca53e53c21271fc378e56c9932f6effbce7d565accb80f6aef127;
+the revision-list query failed, so current API health is unverified. Frontend
+and scanner/bridge were reported healthy on older images; that does not prove
+upload acceptance. API Redis was an ephemeral loopback sidecar, not durable
+Redis.
+
+Candidate PostgreSQL scrolithkycpg179sea27 was reported Ready, PostgreSQL 17,
+private-network only, HA disabled, with 7-day backup. Private Blob, four
+approved private endpoints and a running browser VM without public IP were
+reported present. Database login/authentication, private DNS from the runner,
+Prisma verify-full, role/grant/migration state, Key Vault reference resolution
+and an approved interactive browser session remain unverified. No SQL was run.
+
+Publication ACR scrolithkycpr179cand20261203 was reported Basic,
+ABAC-repository mode, public network enabled, with repository-conditioned
+candidate writer/reader assignments. Workload ACR
+scrolithkyccand20261126 was reported Basic, legacy permission mode, public
+network enabled, with an unconditioned registry-wide AcrPush assignment
+requiring owner security review. No assignment was changed. No current Bicep
+what-if or account-specific price quote was obtained. The existing $200
+subscription budget includes baseline charges and is alert-only, not an
+incremental cap. Approved test window, incremental cost ceiling, cleanup
+deadline and named cleanup owner are missing.
+
+### Approval and release sequence
+
+Existing webskilldesign requests remain; no exact-head approval is recorded.
+Do not merge while review or development-advisory owner disposition is open.
+Proposed sequence after approval: (1) merge #241 to its frontend integration
+base and verify its resulting commit; (2) merge #244 to backend/main and verify
+merged tree/gitlink; (3) merge #243 to main; (4) reconcile #245 to resulting
+main, rerun exact-head scan-only certification if source/workflow policy
+changed, then review and merge through protection. PRs #201, #240 and #242
+remain open; do not close them until full supersession is verified. Any
+release-pin transition is separate reviewed work. This evidence does not
+authorize publication/import, migrations, deployment, traffic changes or
+production modification.
 ## Historical checkpoint — 2026-12-11 Asia/Singapore (superseded)
 
 This retained snapshot records the state before the `c0fb5c0` update. It is
