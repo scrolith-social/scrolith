@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { lookup } from 'node:dns/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const enabled = process.env.SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17 === '1';
+const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = resolve(backendRoot, '..');
+const sqlRoot = resolve(repoRoot, 'deploy/postgres/kyc-candidate-acceptance');
+const inspectorRoot = resolve(sqlRoot, 'inspector');
+const database = 'scrolith_kyc_acceptance_test';
+const roleNames = [
+  'scrolith_kyc_acceptance_runtime',
+  'scrolith_kyc_acceptance_runtime_login',
+  'scrolith_kyc_acceptance_migrator',
+  'scrolith_kyc_acceptance_migrator_login',
+  'scrolith_kyc_acceptance_inspector',
+  'scrolith_kyc_acceptance_inspector_login'
+];
+const privateSentinel = 'SYNTHETIC_APPLICATION_ROW_MUST_NOT_APPEAR';
+
+function safeEnv(user, db, passfile, extra = {}) {
+  const env = {};
+  for (const key of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATHEXT']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  Object.assign(env, {
+    PGHOST: process.env.PGHOST,
+    PGPORT: process.env.PGPORT,
+    PGUSER: user,
+    PGDATABASE: db,
+    PGSSLMODE: 'verify-full',
+    PGSSLROOTCERT: process.env.PGSSLROOTCERT,
+    PGAPPNAME: 'scrolith-disposable-kyc-inspector-pg17-test',
+    PGCONNECT_TIMEOUT: '5',
+    PGPASSFILE: passfile
+  }, extra);
+  return env;
+}
+
+function args(extra) {
+  return ['-X', '-w', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate', '-A', '-t', '-q', ...extra];
+}
+
+function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cwd = repoRoot } = {}) {
+  const result = spawnSync(psqlPath, args(extra), {
+    env, cwd, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024, windowsHide: true
+  });
+  const exitCode = result.status ?? (result.error ? 124 : 1);
+  const sqlState = (result.stderr ?? '').split(/\r?\n/)
+    .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
+    .find(Boolean)?.[1] ?? null;
+  steps?.push({ label, exitCode, expectedFailure, sqlState });
+  if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
+  else assert.equal(exitCode, 0, `${label} failed${sqlState ? ` (SQLSTATE ${sqlState})` : ' (diagnostic output withheld)'}`);
+  return result.stdout ?? '';
+}
+
+test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls back on disposable TLS PostgreSQL 17', {
+  skip: enabled ? false : 'set SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17=1 for the task-owned loopback PostgreSQL 17 TLS cluster'
+}, async () => {
+  assert.equal(process.env.PGHOST, 'localhost');
+  const port = Number(process.env.PGPORT);
+  assert.ok(Number.isInteger(port) && port > 1024 && port !== 5432);
+  assert.equal(process.env.PGDATABASE, 'postgres');
+  assert.equal(process.env.PGUSER, 'synthetic_inspector_admin');
+  assert.equal(process.env.PGSSLMODE, 'verify-full');
+  assert.ok(process.env.PGSSLROOTCERT);
+  await access(process.env.PGSSLROOTCERT);
+  const addresses = await lookup(process.env.PGHOST, { all: true });
+  assert.ok(addresses.length > 0 && addresses.every((entry) => entry.address === '127.0.0.1' || entry.address === '::1'));
+  const psqlPath = process.env.SCROLITH_PSQL;
+  assert.ok(psqlPath && isAbsolute(psqlPath));
+  await access(psqlPath);
+  const evidenceRoot = resolve(process.env.SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR || '');
+  assert.ok(process.env.SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR);
+  const evidenceRelative = relative(repoRoot, evidenceRoot);
+  assert.ok(evidenceRelative === '..' || evidenceRelative.startsWith('..' + sep) || isAbsolute(evidenceRelative),
+    'test evidence must stay outside the source worktree');
+  await mkdir(evidenceRoot, { recursive: true });
+
+  const tempRoot = await mkdtemp(resolve(os.tmpdir(), 'scrolith-kyc-inspector-pg17-'));
+  const passfile = resolve(tempRoot, 'absent-passfile');
+  const steps = [];
+  const summary = {
+    postgresMajor: 17,
+    database,
+    transport: 'TLS verify-full over localhost loopback',
+    syntheticOnly: true,
+    applicationRowsRead: false,
+    steps
+  };
+  let databaseCreated = false;
+  let appRolesCreated = false;
+  let inspectorRolesCreated = false;
+  let reportOutput = '';
+  let testFailure;
+  const adminMaintenance = safeEnv('synthetic_inspector_admin', 'postgres', passfile);
+  const adminDb = safeEnv('synthetic_inspector_admin', database, passfile);
+  const postgresMaintenance = safeEnv('postgres', 'postgres', passfile);
+  const postgresDb = safeEnv('postgres', database, passfile);
+
+  try {
+    const identity = runPsql(psqlPath, ['-c', "SELECT current_setting('server_version_num') || '|' || current_user || '|' || (SELECT (rolsuper=false AND rolcreatedb AND rolcreaterole)::text FROM pg_catalog.pg_roles WHERE rolname=current_user)"], adminMaintenance, 'verify disposable PG17 non-superuser administrator', { steps }).trim();
+    assert.match(identity, /^17\d{4}\|synthetic_inspector_admin\|true$/);
+    const membership = runPsql(psqlPath, ['-c', "SELECT pg_catalog.pg_has_role(current_user, 'azure_pg_admin', 'MEMBER')::text"], adminMaintenance, 'verify synthetic Azure administrator membership emulation', { steps }).trim();
+    assert.equal(membership, 'true');
+    const prior = runPsql(psqlPath, ['-c', `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname='${database}')::text || '|' || COALESCE((SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_catalog.pg_roles WHERE rolname = ANY(ARRAY[${roleNames.map((name) => `'${name}'`).join(',')} ])), '')`], adminMaintenance, 'refuse pre-existing test database or roles', { steps }).trim();
+    assert.equal(prior, 'false|');
+
+    runPsql(psqlPath, ['-c', `CREATE DATABASE ${database} OWNER synthetic_inspector_admin`], adminMaintenance, 'create task database', { steps });
+    databaseCreated = true;
+    appRolesCreated = true;
+    runPsql(psqlPath, ['-c', `CREATE ROLE scrolith_kyc_acceptance_runtime NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; CREATE ROLE scrolith_kyc_acceptance_runtime_login LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; CREATE ROLE scrolith_kyc_acceptance_migrator NOLOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; CREATE ROLE scrolith_kyc_acceptance_migrator_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT scrolith_kyc_acceptance_runtime TO scrolith_kyc_acceptance_runtime_login WITH INHERIT TRUE, SET FALSE, ADMIN FALSE; GRANT scrolith_kyc_acceptance_migrator TO scrolith_kyc_acceptance_migrator_login WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;`], adminMaintenance, 'create synthetic application role model', { steps });
+    runPsql(psqlPath, ['-c', `CREATE TABLE public."_prisma_migrations" (id text PRIMARY KEY, migration_name text NOT NULL, finished_at timestamptz, rolled_back_at timestamptz, logs text); CREATE TABLE public."User" (id text PRIMARY KEY, email text NOT NULL, private_note text NOT NULL); CREATE TABLE public."KYCDocument" (id text PRIMARY KEY, owner_id text NOT NULL, private_document_bytes text NOT NULL); INSERT INTO public."_prisma_migrations" (id,migration_name,finished_at,rolled_back_at,logs) VALUES ('m1','synthetic_first',now(),NULL,'${privateSentinel}'),('m2','synthetic_second',now(),NULL,'${privateSentinel}'),('m3','synthetic_incomplete',NULL,NULL,'${privateSentinel}'),('m4','synthetic_rolled_back',NULL,now(),'${privateSentinel}'); INSERT INTO public."User" VALUES ('synthetic-user','synthetic@example.invalid','${privateSentinel}'); INSERT INTO public."KYCDocument" VALUES ('synthetic-kyc','synthetic-user','${privateSentinel}'); ALTER TABLE public."_prisma_migrations" OWNER TO scrolith_kyc_acceptance_migrator;`], postgresDb, 'create synthetic ledger, user, and private KYC row with migrator ledger ownership', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'preflight.sql')], adminDb, 'run read-only preflight before inspector roles exist', { steps });
+
+    inspectorRolesCreated = true;
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'setup.sql')], adminDb, 'create disabled candidate inspector login/group', { steps });
+    const disabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolinherit)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector'"], adminMaintenance, 'assert inspector group remains NOLOGIN', { steps }).trim();
+    assert.equal(disabled, 'true');
+    const inspectorEnv = safeEnv('scrolith_kyc_acceptance_inspector_login', database, passfile);
+    runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject inspector connection while login is NOLOGIN', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '28000');
+
+    const migratorEnv = safeEnv('scrolith_kyc_acceptance_migrator_login', database, passfile, {
+      PGOPTIONS: '-c role=scrolith_kyc_acceptance_migrator'
+    });
+    runPsql(psqlPath, ['-c', 'GRANT SELECT (private_note) ON public."User" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce synthetic direct application-column ACL drift', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'grant-ledger.sql')], migratorEnv, 'reject direct application-column ACL before ledger grant', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, 'P0001');
+    const noPartialLedger = runPsql(psqlPath, ['-c', "SELECT (NOT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT'))::text"], adminDb, 'assert rejected grant did not create ledger access', { steps }).trim();
+    assert.equal(noPartialLedger, 'true');
+    runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_note) ON public."User" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic direct application-column ACL drift', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'grant-ledger.sql')], migratorEnv, 'apply exact three-column ledger grant as migrator group', { steps });
+    runPsql(psqlPath, ['-c', 'REVOKE SELECT (finished_at) ON TABLE public."_prisma_migrations" FROM scrolith_kyc_acceptance_inspector'], migratorEnv, 'introduce synthetic partial ACL state', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject partial rollback state', { expectFailure: true, steps });
+    const partialUnchanged = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify failed rollback made no additional ACL changes', { steps }).trim();
+    assert.equal(partialUnchanged, 'true|false|true');
+    runPsql(psqlPath, ['-c', 'GRANT SELECT (finished_at) ON TABLE public."_prisma_migrations" TO scrolith_kyc_acceptance_inspector'], migratorEnv, 'restore only synthetic partial ACL', { steps });
+
+    runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC-column ACL drift before login enablement', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement while private KYC-column ACL exists', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, 'P0001');
+    const stillNoLogin = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify rejected enablement kept inspector NOLOGIN', { steps }).trim();
+    assert.equal(stillNoLogin, 'true');
+    runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC-column ACL drift', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'enable the inspector login only after the grant is verified', { steps });
+    runPsql(psqlPath, ['-c', 'SELECT logs FROM public."_prisma_migrations" LIMIT 1'], inspectorEnv, 'deny migration log access to inspector', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', 'SELECT * FROM public."User" LIMIT 1'], inspectorEnv, 'deny table-wide application-row read', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', 'SELECT private_note FROM public."User" LIMIT 1'], inspectorEnv, 'deny application-row access to inspector', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', 'SELECT * FROM public."KYCDocument" LIMIT 1'], inspectorEnv, 'deny protected KYC-record access', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', 'SELECT private_document_bytes FROM public."KYCDocument" LIMIT 1'], inspectorEnv, 'deny KYC document content access', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    for (const [sql, label] of [
+      ['SET ROLE scrolith_kyc_acceptance_runtime', 'deny assumption of runtime role'],
+      ['SET ROLE scrolith_kyc_acceptance_migrator', 'deny assumption of migrator role'],
+      ['SET ROLE azure_pg_admin', 'deny assumption of Azure administrator role'],
+      ['INSERT INTO public."_prisma_migrations" (id,migration_name) VALUES (\'blocked\',\'blocked\')', 'deny migration-ledger write'],
+      ['GRANT SELECT ON public."User" TO PUBLIC', 'deny ACL modification'],
+      ['ALTER ROLE scrolith_kyc_acceptance_inspector_login NOLOGIN', 'deny role modification'],
+      ['CREATE ROLE scrolith_inspector_must_not_create', 'deny role creation']
+    ]) {
+      runPsql(psqlPath, ['-c', sql], inspectorEnv, label, { expectFailure: true, steps });
+      assert.equal(steps.at(-1).sqlState, '42501', `${label} must fail with insufficient privilege`);
+    }
+    runPsql(psqlPath, ['-c', "INSERT INTO public.\"User\" (id,email,private_note) VALUES ('blocked','blocked@example.invalid','blocked')"], inspectorEnv, 'deny application-row insert', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', "UPDATE public.\"User\" SET private_note='blocked' WHERE id='synthetic-user'"], inspectorEnv, 'deny application-row update', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', "DELETE FROM public.\"User\" WHERE id='synthetic-user'"], inspectorEnv, 'deny application-row delete', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', 'TRUNCATE public."User"'], inspectorEnv, 'deny application-table truncate', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    runPsql(psqlPath, ['-c', 'CREATE TABLE public.inspector_must_not_create(id integer)'], inspectorEnv, 'deny schema object creation to inspector', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '42501');
+    reportOutput = runPsql(psqlPath, ['-f', resolve(sqlRoot, 'inspect.sql')], inspectorEnv, 'run read-only inspection as dedicated candidate login', { steps });
+    assert.match(reportOutput, /scrolith_kyc_acceptance_inspector_login/);
+    assert.match(reportOutput, /migration_ledger\|present\|4\|2\|1\|1/);
+    assert.doesNotMatch(reportOutput, new RegExp(privateSentinel));
+
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'disable-login.sql')], adminDb, 'disable inspector login after bounded synthetic inspection', { steps });
+    const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login remains disabled', { steps }).trim();
+    assert.equal(loginDisabled, 'true');
+    runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC ACL drift before inspector grant rollback', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, 'P0001');
+    const grantStillIntact = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify rejected rollback preserved all intended ledger grants', { steps }).trim();
+    assert.equal(grantStillIntact, 'true|true|true');
+    runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC ACL drift before rollback', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'revoke only the exact three ledger-column grants', { steps });
+    const noLedgerAccess = runPsql(psqlPath, ['-c', "SELECT (NOT pg_catalog.has_table_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','SELECT') AND NOT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT'))::text"], adminDb, 'assert ledger select removed after rollback', { steps }).trim();
+    assert.equal(noLedgerAccess, 'true');
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'cleanup-roles.sql')], adminDb, 'remove only test inspector roles after grants and sessions are clear', { steps });
+    inspectorRolesCreated = false;
+    summary.result = 'passed';
+  } catch (error) {
+    summary.result = 'failed';
+    testFailure = error;
+  } finally {
+    // The database is created inside a fresh task-owned CI PostgreSQL
+    // container; cleanup targets only this fixed, preflight-absent test DB and
+    // six task-specific test roles.
+    const cleanup = { database: 'not-created', roles: 'not-created' };
+    if (databaseCreated) {
+      try {
+        const result = spawnSync(psqlPath, args(['-c', `DROP DATABASE IF EXISTS ${database};`]), {
+          env: postgresMaintenance, cwd: repoRoot, encoding: 'utf8', timeout: 30000, windowsHide: true
+        });
+        const exitCode = result.status ?? (result.error ? 124 : 1);
+        cleanup.database = exitCode === 0 ? 'passed' : 'failed';
+        steps.push({ label: 'drop task-created synthetic database', exitCode, expectedFailure: false });
+      } catch {
+        cleanup.database = 'failed';
+        steps.push({ label: 'drop task-created synthetic database', exitCode: 1, expectedFailure: false });
+      }
+    }
+    if (appRolesCreated || inspectorRolesCreated) {
+      try {
+        const result = spawnSync(psqlPath, args(['-c', `DROP ROLE IF EXISTS ${roleNames.join(', ')};`]), {
+          env: postgresMaintenance, cwd: repoRoot, encoding: 'utf8', timeout: 30000, windowsHide: true
+        });
+        const exitCode = result.status ?? (result.error ? 124 : 1);
+        cleanup.roles = exitCode === 0 ? 'passed' : 'failed';
+        steps.push({ label: 'drop task-created synthetic role pair', exitCode, expectedFailure: false });
+      } catch {
+        cleanup.roles = 'failed';
+        steps.push({ label: 'drop task-created synthetic role pair', exitCode: 1, expectedFailure: false });
+      }
+    }
+    summary.testResult = summary.result;
+    summary.cleanup = cleanup;
+    if (Object.values(cleanup).includes('failed')) summary.result = 'cleanup_failed';
+    try {
+      await writeFile(resolve(evidenceRoot, 'kyc-candidate-inspector-pg17-summary.json'), JSON.stringify(summary, null, 2) + '\n', { encoding: 'utf8' });
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }
+  if (testFailure) throw testFailure;
+  if (summary.result === 'cleanup_failed') throw new Error('task-owned PostgreSQL test cleanup failed; raw output withheld');
+});

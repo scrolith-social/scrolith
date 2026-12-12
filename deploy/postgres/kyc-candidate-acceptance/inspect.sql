@@ -10,19 +10,19 @@ BEGIN
      OR current_setting('server_version_num')::integer >= 180000 THEN
     RAISE EXCEPTION 'candidate database must be PostgreSQL 17';
   END IF;
-  IF session_user <> 'scrolith_kyc_acceptance_migrator_login'
-     OR current_user <> 'scrolith_kyc_acceptance_migrator' THEN
-    RAISE EXCEPTION 'candidate inspection requires the migrator login and role';
+  IF session_user <> 'scrolith_kyc_acceptance_inspector_login'
+     OR current_user <> 'scrolith_kyc_acceptance_inspector_login'
+     OR NOT pg_catalog.pg_has_role(
+       session_user, 'scrolith_kyc_acceptance_inspector', 'USAGE'
+     ) THEN
+    RAISE EXCEPTION 'candidate inspection requires the dedicated inspector login';
   END IF;
 END
 $guard$;
 
--- pg_stat_ssl only exposes full details for sessions visible to the current
--- role. The NOLOGIN migrator group is not the authenticated login, so inspect
--- TLS briefly as session_user, retain only the boolean result in psql, then
--- restore the required least-privilege role. Do not query pg_stat_ssl again as
--- the group because that view may hide the authenticated login's session.
-SET ROLE NONE;
+-- Check TLS on this login's own connection before any catalog report. The
+-- client must separately use sslmode=verify-full with the approved CA and
+-- canonical hostname; this server-side flag proves encryption only.
 SELECT COALESCE((
   SELECT ssl FROM pg_catalog.pg_stat_ssl
   WHERE pid = pg_catalog.pg_backend_pid()
@@ -32,8 +32,6 @@ SELECT COALESCE((
   \echo ERROR: candidate inspection requires a TLS connection
   \quit 3
 \endif
-SET ROLE scrolith_kyc_acceptance_migrator;
-
 SELECT current_database() AS database_name,
        session_user AS authenticated_login,
        current_user AS inspection_role,
@@ -48,7 +46,9 @@ WHERE rolname IN (
   'scrolith_kyc_acceptance_runtime',
   'scrolith_kyc_acceptance_runtime_login',
   'scrolith_kyc_acceptance_migrator',
-  'scrolith_kyc_acceptance_migrator_login'
+  'scrolith_kyc_acceptance_migrator_login',
+  'scrolith_kyc_acceptance_inspector',
+  'scrolith_kyc_acceptance_inspector_login'
 )
 ORDER BY rolname;
 
@@ -69,7 +69,9 @@ WHERE granted.rolname IN (
         'scrolith_kyc_acceptance_runtime',
         'scrolith_kyc_acceptance_runtime_login',
         'scrolith_kyc_acceptance_migrator',
-        'scrolith_kyc_acceptance_migrator_login'
+        'scrolith_kyc_acceptance_migrator_login',
+        'scrolith_kyc_acceptance_inspector',
+        'scrolith_kyc_acceptance_inspector_login'
       )
    OR member.rolname IN (
         'scrolith_kyc_acceptance_runtime',
@@ -123,10 +125,10 @@ SELECT pg_catalog.to_regclass('public."_prisma_migrations"') IS NOT NULL
 \if :kyc_migration_ledger_present
 SELECT 'migration_ledger' AS report,
        'present' AS state,
-       count(*)::bigint AS migration_rows,
-       count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL)::bigint AS successful_rows,
-       count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL)::bigint AS unfinished_rows,
-       count(*) FILTER (WHERE rolled_back_at IS NOT NULL)::bigint AS rolled_back_rows
+       count(migration_name)::bigint AS migration_rows,
+       count(migration_name) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL)::bigint AS successful_rows,
+       count(migration_name) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL)::bigint AS unfinished_rows,
+       count(migration_name) FILTER (WHERE rolled_back_at IS NOT NULL)::bigint AS rolled_back_rows
 FROM public."_prisma_migrations";
 \else
 SELECT 'migration_ledger' AS report,

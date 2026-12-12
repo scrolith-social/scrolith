@@ -69,15 +69,19 @@ jobs:
           node --check geezle-backend/scripts/production-inspector-runner.test.mjs
           node --check geezle-backend/scripts/production-inspector-release-workflow.test.mjs
           node --check geezle-backend/scripts/production-language-preferences-operator.test.mjs
+          node --check geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs
+          node --check geezle-backend/scripts/kyc-candidate-inspector-postgres17.test.mjs
           node --test --test-reporter=spec \
             geezle-backend/scripts/production-inspector-sql-contract.test.mjs \
             geezle-backend/scripts/production-inspector-runner.test.mjs \
             geezle-backend/scripts/production-inspector-release-workflow.test.mjs \
-            geezle-backend/scripts/production-language-preferences-operator.test.mjs
+            geezle-backend/scripts/production-language-preferences-operator.test.mjs \
+            geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs
           python3 deploy/postgres/test_extract_inspector_oci_layout.py -v
           sh -n deploy/postgres/run-production-inspector.sh
           sh -n deploy/postgres/run-production-language-preferences-change.sh
           sh -n deploy/postgres/run-production-language-preferences-admin-session.sh
+          sh -n deploy/postgres/kyc-candidate-acceptance/inspector/run-inspector.sh
 
       - name: Compile inspector Container Apps Job Bicep offline
         shell: bash
@@ -88,6 +92,10 @@ jobs:
             --file deploy/azure/scrolith-production-db-inspector-job.bicep \
             --outfile "$EVIDENCE_DIR/scrolith-production-db-inspector-job.json" \
             2>&1 | tee "$EVIDENCE_DIR/bicep-build.log"
+          az bicep build \
+            --file deploy/azure/kyc-candidate-inspector-job.bicep \
+            --outfile "$EVIDENCE_DIR/kyc-candidate-inspector-job.json" \
+            2>&1 | tee "$EVIDENCE_DIR/kyc-candidate-bicep-build.log"
 
       - name: Prepare disposable PostgreSQL 17 TLS cluster
         shell: bash
@@ -105,9 +113,21 @@ jobs:
           chmod 600 "$RUNNER_TEMP/inspector-pg17-tls/server.key"
           chmod 644 "$RUNNER_TEMP/inspector-pg17-tls/server.crt"
           container_name="scrolith-inspector-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          network_name="scrolith-inspector-net-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           printf '%s\n' "$container_name" > "$RUNNER_TEMP/inspector-pg17-container-name"
+          printf '%s\n' "$network_name" > "$RUNNER_TEMP/inspector-pg17-network-name"
+          docker network create \
+            --internal \
+            --label com.scrolith.task=kyc-candidate-inspector-pg17 \
+            --label "com.scrolith.workflow-run=$GITHUB_RUN_ID" \
+            --label "com.scrolith.workflow-attempt=$GITHUB_RUN_ATTEMPT" \
+            "$network_name" > "$EVIDENCE_DIR/postgres-network-id.txt"
           docker run --detach \
             --name "$container_name" \
+            --label com.scrolith.task=kyc-candidate-inspector-pg17 \
+            --label "com.scrolith.workflow-run=$GITHUB_RUN_ID" \
+            --label "com.scrolith.workflow-attempt=$GITHUB_RUN_ATTEMPT" \
+            --network "$network_name" \
             --publish 127.0.0.1:55432:5432 \
             --env POSTGRES_USER=postgres \
             --env POSTGRES_DB=postgres \
@@ -118,7 +138,11 @@ jobs:
           for attempt in $(seq 1 90); do
             state="$(docker inspect --format '{{.State.Health.Status}}' "$container_name" 2>/dev/null || true)"
             if [ "$state" = healthy ]; then break; fi
-            if [ "$attempt" -eq 90 ]; then docker logs "$container_name"; exit 1; fi
+            if [ "$attempt" -eq 90 ]; then
+              docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
+              echo 'Disposable PostgreSQL 17 did not become healthy; diagnostic output retained privately on the ephemeral runner.' >&2
+              exit 1
+            fi
             sleep 2
           done
           docker cp "$RUNNER_TEMP/inspector-pg17-tls/server.crt" "$container_name:/var/lib/postgresql/data/server.crt"
@@ -134,7 +158,11 @@ jobs:
           docker restart "$container_name" > /dev/null
           for attempt in $(seq 1 90); do
             if pg_isready --host localhost --port 55432 --username postgres --dbname postgres >/dev/null 2>&1; then break; fi
-            if [ "$attempt" -eq 90 ]; then docker logs "$container_name"; exit 1; fi
+            if [ "$attempt" -eq 90 ]; then
+              docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
+              echo 'Disposable PostgreSQL 17 did not return after TLS configuration; diagnostic output retained privately on the ephemeral runner.' >&2
+              exit 1
+            fi
             sleep 2
           done
           psql "host=localhost port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
@@ -142,7 +170,7 @@ jobs:
             | tee "$EVIDENCE_DIR/postgres-tls-check.txt" | grep -qx 'TLS_VERIFY_FULL=true'
           psql "host=localhost port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 \
-            --command="CREATE ROLE synthetic_inspector_admin LOGIN CREATEDB CREATEROLE NOSUPERUSER NOINHERIT NOREPLICATION NOBYPASSRLS;"
+            --command="CREATE ROLE azure_pg_admin NOLOGIN; CREATE ROLE synthetic_inspector_admin LOGIN CREATEDB CREATEROLE NOSUPERUSER NOINHERIT NOREPLICATION NOBYPASSRLS; GRANT azure_pg_admin TO synthetic_inspector_admin WITH ADMIN FALSE, INHERIT FALSE, SET FALSE;"
 
       - name: Run guarded PostgreSQL 17 inspector integration harness
         shell: bash
@@ -172,6 +200,36 @@ jobs:
           summary="$RUNNER_TEMP/production-inspector-evidence/pg17/inspector-pg17-summary.json"
           if [ -f "$summary" ]; then
             cp "$summary" "$EVIDENCE_DIR/inspector-pg17-summary.json"
+          fi
+
+      - name: Run KYC candidate inspector permission test on disposable PostgreSQL 17
+        shell: bash
+        env:
+          SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17: '1'
+          SCROLITH_PSQL: /usr/bin/psql
+          SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR: ${{ runner.temp }}/production-inspector-evidence/kyc-candidate-pg17
+          PGHOST: localhost
+          PGPORT: '55432'
+          PGDATABASE: postgres
+          PGUSER: synthetic_inspector_admin
+          PGSSLMODE: verify-full
+          PGSSLROOTCERT: ${{ runner.temp }}/inspector-pg17-tls/server.crt
+          PGAPPNAME: scrolith-disposable-kyc-inspector-pg17-test
+          PGCONNECT_TIMEOUT: '5'
+        run: |
+          set -euo pipefail
+          mkdir -p "$SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR"
+          node --test --test-reporter=spec geezle-backend/scripts/kyc-candidate-inspector-postgres17.test.mjs 2>&1 \
+            | tee "$EVIDENCE_DIR/kyc-candidate-postgres17-test.log"
+
+      - name: Copy sanitized KYC inspector database-test summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="$RUNNER_TEMP/production-inspector-evidence/kyc-candidate-pg17/kyc-candidate-inspector-pg17-summary.json"
+          if [ -f "$summary" ]; then
+            cp "$summary" "$EVIDENCE_DIR/kyc-candidate-inspector-pg17-summary.json"
           fi
 
       - name: Build exact-source inspector OCI image and record provenance
@@ -414,7 +472,49 @@ jobs:
           set -euo pipefail
           name_file="$RUNNER_TEMP/inspector-pg17-container-name"
           if [ -f "$name_file" ]; then
-            docker logs "$(cat "$name_file")" > "$EVIDENCE_DIR/postgres-container.log" 2>&1 || true
+            container_name="$(cat "$name_file")"
+            if docker container inspect "$container_name" >/dev/null 2>&1; then
+              docker inspect --format '{"status":"{{.State.Status}}","exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}not-configured{{end}}"}' "$container_name" \
+                > "$EVIDENCE_DIR/postgres-container-health.json"
+            else
+              printf '{"status":"not-present-before-cleanup"}\n' > "$EVIDENCE_DIR/postgres-container-health.json"
+            fi
+          else
+            printf '{"status":"not-created"}\n' > "$EVIDENCE_DIR/postgres-container-health.json"
+          fi
+          network_file="$RUNNER_TEMP/inspector-pg17-network-name"
+          if [ -f "$network_file" ]; then
+            network_name="$(cat "$network_file")"
+            if docker network inspect "$network_name" >/dev/null 2>&1; then
+              docker network inspect --format '{"id":"{{.Id}}","name":"{{.Name}}","labels":{{json .Labels}},"driver":"{{.Driver}}","internal":{{.Internal}},"ipam":{{json .IPAM.Config}}}' "$network_name" \
+                > "$EVIDENCE_DIR/postgres-network-metadata.json"
+            else
+              printf '{"status":"not-present-before-cleanup"}\n' > "$EVIDENCE_DIR/postgres-network-metadata.json"
+            fi
+          else
+            printf '{"status":"not-created"}\n' > "$EVIDENCE_DIR/postgres-network-metadata.json"
+          fi
+
+      - name: Record task-owned PostgreSQL resource metadata
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          name_file="$RUNNER_TEMP/inspector-pg17-container-name"
+          if [ -f "$name_file" ]; then
+            container_name="$(cat "$name_file")"
+            docker inspect --format '{"id":"{{.Id}}","name":"{{.Name}}","labels":{{json .Config.Labels}},"ports":{{json .NetworkSettings.Ports}},"mounts":{{json .Mounts}},"networks":{{json .NetworkSettings.Networks}}}' "$container_name" \
+              > "$EVIDENCE_DIR/postgres-container-metadata.json" 2> "$EVIDENCE_DIR/postgres-container-inspect.stderr" || true
+            if [ -s "$EVIDENCE_DIR/postgres-container-inspect.stderr" ]; then
+              rm -f "$EVIDENCE_DIR/postgres-container-inspect.stderr"
+              printf '{"inspection":"unavailable-before-cleanup"}\n' > "$EVIDENCE_DIR/postgres-container-metadata.json"
+            fi
+            docker inspect --format '{{range .Mounts}}{{.Type}}{{" "}}{{.Name}}{{" "}}{{.Source}}{{"\n"}}{{end}}' "$container_name" \
+              > "$EVIDENCE_DIR/postgres-container-mount-summary.txt"
+            docker inspect --format '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$container_name" \
+              > "$EVIDENCE_DIR/postgres-container-network-summary.txt"
+          else
+            printf '{"inspection":"container-not-created"}\n' > "$EVIDENCE_DIR/postgres-container-metadata.json"
           fi
 
       - name: Remove only the disposable PostgreSQL container
@@ -423,12 +523,59 @@ jobs:
         run: |
           set -euo pipefail
           name_file="$RUNNER_TEMP/inspector-pg17-container-name"
+          docker info >/dev/null 2>&1 || { echo 'Docker daemon unavailable; task-resource cleanup cannot be verified.' >&2; exit 1; }
           if [ -f "$name_file" ]; then
             container_name="$(cat "$name_file")"
             case "$container_name" in
-              "scrolith-inspector-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}") docker rm --force "$container_name" || true ;;
+              "scrolith-inspector-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+                container_id="$(docker container ls --all --quiet --filter "name=^/${container_name}$")"
+                if [ -z "$container_id" ]; then
+                  printf 'container_removed=already-absent\n' > "$EVIDENCE_DIR/postgres-container-cleanup.txt"
+                else
+                  labels="$(docker inspect --format '{{index .Config.Labels "com.scrolith.task"}}|{{index .Config.Labels "com.scrolith.workflow-run"}}|{{index .Config.Labels "com.scrolith.workflow-attempt"}}' "$container_name")"
+                  if [ "$labels" != "kyc-candidate-inspector-pg17|$GITHUB_RUN_ID|$GITHUB_RUN_ATTEMPT" ]; then
+                    echo 'Refusing cleanup because task ownership labels do not match this workflow run.' >&2
+                    exit 1
+                  fi
+                  docker rm --force "$container_name"
+                  if docker container ls --all --quiet --filter "name=^/${container_name}$" | grep -q .; then
+                    echo 'Task-owned PostgreSQL container remains after cleanup.' >&2
+                    exit 1
+                  fi
+                  printf 'container_removed=true\n' > "$EVIDENCE_DIR/postgres-container-cleanup.txt"
+                fi
+                ;;
               *) echo 'Refusing to remove a container not owned by this workflow run.' >&2; exit 1 ;;
             esac
+          else
+            printf 'container_removed=not-created\n' > "$EVIDENCE_DIR/postgres-container-cleanup.txt"
+          fi
+          network_file="$RUNNER_TEMP/inspector-pg17-network-name"
+          if [ -f "$network_file" ]; then
+            network_name="$(cat "$network_file")"
+            case "$network_name" in
+              "scrolith-inspector-net-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+                network_id="$(docker network ls --quiet --filter "name=^${network_name}$")"
+                if [ -z "$network_id" ]; then
+                  printf 'network_removed=already-absent\n' > "$EVIDENCE_DIR/postgres-network-cleanup.txt"
+                else
+                  labels="$(docker network inspect --format '{{index .Labels "com.scrolith.task"}}|{{index .Labels "com.scrolith.workflow-run"}}|{{index .Labels "com.scrolith.workflow-attempt"}}' "$network_name")"
+                  if [ "$labels" != "kyc-candidate-inspector-pg17|$GITHUB_RUN_ID|$GITHUB_RUN_ATTEMPT" ]; then
+                    echo 'Refusing network cleanup because task ownership labels do not match this workflow run.' >&2
+                    exit 1
+                  fi
+                  docker network rm "$network_name"
+                  if docker network ls --quiet --filter "name=^${network_name}$" | grep -q .; then
+                    echo 'Task-owned PostgreSQL network remains after cleanup.' >&2
+                    exit 1
+                  fi
+                  printf 'network_removed=true\n' > "$EVIDENCE_DIR/postgres-network-cleanup.txt"
+                fi
+                ;;
+              *) echo 'Refusing to remove a network not owned by this workflow run.' >&2; exit 1 ;;
+            esac
+          else
+            printf 'network_removed=not-created\n' > "$EVIDENCE_DIR/postgres-network-cleanup.txt"
           fi
 
       - name: Upload inspector build and scan evidence
