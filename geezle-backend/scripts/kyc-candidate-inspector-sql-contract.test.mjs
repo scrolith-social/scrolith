@@ -146,6 +146,12 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.doesNotMatch(workflow, /id-token:\s*write|azure\/login|az login|acr login/i);
   assert.doesNotMatch(workflow, /secrets\.[A-Z0-9_]+/);
   assert.match(workflow, /kyc-candidate-inspector-sql-contract\.test\.mjs/);
+  assert.match(workflow, /kyc-candidate-inspector-startup-diagnostic\.mjs/);
+  assert.match(workflow, /postgres-container-startup-diagnostic\.json/);
+  assert.match(workflow, /inspector-pg17-startup\.log/);
+  assert.match(workflow, /docker logs "\$container_name" > "\$RUNNER_TEMP\/inspector-pg17-startup\.log"[\s\S]*kyc-candidate-inspector-startup-diagnostic\.mjs/);
+  assert.doesNotMatch(workflow, /path:\s*\$RUNNER_TEMP\/inspector-pg17-startup\.log/);
+  assert.match(workflow, /kyc-candidate-inspector-startup-diagnostic\.test\.mjs/);
   assert.match(workflow, /SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17: '1'/);
   assert.match(workflow, /kyc-candidate-inspector-postgres17\.test\.mjs/);
   assert.match(workflow, /CREATE ROLE azure_pg_admin NOLOGIN[\s\S]*GRANT azure_pg_admin TO synthetic_inspector_admin/);

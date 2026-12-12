@@ -201,7 +201,9 @@ records their IDs, labels, port bindings, mount types/names, network metadata
 and health state before cleanup; it removes only the resources with labels
 matching that exact run, then verifies both are absent. Raw container startup
 logs remain in the ephemeral runner's private temporary directory and are not
-uploaded.
+uploaded. If PostgreSQL fails during startup or TLS restart, the workflow
+uploads only a sanitized summary containing allowlisted diagnostic categories
+and a count; it never copies raw startup logs into the evidence directory.
 
 ## Review checklist
 

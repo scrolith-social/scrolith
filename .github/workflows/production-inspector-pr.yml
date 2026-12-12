@@ -71,12 +71,15 @@ jobs:
           node --check geezle-backend/scripts/production-language-preferences-operator.test.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-postgres17.test.mjs
+          node --check geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs
+          node --check geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs
           node --test --test-reporter=spec \
             geezle-backend/scripts/production-inspector-sql-contract.test.mjs \
             geezle-backend/scripts/production-inspector-runner.test.mjs \
             geezle-backend/scripts/production-inspector-release-workflow.test.mjs \
             geezle-backend/scripts/production-language-preferences-operator.test.mjs \
-            geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs
+            geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs \
+            geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs
           python3 deploy/postgres/test_extract_inspector_oci_layout.py -v
           sh -n deploy/postgres/run-production-inspector.sh
           sh -n deploy/postgres/run-production-language-preferences-change.sh
@@ -140,6 +143,9 @@ jobs:
             if [ "$state" = healthy ]; then break; fi
             if [ "$attempt" -eq 90 ]; then
               docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
+              node geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs \
+                "$RUNNER_TEMP/inspector-pg17-startup.log" > "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
+              cat "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
               echo 'Disposable PostgreSQL 17 did not become healthy; diagnostic output retained privately on the ephemeral runner.' >&2
               exit 1
             fi
@@ -160,6 +166,9 @@ jobs:
             if pg_isready --host localhost --port 55432 --username postgres --dbname postgres >/dev/null 2>&1; then break; fi
             if [ "$attempt" -eq 90 ]; then
               docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
+              node geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs \
+                "$RUNNER_TEMP/inspector-pg17-startup.log" > "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
+              cat "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
               echo 'Disposable PostgreSQL 17 did not return after TLS configuration; diagnostic output retained privately on the ephemeral runner.' >&2
               exit 1
             fi
