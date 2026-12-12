@@ -164,7 +164,6 @@ jobs:
             --label "com.scrolith.workflow-attempt=$GITHUB_RUN_ATTEMPT" \
             --network "$network_name" \
             --publish 127.0.0.1:55432:5432 \
-            --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=1g,mode=0700 \
             --env POSTGRES_USER=postgres \
             --env POSTGRES_DB=postgres \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
@@ -173,6 +172,17 @@ jobs:
             "$POSTGRES_IMAGE" > "$EVIDENCE_DIR/postgres-container-id.txt"
           docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name" \
             > "$RUNNER_TEMP/inspector-pg17-anonymous-volume-names"
+          data_volume_mount="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}|{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name")"
+          mapfile -t data_volume_mounts <<< "$data_volume_mount"
+          [ "${#data_volume_mounts[@]}" -eq 1 ]
+          IFS='|' read -r data_volume_type data_volume_name <<< "${data_volume_mounts[0]}"
+          [ "$data_volume_type" = volume ]
+          [[ "$data_volume_name" =~ ^[0-9a-f]{64}$ ]]
+          mapfile -t attached_volume_names < "$RUNNER_TEMP/inspector-pg17-anonymous-volume-names"
+          [ "${#attached_volume_names[@]}" -eq 1 ]
+          [ "${attached_volume_names[0]}" = "$data_volume_name" ]
+          printf '%s\n' "$data_volume_name" > "$RUNNER_TEMP/inspector-pg17-data-volume-name"
+          printf 'data_mount_type=volume\ndata_volume_id=%s\n' "$data_volume_name" > "$EVIDENCE_DIR/postgres-data-volume-before-tls.txt"
           capture_postgres_phase() {
             phase="$1"
             probes="$EVIDENCE_DIR/postgres-${phase}-probes.txt"
@@ -211,21 +221,16 @@ jobs:
             probe_expected container_network "$network_name" docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}}{{end}}' "$container_name"
             probe_expected loopback_host_port_binding 127.0.0.1:55432 docker inspect --format '{{with index .HostConfig.PortBindings "5432/tcp"}}{{(index . 0).HostIp}}:{{(index . 0).HostPort}}{{end}}' "$container_name"
             probe_expected docker_port_mapping 127.0.0.1:55432 docker port "$container_name" 5432/tcp
-            probe_expected postgres_data_tmpfs_configured true docker inspect --format '{{if index .HostConfig.Tmpfs "/var/lib/postgresql/data"}}true{{else}}false{{end}}' "$container_name"
-            probe_expected postgres_data_tmpfs_mounted true docker exec "$container_name" sh -c \
-              "awk '\$2 == \"/var/lib/postgresql/data\" && \$3 == \"tmpfs\" { found=1 } END { print found ? \"true\" : \"false\" }' /proc/mounts"
-            if mount_types="$(timeout 10s docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name" 2>/dev/null)"; then
-              if [[ "$mount_types" =~ (^|;)(volume|bind)@/var/lib/postgresql/data(/|;) ]]; then data_mount_safe=false; else data_mount_safe=true; fi
-            else
-              data_mount_safe=false
-            fi
-            probe_expected postgres_data_no_persistent_mount true printf '%s' "$data_mount_safe"
+            probe_expected postgres_data_volume_type volume docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}}' "$container_name"
+            probe_expected postgres_data_volume_id "$data_volume_name" docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$container_name"
+            probe_expected postgres_data_volume_exists "$data_volume_name" docker volume inspect --format '{{.Name}}' "$data_volume_name"
             probe host_ipv4_tcp timeout 5s bash -c 'exec 3<>/dev/tcp/127.0.0.1/55432'
             probe host_postgres_protocol_ready pg_isready -h 127.0.0.1 -p 55432 -U postgres -d postgres -t 3
             expected_ssl=off
-            case "$phase" in after-tls*) expected_ssl=on ;; esac
-            probe_expected server_settings "*|5432|$expected_ssl" docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --dbname=postgres --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl')"
-            docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --dbname=postgres --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl') || '|' || current_setting('ssl_cert_file') || '|' || current_setting('ssl_key_file')" > "$EVIDENCE_DIR/postgres-listen-config-$phase.txt" 2>/dev/null || printf 'unavailable\n' > "$EVIDENCE_DIR/postgres-listen-config-$phase.txt"
+            expected_ssl_source=default
+            case "$phase" in after-tls*) expected_ssl=on; expected_ssl_source='configuration file' ;; esac
+            probe_expected server_settings "*|5432|$expected_ssl|$expected_ssl_source" docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --dbname=postgres --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl') || '|' || (SELECT source FROM pg_settings WHERE name='ssl')"
+            docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --dbname=postgres --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl') || '|' || current_setting('ssl_cert_file') || '|' || current_setting('ssl_key_file') || '|' || (SELECT source FROM pg_settings WHERE name='ssl')" > "$EVIDENCE_DIR/postgres-listen-config-$phase.txt" 2>/dev/null || printf 'unavailable\n' > "$EVIDENCE_DIR/postgres-listen-config-$phase.txt"
             case "$phase" in
               after-tls*)
                 probe_expected host_tls_verify_full TLS_VERIFY_FULL=true psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only --command="SELECT CASE WHEN ssl THEN 'TLS_VERIFY_FULL=true' ELSE 'TLS_VERIFY_FULL=false' END FROM pg_stat_ssl WHERE pid=pg_backend_pid()"
@@ -276,25 +281,27 @@ jobs:
             sh -c 'umask 022; cat > /var/lib/postgresql/data/server.crt' < "$RUNNER_TEMP/inspector-pg17-tls/server.crt"
           docker exec --interactive --user postgres "$container_name" \
             sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < "$RUNNER_TEMP/inspector-pg17-tls/server.key"
-          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="ALTER SYSTEM SET ssl = 'on'"
-          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="ALTER SYSTEM SET ssl_cert_file = 'server.crt'"
-          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="ALTER SYSTEM SET ssl_key_file = 'server.key'"
           docker exec --user root "$container_name" sed -i '1i hostssl all scrolith_kyc_acceptance_inspector_login 0.0.0.0/0 scram-sha-256' /var/lib/postgresql/data/pg_hba.conf
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="ALTER SYSTEM SET password_encryption = 'scram-sha-256'"
+            --command="ALTER SYSTEM SET ssl = 'on'; ALTER SYSTEM SET ssl_cert_file = 'server.crt'; ALTER SYSTEM SET ssl_key_file = 'server.key';"
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT count(*)=3 AND bool_and(applied) AND bool_and(error IS NULL) FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file')" \
+            | grep -qx t
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT setting || '|' || pending_restart FROM pg_settings WHERE name='ssl'" \
+            | grep -qx 'off|t'
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT pg_postmaster_start_time()" > "$RUNNER_TEMP/inspector-pg17-postmaster-start-before.txt"
+          docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-container-start-before.txt"
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="SELECT pg_reload_conf()"
+            --command="ALTER SYSTEM SET password_encryption = 'scram-sha-256'"
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT CASE WHEN pg_reload_conf() THEN 1 ELSE 1/0 END" | grep -qx 1
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT count(*)=0 FROM pg_hba_file_rules WHERE error IS NOT NULL" \
             | grep -qx t
-          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="SELECT regexp_replace(coalesce(sourcefile, ''), '^.*/', '') || '|' || name || '|' || setting || '|' || applied::text || '|' || (error IS NOT NULL)::text FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') ORDER BY seqno" \
-            > "$EVIDENCE_DIR/postgres-ssl-file-settings-before-restart.txt"
-          docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt"
-          docker restart "$container_name" > /dev/null
+          printf 'tls_configuration_pending_restart=true\n' > "$EVIDENCE_DIR/postgres-tls-startup-check.txt"
+          timeout 20s docker restart "$container_name" > /dev/null
           for attempt in $(seq 1 90); do
             state="$(docker inspect --format '{{.State.Health.Status}}' "$container_name" 2>/dev/null || true)"
             if [ "$state" = healthy ]; then break; fi
@@ -304,22 +311,24 @@ jobs:
               node geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs \
                 "$RUNNER_TEMP/inspector-pg17-startup.log" > "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
               cat "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
-              echo 'Disposable PostgreSQL 17 did not return after TLS configuration; diagnostic output retained privately on the ephemeral runner.' >&2
+              echo 'Disposable PostgreSQL 17 did not become healthy after TLS restart; diagnostic output retained privately on the ephemeral runner.' >&2
               exit 1
             fi
             sleep 2
           done
-          capture_postgres_phase after-tls-ready
-          assert_postgres_phase after-tls-ready
+          docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-container-start-after.txt"
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="SELECT regexp_replace(coalesce(sourcefile, ''), '^.*/', '') || '|' || name || '|' || setting || '|' || applied::text || '|' || (error IS NOT NULL)::text FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') ORDER BY seqno" \
-            > "$EVIDENCE_DIR/postgres-ssl-file-settings-after-restart.txt"
-          docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"
-          if cmp -s "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt" "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"; then
-            echo 'PostgreSQL container start time did not change after the TLS restart.' >&2
+            --command="SELECT pg_postmaster_start_time()" > "$RUNNER_TEMP/inspector-pg17-postmaster-start-after.txt"
+          if cmp -s "$RUNNER_TEMP/inspector-pg17-container-start-before.txt" "$RUNNER_TEMP/inspector-pg17-container-start-after.txt" ||
+             cmp -s "$RUNNER_TEMP/inspector-pg17-postmaster-start-before.txt" "$RUNNER_TEMP/inspector-pg17-postmaster-start-after.txt"; then
+            echo 'PostgreSQL process restart was not proven by container and postmaster start timestamps.' >&2
             exit 1
           fi
           printf 'postgres_process_restart_completed=true\n' > "$EVIDENCE_DIR/postgres-tls-restart-check.txt"
+          docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$container_name" \
+            | grep -Fxq "$data_volume_name"
+          capture_postgres_phase after-tls-ready
+          assert_postgres_phase after-tls-ready
           psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only --command="SELECT 'TLS_VERIFY_FULL=' || ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
             | tee "$EVIDENCE_DIR/postgres-tls-check.txt" | grep -qx 'TLS_VERIFY_FULL=true'
@@ -666,27 +675,23 @@ jobs:
                     echo 'Refusing cleanup because task ownership labels do not match this workflow run.' >&2
                     exit 1
                   fi
-                  mount_types="$(docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name")"
-                  tmpfs_configured="$(docker inspect --format '{{if index .HostConfig.Tmpfs "/var/lib/postgresql/data"}}true{{else}}false{{end}}' "$container_name" 2>/dev/null || printf false)"
-                  if docker exec "$container_name" sh -c \
-                    "awk '\$2 == \"/var/lib/postgresql/data\" && \$3 == \"tmpfs\" { found=1 } END { exit !found }' /proc/mounts" >/dev/null 2>&1; then
-                    tmpfs_mounted=true
-                  else
-                    tmpfs_mounted=false
+                  expected_data_volume="$(cat "$RUNNER_TEMP/inspector-pg17-data-volume-name")"
+                  data_mount="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}|{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name")"
+                  mapfile -t data_mounts <<< "$data_mount"
+                  if [ "${#data_mounts[@]}" -ne 1 ] || [ "${data_mounts[0]}" != "volume|$expected_data_volume" ] ||
+                     ! [[ "$expected_data_volume" =~ ^[0-9a-f]{64}$ ]]; then
+                    echo 'Refusing cleanup because the PostgreSQL data volume differs from the recorded task-owned volume.' >&2
+                    exit 1
                   fi
-                  if [[ "$mount_types" =~ (^|;)(volume|bind)@/var/lib/postgresql/data(/|;) ]]; then data_mount_safe=false; else data_mount_safe=true; fi
-                  if [[ "$tmpfs_configured" == true && "$tmpfs_mounted" == true && "$data_mount_safe" == true ]]; then
-                    printf 'postgres_data_mount=expected_tmpfs_no_docker_volume\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt"
-                  else
-                    printf 'postgres_data_mount=unexpected_task_owned_mount_will_be_removed\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt"
+                  docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name" \
+                    > "$volume_file"
+                  mapfile -t attached_volume_names < "$volume_file"
+                  if [ "${#attached_volume_names[@]}" -ne 1 ] || [ "${attached_volume_names[0]}" != "$expected_data_volume" ]; then
+                    echo 'Refusing cleanup because the task container has an unexpected attached volume set.' >&2
+                    exit 1
                   fi
-                  if [[ "$mount_types" == *'volume@'* ]]; then
-                    docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name" \
-                      > "$volume_file"
-                  else
-                    : > "$volume_file"
-                  fi
-                  docker rm --force --volumes "$container_name"
+                  printf 'postgres_data_mount=recorded_anonymous_volume\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt"
+                  docker rm --force "$container_name"
                   if docker container ls --all --quiet --filter "name=^/${container_name}$" | grep -q .; then
                     echo 'Task-owned PostgreSQL container remains after cleanup.' >&2
                     exit 1
@@ -700,19 +705,32 @@ jobs:
             printf 'container_removed=not-created\n' > "$EVIDENCE_DIR/postgres-container-cleanup.txt"
           fi
           if [ -f "$volume_file" ]; then
-            volume_count=0
-            while IFS= read -r volume_name; do
-              [ -n "$volume_name" ] || continue
-              volume_count=$((volume_count + 1))
-              if docker volume inspect "$volume_name" >/dev/null 2>&1; then
-                printf 'anonymous_volumes_removed=false\nremaining_volume_count=%s\n' "$volume_count" > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
-                echo 'A volume attached to the task-owned PostgreSQL container remains after docker rm --volumes.' >&2
-                exit 1
-              fi
-            done < "$volume_file"
-            printf 'anonymous_volumes_removed=true\nanonymous_volume_count=%s\n' "$volume_count" > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
-            rm -f -- "$volume_file"
+            data_volume_file="$RUNNER_TEMP/inspector-pg17-data-volume-name"
+            [ -f "$data_volume_file" ] || { echo 'Recorded task data-volume identity is missing; refusing volume cleanup.' >&2; exit 1; }
+            expected_data_volume="$(cat "$data_volume_file")"
+            mapfile -t attached_volume_names < "$volume_file"
+            if [ "${#attached_volume_names[@]}" -ne 1 ] || [ "${attached_volume_names[0]}" != "$expected_data_volume" ] ||
+               ! [[ "$expected_data_volume" =~ ^[0-9a-f]{64}$ ]]; then
+              echo 'Recorded PostgreSQL volume list does not match the exact task data-volume identity.' >&2
+              exit 1
+            fi
+            volume_users="$(docker container ls --all --quiet --filter "volume=$expected_data_volume")"
+            [ -z "$volume_users" ] || { echo 'Refusing to remove a volume still attached to a container.' >&2; exit 1; }
+            if docker volume inspect "$expected_data_volume" >/dev/null 2>&1; then
+              docker volume rm "$expected_data_volume"
+            fi
+            if docker volume inspect "$expected_data_volume" >/dev/null 2>&1; then
+              printf 'anonymous_volumes_removed=false\nanonymous_volume_count=1\n' > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
+              echo 'The recorded task-owned PostgreSQL data volume remains after cleanup.' >&2
+              exit 1
+            fi
+            printf 'anonymous_volumes_removed=true\nanonymous_volume_count=1\n' > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
+            rm -f -- "$volume_file" "$data_volume_file"
           else
+            if [ -f "$RUNNER_TEMP/inspector-pg17-data-volume-name" ]; then
+              echo 'Data-volume identity exists without its attachment record; cleanup is unverified.' >&2
+              exit 1
+            fi
             printf 'anonymous_volumes_removed=not-created_or_not-observed\n' > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
           fi
           network_file="$RUNNER_TEMP/inspector-pg17-network-name"
@@ -742,6 +760,7 @@ jobs:
           else
             printf 'network_removed=not-created\n' > "$EVIDENCE_DIR/postgres-network-cleanup.txt"
           fi
+          rm -f -- "$name_file" "$RUNNER_TEMP/inspector-pg17-network-name"
 
       - name: Remove task-owned PostgreSQL test CA and leaf key material
         if: always()
@@ -754,6 +773,12 @@ jobs:
             rm -f -- "$tls_dir/server.key" "$tls_dir/server.crt" "$tls_dir/test-ca.key" "$tls_dir/test-ca.crt" \
               "$tls_dir/server.csr" "$tls_dir/server.ext" "$tls_dir/test-ca.srl" \
               "$tls_dir/cert-public-key.sha256" "$tls_dir/key-public-key.sha256"
+            server_files="$tls_dir/server-files"
+            if [ -d "$server_files" ]; then
+              test "$server_files" = "$tls_dir/server-files"
+              rm -f -- "$server_files/server.crt" "$server_files/server.key"
+              rmdir -- "$server_files"
+            fi
             if find "$tls_dir" -mindepth 1 -print -quit | grep -q .; then
               echo 'Private TLS temporary directory contains unexpected files; refusing recursive cleanup.' >&2
               exit 1
@@ -768,8 +793,10 @@ jobs:
             test "$startup_log" = "$RUNNER_TEMP/inspector-pg17-startup.log"
             rm -f -- "$startup_log"
           fi
-          rm -f -- "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt" \
-            "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"
+          rm -f -- "$RUNNER_TEMP/inspector-pg17-container-start-before.txt" \
+            "$RUNNER_TEMP/inspector-pg17-container-start-after.txt" \
+            "$RUNNER_TEMP/inspector-pg17-postmaster-start-before.txt" \
+            "$RUNNER_TEMP/inspector-pg17-postmaster-start-after.txt"
 
       - name: Upload inspector build and scan evidence
         if: always()

@@ -200,7 +200,7 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /probe_expected network_internal false docker network inspect/);
   assert.match(workflow, /probe_expected loopback_host_port_binding 127\.0\.0\.1:55432/);
   assert.match(workflow, /probe_expected docker_port_mapping 127\.0\.0\.1:55432/);
-  assert.match(workflow, /probe_expected server_settings "\*\|5432\|\$expected_ssl"/);
+  assert.match(workflow, /probe_expected server_settings "\*\|5432\|\$expected_ssl\|\$expected_ssl_source"/);
   assert.match(workflow, /probe_expected host_tls_verify_full TLS_VERIFY_FULL=true/);
   assert.match(workflow, /probe_expected postgres_process postgres/);
   assert.match(workflow, /probe_expected container_running true/);
@@ -209,20 +209,25 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.doesNotMatch(workflow, /--network\s+host|--publish\s+(?!127\.0\.0\.1:)[0-9]+:/);
   assert.doesNotMatch(workflow, /postgres-container\.log|docker logs "\$\(cat/);
   assert.match(workflow, /--publish 127\.0\.0\.1:55432:5432[\s\S]*POSTGRES_HOST_AUTH_METHOD=trust/);
-  assert.match(workflow, /--tmpfs \/var\/lib\/postgresql\/data:[^\n]*size=1g/);
-  assert.match(workflow, /docker rm --force --volumes "\$container_name"/);
-  assert.match(workflow, /unexpected_task_owned_mount_will_be_removed[\s\S]*docker rm --force --volumes "\$container_name"/);
+  assert.doesNotMatch(workflow, /--tmpfs \/var\/lib\/postgresql\/data/);
+  assert.match(workflow, /data_mount_type=volume[\s\S]*data_volume_id=%s/);
+  assert.ok(workflow.includes('mapfile -t attached_volume_names < "$RUNNER_TEMP/inspector-pg17-anonymous-volume-names"'));
+  assert.ok(workflow.includes('[ "${#attached_volume_names[@]}" -eq 1 ]'));
+  assert.ok(workflow.includes('[ "${attached_volume_names[0]}" = "$data_volume_name" ]'));
+  assert.match(workflow, /docker rm --force "\$container_name"[\s\S]*docker volume rm "\$expected_data_volume"/);
+  assert.match(workflow, /volume_users="\$\(docker container ls --all --quiet --filter "volume=\$expected_data_volume"\)"[\s\S]*Refusing to remove a volume still attached to a container/);
   assert.match(workflow, /postgres-attached-volume-cleanup\.txt/);
   assert.match(workflow, /state="\$\(docker inspect --format '\{\{\.State\.Health\.Status\}\}' "\$container_name" 2>\/dev\/null \|\| true\)"/);
   assert.match(workflow, /postgres-effective-server-settings\.txt/);
   assert.match(workflow, /postgres-server-certificate-file-ownership\.txt/);
-  assert.match(workflow, /postgres-ssl-file-settings-before-restart\.txt/);
-  assert.match(workflow, /postgres-ssl-file-settings-after-restart\.txt/);
-  assert.match(workflow, /FROM pg_file_settings WHERE name IN \('ssl', 'ssl_cert_file', 'ssl_key_file'\)/);
-  assert.match(workflow, /docker exec --interactive --user postgres "\$container_name"[\s\\\n]*sh -c 'umask 022; cat > \/var\/lib\/postgresql\/data\/server\.crt'/);
-  assert.match(workflow, /docker exec --interactive --user postgres "\$container_name"[\s\\\n]*sh -c 'umask 077; cat > \/var\/lib\/postgresql\/data\/server\.key'/);
-  assert.doesNotMatch(workflow, /docker cp .*server\.(?:crt|key).*\/var\/lib\/postgresql\/data|chown postgres:postgres \/var\/lib\/postgresql\/data/,
-    'PG17 TLS files must be created as postgres without root ownership changes');
+  assert.match(workflow, /postgres-tls-startup-check\.txt/);
+  assert.match(workflow, /postgres-listen-config-\$phase\.txt[\s\S]*pg_settings WHERE name='ssl'/);
+  assert.match(workflow, /ALTER SYSTEM SET ssl = 'on'[\s\S]*pg_file_settings[\s\S]*pg_settings WHERE name='ssl'[\s\S]*docker restart "\$container_name"/);
+  assert.ok(workflow.includes("| grep -qx 'off|t'"));
+  assert.match(workflow, /postgres_process_restart_completed=true/);
+  assert.match(workflow, /inspector-pg17-postmaster-start-before\.txt[\s\S]*inspector-pg17-postmaster-start-after\.txt/);
+  assert.match(workflow, /pg_settings WHERE name='ssl'/);
+  assert.match(workflow, /--interactive --user postgres "\$container_name"[\s\S]*cat > \/var\/lib\/postgresql\/data\/server\.crt[\s\S]*cat > \/var\/lib\/postgresql\/data\/server\.key/);
   assert.match(workflow, /hostssl all scrolith_kyc_acceptance_inspector_login 0\.0\.0\.0\/0 scram-sha-256/);
   assert.match(workflow, /ALTER SYSTEM SET password_encryption = 'scram-sha-256'/);
   assert.equal((workflow.match(/PGSSLROOTCERT: .*test-ca\.crt/g) || []).length, 2);
@@ -232,36 +237,29 @@ test('PR validation executes candidate inspector checks only on credential-free 
   const networkDiagnostic = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-network-diagnostic.sh'));
   const topologyBody = networkDiagnostic.match(/probe_topology\(\) \{([\s\S]*?)\n\}/)?.[1];
   assert.ok(topologyBody, 'network comparison must retain its topology probe function');
-  assert.match(topologyBody, /local mode=\$1\n\s*local port=\$2\n\s*local network container\n\s*network="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"\n\s*container="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"/,
+  assert.match(topologyBody, /local mode=\$1 port=\$2 network container[\s\S]*network="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"\n\s*container="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"/,
     'variables must be assigned before dependent expansions under set -u');
   assert.match(networkDiagnostic, /\[\[ "\$mode" == internal \]\] && extra\+=\(--internal\)/);
   assert.match(networkDiagnostic, /--publish "127\.0\.0\.1:\$\{port\}:5432"/);
-  assert.match(networkDiagnostic, /--tmpfs \/var\/lib\/postgresql\/data/);
-  assert.match(networkDiagnostic, /data_tmpfs_configured\(\)[\s\S]*HostConfig\.Tmpfs/);
-  assert.match(networkDiagnostic, /data_tmpfs_mounted\(\)[\s\S]*\/proc\/mounts/);
-  assert.match(networkDiagnostic, /data_directory_has_persistent_mount\(\)[\s\S]*volume\|bind/);
-  assert.match(networkDiagnostic, /record_data_storage\(\)[\s\S]*%s_tmpfs_configured_%s[\s\S]*%s_tmpfs_mounted_%s[\s\S]*%s_no_persistent_data_mount_%s/);
-  assert.doesNotMatch(networkDiagnostic, /grep -q '\^tmpfs@\/var\/lib\/postgresql\/data;'/,
-    'Docker .Mounts must not be treated as the source of tmpfs configuration');
-  assert.match(networkDiagnostic, /run_tls_command\(\)[\s\S]*failed_exit_%s/);
+  assert.doesNotMatch(networkDiagnostic, /--tmpfs \/var\/lib\/postgresql\/data/);
+  assert.match(networkDiagnostic, /data_mount=.*Destination "\/var\/lib\/postgresql\/data"[\s\S]*data-volume/);
+  assert.match(networkDiagnostic, /docker restart[\s\S]*postmaster-before[\s\S]*postmaster-after/);
+  assert.match(networkDiagnostic, /run_safe_command\(\)[\s\S]*failure_class=\$\(classify_safe_command_failure/);
   assert.match(networkDiagnostic, /classify_safe_command_failure\(\)[\s\S]*permission_denied[\s\S]*target_missing[\s\S]*identity_missing[\s\S]*read_only_filesystem[\s\S]*storage_exhausted[\s\S]*unclassified/);
-  const tlsCommandBody = networkDiagnostic.match(/run_tls_command\(\) \{([\s\S]*?)\n\}/)?.[1];
-  assert.ok(tlsCommandBody, 'TLS command wrapper must remain explicit and reviewable');
-  assert.match(tlsCommandBody, /error_file="\$private_tmp\/\$\{mode\}-\$\{category\}\.stderr"/);
-  assert.match(tlsCommandBody, /timeout 10s "\$@" >\/dev\/null 2>"\$error_file"/);
-  assert.match(tlsCommandBody, /classify_safe_command_failure "\$error_file"/);
-  assert.match(tlsCommandBody, /rm -f -- "\$error_file"[\s\S]*failed_exit_%s_class_%s/);
-  assert.doesNotMatch(tlsCommandBody, /cat "\$error_file"|cp .*error_file|tee .*error_file/,
+  const safeCommandBody = networkDiagnostic.match(/run_safe_command\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(safeCommandBody, 'TLS command wrapper must remain explicit and reviewable');
+  assert.match(safeCommandBody, /error_file="\$private_tmp\/\$\{mode\}-\$\{category\}\.stderr"/);
+  assert.match(safeCommandBody, /timeout 10s "\$@" >\/dev\/null 2>"\$error_file"/);
+  assert.match(safeCommandBody, /classify_safe_command_failure "\$error_file"/);
+  assert.match(safeCommandBody, /rm -f -- "\$error_file"[\s\S]*_%s_class=%s/);
+  assert.doesNotMatch(safeCommandBody, /cat "\$error_file"|cp .*error_file|tee .*error_file/,
     'raw TLS command errors must not enter CI logs or uploaded evidence');
-  for (const category of [
-    'certificate_copy', 'private_key_copy', 'enable_ssl', 'set_certificate_path', 'set_private_key_path'
-  ]) assert.match(networkDiagnostic, new RegExp(`run_tls_command "\\$mode" ${category}`));
-  assert.ok(topologyBody.includes("sh -c 'umask 022; cat > /var/lib/postgresql/data/server.crt' < \"$private_tmp/server.crt\""));
-  assert.ok(topologyBody.includes("sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < \"$private_tmp/server.key\""));
-  assert.match(topologyBody, /docker exec --interactive --user postgres/);
-  assert.doesNotMatch(topologyBody, /docker cp|chown postgres:postgres|chmod (?:644|600).*\/var\/lib\/postgresql\/data/,
-    'TLS files must be created by postgres with the intended modes');
-  assert.match(networkDiagnostic, /tls_file_metadata=passed/);
+  for (const category of ['certificate_hostname', 'certificate_ip', 'certificate_trust']) {
+    assert.match(networkDiagnostic, new RegExp(`run_safe_command "\\$mode" ${category}`));
+  }
+  assert.match(networkDiagnostic, /bridge_certificate_trust=0/);
+  assert.match(topologyBody, /--interactive --user postgres "\$container"[\s\S]*cat > \/var\/lib\/postgresql\/data\/server\.crt[\s\S]*cat > \/var\/lib\/postgresql\/data\/server\.key/);
+  assert.match(topologyBody, /stat -c '%U:%G:%a' \/var\/lib\/postgresql\/data\/server\.crt \/var\/lib\/postgresql\/data\/server\.key/);
   assert.doesNotMatch(networkDiagnostic, /tls_config=failed/,
     'TLS setup failures must identify the allowlisted command category');
   assert.match(networkDiagnostic, /sslmode=verify-full/);
@@ -270,24 +268,26 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /subjectAltName=DNS:localhost,IP:127\.0\.0\.1/);
   assert.match(networkDiagnostic, /record_expected "\$\{mode\}_container_running_before_tls" true/);
   assert.match(networkDiagnostic, /record_expected "\$\{mode\}_network_driver_before_tls" bridge/);
-  assert.match(networkDiagnostic, /record_expected "\$\{mode\}_network_internal_before_tls" "\$expected_internal"/);
-  assert.match(networkDiagnostic, /record_expected "\$\{mode\}_loopback_host_port_binding_before_tls" "127\.0\.0\.1:\$port"/);
+  assert.ok(networkDiagnostic.includes('network_internal_before_tls'));
+  assert.ok(networkDiagnostic.includes('internal_expected'));
+  assert.match(networkDiagnostic, /record_expected "\$\{mode\}_loopback_host_binding_requested_before_tls" "127\.0\.0\.1:\$port"/);
   assert.match(networkDiagnostic, /record_expected "\$\{mode\}_docker_port_before_tls" "127\.0\.0\.1:\$port"/);
   assert.match(networkDiagnostic, /record_server_settings "\$mode" before-tls "\$container" off/);
   assert.match(networkDiagnostic, /record_server_settings "\$mode" after-tls "\$container" on/);
-  assert.match(networkDiagnostic, /record_ssl_file_settings\(\)[\s\S]*error IS NOT NULL[\s\S]*FROM pg_file_settings WHERE name IN \('ssl', 'ssl_cert_file', 'ssl_key_file'\)/);
-  assert.match(networkDiagnostic, /record_ssl_file_settings "\$mode" before-restart "\$container"[\s\S]*record_ssl_file_settings "\$mode" after-restart "\$container"/);
-  assert.match(networkDiagnostic, /\[\[ "\$output" == 'TLS_VERIFY_FULL=true' \]\]/);
-  assert.match(networkDiagnostic, /bridge_host_protocol_after_tls bridge_docker_port_after_tls/);
-  assert.match(networkDiagnostic, /bridge_server_settings_after-tls bridge_tls_verify_full_query/);
-  for (const probe of [
-    'bridge_tmpfs_configured_before_tls', 'bridge_tmpfs_mounted_before_tls', 'bridge_no_persistent_data_mount_before_tls',
-    'bridge_tmpfs_configured_after_tls', 'bridge_tmpfs_mounted_after_tls', 'bridge_no_persistent_data_mount_after_tls'
-  ]) assert.ok(networkDiagnostic.includes(probe), `required ephemeral-storage probe ${probe} must be asserted`);
-  assert.match(networkDiagnostic, /anonymous_volume_count=/);
-  assert.match(networkDiagnostic, /anonymous_volumes_removed=true/);
+  assert.match(networkDiagnostic, /ALTER SYSTEM SET ssl='on'[\s\S]*docker restart "\$container"/);
+  assert.match(networkDiagnostic, /ssl_pending_restart/);
+  assert.match(networkDiagnostic, /process_restart_proven=0/);
+  assert.match(networkDiagnostic, /\[\[ "\$output" == TLS_VERIFY_FULL=true \]\]/);
+  assert.ok(networkDiagnostic.includes('bridge_host_protocol_after_tls'));
+  assert.ok(networkDiagnostic.includes('bridge_docker_port_after_tls'));
+  assert.match(networkDiagnostic, /first_failed_probe\(\)/);
+  assert.match(networkDiagnostic, /first_failed_layer_before_tls=%s\\n%s_first_failed_layer_after_tls=%s/);
+  assert.match(networkDiagnostic, /bridge_tls_verify_full_query=0/);
+  assert.match(networkDiagnostic, /anonymous_volume_removed=/);
   assert.match(networkDiagnostic, /docker volume inspect "\$volume_name"/);
-  assert.match(networkDiagnostic, /docker rm --force --volumes/);
+  assert.match(networkDiagnostic, /docker volume rm "\$volume_name"/);
+  assert.match(networkDiagnostic, /containers_removed=/);
+  assert.match(networkDiagnostic, /networks_removed=/);
   assert.doesNotMatch(networkDiagnostic, /--network\s+host|set -x|docker logs|printenv|env\s*\|/);
   const workflowCandidateBuild = workflow.slice(workflow.indexOf('- name: Build candidate inspector image as immutable OCI archive'),
     workflow.indexOf('- name: Install verified Trivy and refresh vulnerability database'));
@@ -304,25 +304,24 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /assert_postgres_phase\(\) \{[\s\S]*awk -F= 'NF != 2 \|\| \$2 !~ \/\^0\$\//);
   assert.match(workflow, /capture_postgres_phase before-tls-ready\s+assert_postgres_phase before-tls-ready/);
   assert.match(workflow, /capture_postgres_phase after-tls-ready\s+assert_postgres_phase after-tls-ready/);
-  assert.match(workflow, /postgres_process_restart_completed=true/);
-  assert.match(workflow, /StartedAt[\s\S]*docker restart "\$container_name"[\s\S]*StartedAt[\s\S]*cmp -s/);
+  assert.match(workflow, /tls_configuration_pending_restart=true/);
+  assert.match(workflow, /docker restart "\$container_name"[\s\S]*cmp -s "\$RUNNER_TEMP\/inspector-pg17-container-start-before\.txt"[\s\S]*cmp -s "\$RUNNER_TEMP\/inspector-pg17-postmaster-start-before\.txt"[\s\S]*postgres_process_restart_completed=true/);
+  assert.doesNotMatch(workflow, /postgres_tls_enabled_at_process_start=true|--tmpfs \/var\/lib\/postgresql\/data/);
   assert.match(workflow, /probe_expected\(\) \{[\s\S]*container_running true/);
   assert.match(workflow, /probe_expected network_driver bridge docker network inspect/);
   assert.match(workflow, /probe_expected network_internal false docker network inspect/);
   assert.match(workflow, /probe_expected loopback_host_port_binding 127\.0\.0\.1:55432/);
   assert.match(workflow, /probe_expected host_tls_verify_full TLS_VERIFY_FULL=true/);
-  assert.match(workflow, /probe_expected postgres_data_tmpfs_configured true docker inspect --format '\{\{if index \.HostConfig\.Tmpfs/);
-  assert.match(workflow, /probe_expected postgres_data_tmpfs_mounted true docker exec[\s\S]*\/proc\/mounts/);
-  assert.match(workflow, /postgres_data_no_persistent_mount true printf '%s' "\$data_mount_safe"/);
+  assert.match(workflow, /probe_expected postgres_data_volume_type volume docker inspect/);
+  assert.match(workflow, /probe_expected postgres_data_volume_id "\$data_volume_name" docker inspect/);
+  assert.match(workflow, /probe_expected postgres_data_volume_exists "\$data_volume_name" docker volume inspect/);
   assert.match(workflow, /expected_count=15[\s\S]*after-tls\*\) expected_count=16/);
   assert.ok(workflow.includes('actual_count="$(wc -l < "$probes" | tr -d \' \')"'));
   assert.match(workflow, /expected_ssl=off[\s\S]*case "\$phase" in after-tls\*\) expected_ssl=on/);
   assert.match(workflow, /state="\$\(docker inspect --format '\{\{\.State\.Health\.Status\}\}' "\$container_name" 2>\/dev\/null \|\| true\)"/);
   assert.doesNotMatch(workflow, /for attempt in \$\(seq 1 90\); do\s+if pg_isready --host 127\.0\.0\.1 --port 55432/);
-  assert.match(workflow, /tmpfs_configured="\$\(docker inspect --format '\{\{if index \.HostConfig\.Tmpfs/);
-  assert.match(workflow, /tmpfs_mounted=true[\s\S]*data_mount_safe=true[\s\S]*expected_tmpfs_no_docker_volume/);
-  assert.match(workflow, /unexpected_task_owned_mount_will_be_removed/);
-  assert.ok(workflow.indexOf('docker rm --force --volumes "$container_name"') > workflow.indexOf('unexpected_task_owned_mount_will_be_removed'));
+  assert.match(workflow, /expected_data_volume="\$\(cat "\$RUNNER_TEMP\/inspector-pg17-data-volume-name"\)"[\s\S]*docker rm --force "\$container_name"[\s\S]*docker volume rm "\$expected_data_volume"/);
+  assert.match(workflow, /Refusing cleanup because the task container has an unexpected attached volume set/);
   assert.match(workflow, /pg_isready -h 127\.0\.0\.1 -p 5432/);
   assert.match(workflow, /host_ipv4_tcp timeout 5s bash -c 'exec 3<>\/dev\/tcp\/127\.0\.0\.1\/55432'/);
   assert.match(workflow, /host_postgres_protocol_ready pg_isready/);
@@ -332,7 +331,7 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /network_removed=true/);
   assert.match(workflow, /- name: Remove task-owned PostgreSQL test CA and leaf key material\n\s+if: always\(\)/);
   assert.match(workflow, /private_tls_files_removed=true/);
-  assert.ok(workflow.includes('rm -f -- "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt" \\\n            "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"'));
+  assert.match(workflow, /server_files="\$tls_dir\/server-files"[\s\S]*rm -f -- "\$server_files\/server\.crt" "\$server_files\/server\.key"[\s\S]*rmdir -- "\$server_files"/);
   assert.match(workflow, /server\.csr.*server\.ext.*test-ca\.srl/);
   assert.match(workflow, /startup_log="\$RUNNER_TEMP\/inspector-pg17-startup\.log"[\s\S]*rm -f -- "\$startup_log"/);
   assert.match(workflow, /Private TLS temporary directory contains unexpected files; refusing recursive cleanup/);
