@@ -163,7 +163,7 @@ jobs:
             --command="ALTER SYSTEM SET ssl_key_file = 'server.key'"
           docker restart "$container_name" > /dev/null
           for attempt in $(seq 1 90); do
-            if pg_isready --host localhost --port 55432 --username postgres --dbname postgres >/dev/null 2>&1; then break; fi
+            if pg_isready --host 127.0.0.1 --port 55432 --username postgres --dbname postgres >/dev/null 2>&1; then break; fi
             if [ "$attempt" -eq 90 ]; then
               docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
               node geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs \
@@ -174,10 +174,10 @@ jobs:
             fi
             sleep 2
           done
-          psql "host=localhost port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
+          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only --command="SELECT 'TLS_VERIFY_FULL=' || ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
             | tee "$EVIDENCE_DIR/postgres-tls-check.txt" | grep -qx 'TLS_VERIFY_FULL=true'
-          psql "host=localhost port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
+          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 \
             --command="CREATE ROLE azure_pg_admin NOLOGIN; CREATE ROLE synthetic_inspector_admin LOGIN CREATEDB CREATEROLE NOSUPERUSER NOINHERIT NOREPLICATION NOBYPASSRLS; GRANT azure_pg_admin TO synthetic_inspector_admin WITH ADMIN FALSE, INHERIT FALSE, SET FALSE;"
 
@@ -188,6 +188,7 @@ jobs:
           SCROLITH_PSQL: /usr/bin/psql
           SCROLITH_INSPECTOR_EVIDENCE_DIR: ${{ runner.temp }}/production-inspector-evidence/pg17
           PGHOST: localhost
+          PGHOSTADDR: 127.0.0.1
           PGPORT: '55432'
           PGDATABASE: postgres
           PGUSER: synthetic_inspector_admin
@@ -218,6 +219,7 @@ jobs:
           SCROLITH_PSQL: /usr/bin/psql
           SCROLITH_KYC_INSPECTOR_EVIDENCE_DIR: ${{ runner.temp }}/production-inspector-evidence/kyc-candidate-pg17
           PGHOST: localhost
+          PGHOSTADDR: 127.0.0.1
           PGPORT: '55432'
           PGDATABASE: postgres
           PGUSER: synthetic_inspector_admin

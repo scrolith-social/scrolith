@@ -157,6 +157,16 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /CREATE ROLE azure_pg_admin NOLOGIN[\s\S]*GRANT azure_pg_admin TO synthetic_inspector_admin/);
   assert.match(workflow, /POSTGRES_HOST_AUTH_METHOD=trust/);
   assert.match(workflow, /127\.0\.0\.1:55432:5432/);
+  assert.match(workflow, /pg_isready --host 127\.0\.0\.1 --port 55432/);
+  assert.equal((workflow.match(/PGHOSTADDR: 127\.0\.0\.1/g) || []).length, 2);
+  assert.match(workflow, /host=localhost hostaddr=127\.0\.0\.1[\s\S]*sslmode=verify-full/);
+  assert.doesNotMatch(workflow, /pg_isready --host localhost|host=localhost port=55432/);
+  const productionHarness = await read(resolve(backendRoot, 'scripts/production-inspector-postgres17.test.mjs'));
+  const candidateHarness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
+  assert.match(productionHarness, /env\.PGHOSTADDR = process\.env\.PGHOSTADDR/);
+  assert.match(candidateHarness, /PGHOSTADDR: process\.env\.PGHOSTADDR/);
+  assert.match(productionHarness, /PGHOSTADDR, '127\.0\.0\.1'/);
+  assert.match(candidateHarness, /PGHOSTADDR, '127\.0\.0\.1'/);
   assert.match(workflow, /--label com\.scrolith\.task=kyc-candidate-inspector-pg17/);
   assert.match(workflow, /com\.scrolith\.workflow-run=\$GITHUB_RUN_ID/);
   assert.match(workflow, /docker network create[\s\S]*com\.scrolith\.task=kyc-candidate-inspector-pg17/);

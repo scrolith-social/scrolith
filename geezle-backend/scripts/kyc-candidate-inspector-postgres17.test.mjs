@@ -30,6 +30,7 @@ function safeEnv(user, db, passfile, extra = {}) {
   }
   Object.assign(env, {
     PGHOST: process.env.PGHOST,
+    PGHOSTADDR: process.env.PGHOSTADDR,
     PGPORT: process.env.PGPORT,
     PGUSER: user,
     PGDATABASE: db,
@@ -64,6 +65,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
   skip: enabled ? false : 'set SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17=1 for the task-owned loopback PostgreSQL 17 TLS cluster'
 }, async () => {
   assert.equal(process.env.PGHOST, 'localhost');
+  assert.equal(process.env.PGHOSTADDR, '127.0.0.1', 'use the IPv4-only loopback publish address without changing the TLS hostname');
   const port = Number(process.env.PGPORT);
   assert.ok(Number.isInteger(port) && port > 1024 && port !== 5432);
   assert.equal(process.env.PGDATABASE, 'postgres');
