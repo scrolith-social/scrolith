@@ -223,8 +223,12 @@ Key Vault secret values were created, requested, or inspected for this package.
 ### SQL files
 
 - [`inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspect.sql):
-  read-only catalog/ACL/ledger metadata; no application rows, role password
-  hashes, settings values, or secret values.
+  the established migrator-role candidate readiness report, including read-only
+  catalog/ACL/ledger metadata and safe reporting when the migration ledger is
+  absent. It does not read application rows, role password hashes, settings
+  values, or secret values. The separate least-privilege inspector job uses
+  [`inspector/inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspector/inspect.sql)
+  and does not replace the migrator report.
 - [`preflight.sql`](../deploy/postgres/kyc-candidate-acceptance/preflight.sql):
   read-only first-launch guard for exact database, PostgreSQL 17, active TLS,
   and an empty `public` schema. It rejects an existing ledger or objects.

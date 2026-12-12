@@ -10,10 +10,11 @@ const inspectorRoot = resolve(repositoryRoot, 'deploy/postgres/kyc-candidate-acc
 const read = (path) => readFile(path, 'utf8');
 
 test('candidate inspector scripts pin database, PostgreSQL 17, and TLS without using application data', async () => {
-  const [preflight, inspect, grant] = await Promise.all([
+  const [preflight, inspect, grant, migrationReadiness] = await Promise.all([
     read(resolve(inspectorRoot, 'preflight.sql')),
-    read(resolve(repositoryRoot, 'deploy/postgres/kyc-candidate-acceptance/inspect.sql')),
-    read(resolve(inspectorRoot, 'grant-ledger.sql'))
+    read(resolve(inspectorRoot, 'inspect.sql')),
+    read(resolve(inspectorRoot, 'grant-ledger.sql')),
+    read(resolve(repositoryRoot, 'deploy/postgres/kyc-candidate-acceptance/inspect.sql'))
   ]);
 
   for (const sql of [preflight, inspect, grant]) {
@@ -28,6 +29,12 @@ test('candidate inspector scripts pin database, PostgreSQL 17, and TLS without u
   assert.doesNotMatch(inspect, /SET ROLE scrolith_kyc_acceptance_migrator/);
   assert.doesNotMatch(inspect, /SELECT\s+[^;]*\s+FROM\s+public\."(?:User|KYCDocument)"/is);
   assert.match(inspect, /count\(migration_name\)/);
+  assert.match(migrationReadiness, /session_user <> 'scrolith_kyc_acceptance_migrator_login'/);
+  assert.match(migrationReadiness, /current_user <> 'scrolith_kyc_acceptance_migrator'/);
+  assert.match(migrationReadiness, /SET ROLE NONE;/);
+  assert.match(migrationReadiness, /SET ROLE scrolith_kyc_acceptance_migrator;/);
+  assert.match(migrationReadiness, /to_regclass\('public\."_prisma_migrations"'\)/);
+  assert.match(migrationReadiness, /'absent' AS state/);
   assert.match(grant, /GRANT SELECT \(migration_name, finished_at, rolled_back_at\)/);
   assert.doesNotMatch(grant, /GRANT SELECT ON TABLE/i);
 });

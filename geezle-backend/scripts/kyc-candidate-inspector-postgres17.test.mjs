@@ -182,7 +182,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     assert.equal(steps.at(-1).sqlState, '42501');
     runPsql(psqlPath, ['-c', 'CREATE TABLE public.inspector_must_not_create(id integer)'], inspectorEnv, 'deny schema object creation to inspector', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, '42501');
-    reportOutput = runPsql(psqlPath, ['-f', resolve(sqlRoot, 'inspect.sql')], inspectorEnv, 'run read-only inspection as dedicated candidate login', { steps });
+    reportOutput = runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'inspect.sql')], inspectorEnv, 'run read-only inspection as dedicated candidate login', { steps });
     assert.match(reportOutput, /scrolith_kyc_acceptance_inspector_login/);
     assert.match(reportOutput, /migration_ledger\|present\|4\|2\|1\|1/);
     assert.doesNotMatch(reportOutput, new RegExp(privateSentinel));

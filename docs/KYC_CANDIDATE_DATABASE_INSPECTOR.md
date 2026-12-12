@@ -66,6 +66,15 @@ The report intentionally does not assume a fixed migration count. It counts
 It does not read migration error logs, application rows, document metadata, or
 secret data.
 
+This job uses [`inspector/inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspector/inspect.sql).
+The existing parent-level
+[`inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspect.sql) remains
+the separate migrator-role database-readiness report used by the established
+candidate setup flow. It continues to require the migrator login/role, checks
+TLS before setting that role, and reports an absent migration ledger on a clean
+pre-migration database. The inspector job must not replace or invoke that
+migrator report.
+
 ## SQL sequence for separate review
 
 All production-like execution remains pending independent database-owner and

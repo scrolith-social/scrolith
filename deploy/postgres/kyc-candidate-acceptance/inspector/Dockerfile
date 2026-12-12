@@ -56,7 +56,7 @@ RUN set -eux; \
     test -L /usr/bin/psql
 
 WORKDIR /opt/scrolith
-COPY deploy/postgres/kyc-candidate-acceptance/inspect.sql /opt/scrolith/inspect.sql
+COPY deploy/postgres/kyc-candidate-acceptance/inspector/inspect.sql /opt/scrolith/inspect.sql
 COPY deploy/postgres/kyc-candidate-acceptance/inspector/run-inspector.sh /opt/scrolith/run-inspector.sh
 USER 10001:10001
 RUN set -eu; test "$(id -u)" = 10001; test -r /etc/ssl/certs/ca-certificates.crt; test -w /tmp; \
