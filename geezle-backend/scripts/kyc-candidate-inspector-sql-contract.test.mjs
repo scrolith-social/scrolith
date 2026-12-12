@@ -226,7 +226,7 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /--command="ALTER SYSTEM SET ssl = 'on'"\s+docker exec[\s\S]*--command="ALTER SYSTEM SET ssl_cert_file = 'server\.crt'"\s+docker exec[\s\S]*--command="ALTER SYSTEM SET ssl_key_file = 'server\.key'/);
   assert.doesNotMatch(workflow, /ALTER SYSTEM SET ssl = 'on'; ALTER SYSTEM/,
     'each ALTER SYSTEM statement must be sent in a separate PostgreSQL request');
-  assert.ok(workflow.includes("| grep -qx 'off|sighup|f'"));
+  assert.ok(workflow.includes("[[ \"$pre_restart_ssl_state\" == 'off|sighup|f' ]]"));
   assert.match(workflow, /postgres_process_restart_completed=true/);
   assert.match(workflow, /inspector-pg17-postmaster-start-before\.txt[\s\S]*inspector-pg17-postmaster-start-after\.txt/);
   assert.match(workflow, /pg_settings WHERE name='ssl'/);
@@ -279,6 +279,9 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /record_server_settings "\$mode" after-tls "\$container" on/);
   assert.match(networkDiagnostic, /ALTER SYSTEM SET ssl='on'[\s\S]*docker restart "\$container"/);
   assert.match(networkDiagnostic, /record_expected "\$\{mode\}_ssl_pre_restart_state" 'off\|sighup\|f'[\s\S]*SELECT setting \|\| '\\|' \|\| context \|\| '\\|' \|\| pending_restart/);
+  assert.ok(networkDiagnostic.includes(String.raw`if [[ "$label" == *_ssl_pre_restart_state && "$actual" =~ ^(on|off)\|(internal|postmaster|sighup|superuser-backend|backend|superuser|user)\|[tf]$ ]];`));
+  assert.ok(networkDiagnostic.includes(String.raw`printf '%s_value=%s\n'`),
+    'only allowlisted PostgreSQL TLS setting/context/boolean values may enter diagnostic evidence');
   assert.match(networkDiagnostic, /process_restart_proven=0/);
   assert.match(networkDiagnostic, /\[\[ "\$output" == TLS_VERIFY_FULL=true \]\]/);
   assert.ok(networkDiagnostic.includes('bridge_host_protocol_after_tls'));
@@ -322,6 +325,9 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /capture_postgres_phase before-tls-ready\s+assert_postgres_phase before-tls-ready/);
   assert.match(workflow, /capture_postgres_phase after-tls-ready\s+assert_postgres_phase after-tls-ready/);
   assert.match(workflow, /postgres-tls-pre-restart-state\.txt/);
+  assert.match(workflow, /\^\(on\|off\)\\\|\(internal\|postmaster\|sighup\|superuser-backend\|backend\|superuser\|user\)\\\|\[tf\]\$/);
+  assert.match(workflow, /unexpected pre-restart TLS setting shape/);
+  assert.match(workflow, /\[\[ "\$pre_restart_ssl_state" == 'off\|sighup\|f' \]\]/);
   assert.match(workflow, /ssl_setting=%s\\nssl_context=%s\\nssl_pending_restart=%s/);
   assert.match(workflow, /tls_pre_restart_configuration_verified=true/);
   assert.doesNotMatch(workflow, /tls_configuration_pending_restart=true|off\|t/);

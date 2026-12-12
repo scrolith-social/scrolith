@@ -35,6 +35,9 @@ record_expected() {
   shift 2
   if actual=$(timeout 10s "$@" 2>/dev/null); then
     [[ "$actual" == "$expected" ]] || rc=1
+    if [[ "$label" == *_ssl_pre_restart_state && "$actual" =~ ^(on|off)\|(internal|postmaster|sighup|superuser-backend|backend|superuser|user)\|[tf]$ ]]; then
+      printf '%s_value=%s\n' "$label" "$actual" >> "$evidence_dir/probes.txt"
+    fi
   else
     rc=$?
   fi

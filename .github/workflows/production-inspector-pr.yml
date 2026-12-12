@@ -293,8 +293,14 @@ jobs:
             | grep -qx t
           pre_restart_ssl_state="$(docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT setting || '|' || context || '|' || pending_restart FROM pg_settings WHERE name='ssl'")"
-          printf '%s\n' "$pre_restart_ssl_state" | grep -qx 'off|sighup|f'
+          if [[ "$pre_restart_ssl_state" =~ ^(on|off)\|(internal|postmaster|sighup|superuser-backend|backend|superuser|user)\|[tf]$ ]]; then
+            printf 'ssl_state=%s\n' "$pre_restart_ssl_state" > "$EVIDENCE_DIR/postgres-tls-pre-restart-state.txt"
+          else
+            echo 'PostgreSQL returned an unexpected pre-restart TLS setting shape.' >&2
+            exit 1
+          fi
           IFS='|' read -r pre_restart_ssl_setting pre_restart_ssl_context pre_restart_ssl_pending_restart <<< "$pre_restart_ssl_state"
+          [[ "$pre_restart_ssl_state" == 'off|sighup|f' ]]
           printf 'ssl_setting=%s\nssl_context=%s\nssl_pending_restart=%s\n' \
             "$pre_restart_ssl_setting" "$pre_restart_ssl_context" "$pre_restart_ssl_pending_restart" \
             > "$EVIDENCE_DIR/postgres-tls-pre-restart-state.txt"
