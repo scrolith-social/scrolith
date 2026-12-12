@@ -290,6 +290,9 @@ jobs:
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT count(*)=0 FROM pg_hba_file_rules WHERE error IS NOT NULL" \
             | grep -qx t
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT regexp_replace(coalesce(sourcefile, ''), '^.*/', '') || '|' || name || '|' || setting || '|' || applied::text || '|' || (error IS NOT NULL)::text FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') ORDER BY seqno" \
+            > "$EVIDENCE_DIR/postgres-ssl-file-settings-before-restart.txt"
           docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt"
           docker restart "$container_name" > /dev/null
           for attempt in $(seq 1 90); do
@@ -308,6 +311,9 @@ jobs:
           done
           capture_postgres_phase after-tls-ready
           assert_postgres_phase after-tls-ready
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT regexp_replace(coalesce(sourcefile, ''), '^.*/', '') || '|' || name || '|' || setting || '|' || applied::text || '|' || (error IS NOT NULL)::text FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') ORDER BY seqno" \
+            > "$EVIDENCE_DIR/postgres-ssl-file-settings-after-restart.txt"
           docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"
           if cmp -s "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt" "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"; then
             echo 'PostgreSQL container start time did not change after the TLS restart.' >&2

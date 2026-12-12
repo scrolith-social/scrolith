@@ -234,6 +234,16 @@ record_server_settings() {
   printf '%s_server_settings_%s=%s\n' "$mode" "$phase" "$rc" >> "$evidence_dir/probes.txt"
 }
 
+record_ssl_file_settings() {
+  local mode=$1 phase=$2 container=$3 output_file
+  output_file="$evidence_dir/${mode}-${phase}-ssl-file-settings.txt"
+  if ! timeout 10s docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
+      -c "SELECT regexp_replace(coalesce(sourcefile, ''), '^.*/', '') || '|' || name || '|' || setting || '|' || applied::text || '|' || (error IS NOT NULL)::text FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') ORDER BY seqno" \
+      > "$output_file" 2>/dev/null; then
+    printf 'unavailable\n' > "$output_file"
+  fi
+}
+
 capture_metadata() {
   local mode=$1 container=$2 port=$3 phase=$4 network=$5
   docker inspect --format '{"status":"{{.State.Status}}","running":{{.State.Running}},"exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}","startedAt":"{{.State.StartedAt}}","restartCount":{{.RestartCount}},"hostPortBindings":{{json .HostConfig.PortBindings}},"publishedPorts":{{json .NetworkSettings.Ports}},"configuredTmpfs":{{json .HostConfig.Tmpfs}},"mountTypes":"{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}","networkNames":"{{range $name, $item := .NetworkSettings.Networks}}{{$name}};{{end}}"}' "$container" > "$evidence_dir/${mode}-${phase}-container.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$evidence_dir/${mode}-${phase}-container.json"
@@ -324,6 +334,7 @@ probe_topology() {
     run_tls_command "$mode" enable_ssl docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl='on'" || return 1
     run_tls_command "$mode" set_certificate_path docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_cert_file='server.crt'" || return 1
     run_tls_command "$mode" set_private_key_path docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_key_file='server.key'" || return 1
+    record_ssl_file_settings "$mode" before-restart "$container"
     printf '%s_tls_configured=true\n' "$mode" >> "$evidence_dir/probes.txt"
   else
     printf '%s_tls_config=not_reached_initial_health_failed\n' "$mode" >> "$evidence_dir/probes.txt"
@@ -338,6 +349,7 @@ probe_topology() {
       sleep 2
     done
     printf '%s_tls_restart_health=%s\n' "$mode" "$([[ "$healthy" == true ]] && echo 0 || echo 1)" >> "$evidence_dir/probes.txt"
+    record_ssl_file_settings "$mode" after-restart "$container"
     record_expected "${mode}_container_running_after_tls" true docker inspect --format '{{.State.Running}}' "$container"
     record_expected "${mode}_postgres_pid1_after_tls" postgres docker exec "$container" sh -c 'cat /proc/1/comm'
     record_probe "${mode}_postgres_unix_socket_after_tls" docker exec "$container" pg_isready -U postgres -d postgres -t 3

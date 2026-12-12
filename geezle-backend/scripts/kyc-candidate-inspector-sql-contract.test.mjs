@@ -216,6 +216,9 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /state="\$\(docker inspect --format '\{\{\.State\.Health\.Status\}\}' "\$container_name" 2>\/dev\/null \|\| true\)"/);
   assert.match(workflow, /postgres-effective-server-settings\.txt/);
   assert.match(workflow, /postgres-server-certificate-file-ownership\.txt/);
+  assert.match(workflow, /postgres-ssl-file-settings-before-restart\.txt/);
+  assert.match(workflow, /postgres-ssl-file-settings-after-restart\.txt/);
+  assert.match(workflow, /FROM pg_file_settings WHERE name IN \('ssl', 'ssl_cert_file', 'ssl_key_file'\)/);
   assert.match(workflow, /docker exec --interactive --user postgres "\$container_name"[\s\\\n]*sh -c 'umask 022; cat > \/var\/lib\/postgresql\/data\/server\.crt'/);
   assert.match(workflow, /docker exec --interactive --user postgres "\$container_name"[\s\\\n]*sh -c 'umask 077; cat > \/var\/lib\/postgresql\/data\/server\.key'/);
   assert.doesNotMatch(workflow, /docker cp .*server\.(?:crt|key).*\/var\/lib\/postgresql\/data|chown postgres:postgres \/var\/lib\/postgresql\/data/,
@@ -272,6 +275,8 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /record_expected "\$\{mode\}_docker_port_before_tls" "127\.0\.0\.1:\$port"/);
   assert.match(networkDiagnostic, /record_server_settings "\$mode" before-tls "\$container" off/);
   assert.match(networkDiagnostic, /record_server_settings "\$mode" after-tls "\$container" on/);
+  assert.match(networkDiagnostic, /record_ssl_file_settings\(\)[\s\S]*error IS NOT NULL[\s\S]*FROM pg_file_settings WHERE name IN \('ssl', 'ssl_cert_file', 'ssl_key_file'\)/);
+  assert.match(networkDiagnostic, /record_ssl_file_settings "\$mode" before-restart "\$container"[\s\S]*record_ssl_file_settings "\$mode" after-restart "\$container"/);
   assert.match(networkDiagnostic, /\[\[ "\$output" == 'TLS_VERIFY_FULL=true' \]\]/);
   assert.match(networkDiagnostic, /bridge_host_protocol_after_tls bridge_docker_port_after_tls/);
   assert.match(networkDiagnostic, /bridge_server_settings_after-tls bridge_tls_verify_full_query/);
