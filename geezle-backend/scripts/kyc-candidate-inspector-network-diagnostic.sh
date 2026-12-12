@@ -67,12 +67,14 @@ run_safe_command() {
   if timeout 10s "$@" >/dev/null 2>"$error_file"; then
     rm -f -- "$error_file"
     printf '%s_%s=0\n' "$mode" "$category" >> "$evidence_dir/probes.txt"
+    return 0
   else
     rc=$?
     failure_class=$(classify_safe_command_failure "$error_file")
     rm -f -- "$error_file"
     printf '%s_%s=1\n%s_%s_exit=%s\n%s_%s_class=%s\n' \
       "$mode" "$category" "$mode" "$category" "$rc" "$mode" "$category" "$failure_class" >> "$evidence_dir/probes.txt"
+    return 1
   fi
 }
 
@@ -287,9 +289,12 @@ probe_topology() {
   run_safe_command "$mode" certificate_hostname openssl x509 -in "$private_tmp/server.crt" -noout -checkhost localhost
   run_safe_command "$mode" certificate_ip openssl x509 -in "$private_tmp/server.crt" -noout -checkip 127.0.0.1
   run_safe_command "$mode" certificate_trust openssl verify -CAfile "$private_tmp/test-ca.crt" "$private_tmp/server.crt"
-  docker exec --user root "$container" sed -i '1i hostssl all scrolith_kyc_acceptance_inspector_login 0.0.0.0/0 scram-sha-256' /var/lib/postgresql/data/pg_hba.conf 2>/dev/null || return 1
-  docker exec --user postgres "$container" psql -X -v ON_ERROR_STOP=1 -d postgres \
-    -c "ALTER SYSTEM SET ssl='on'; ALTER SYSTEM SET ssl_cert_file='server.crt'; ALTER SYSTEM SET ssl_key_file='server.key';" >/dev/null 2>&1 || return 1
+  run_safe_command "$mode" pg_hba_tls_rule docker exec --user root "$container" \
+    sed -i '1i hostssl all scrolith_kyc_acceptance_inspector_login 0.0.0.0/0 scram-sha-256' \
+    /var/lib/postgresql/data/pg_hba.conf || return 1
+  run_safe_command "$mode" apply_tls_settings docker exec --user postgres "$container" \
+    psql -X -v ON_ERROR_STOP=1 -d postgres \
+    -c "ALTER SYSTEM SET ssl='on'; ALTER SYSTEM SET ssl_cert_file='server.crt'; ALTER SYSTEM SET ssl_key_file='server.key';" || return 1
   record_expected "${mode}_ssl_pending_restart" 'off|t' docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
     -c "SELECT setting || '|' || pending_restart FROM pg_settings WHERE name='ssl'"
   docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
@@ -384,8 +389,10 @@ for mode in internal bridge; do
     "${mode}_network_driver_before_tls" "${mode}_network_internal_before_tls" "${mode}_container_network_before_tls" \
     "${mode}_loopback_host_port_binding_requested_before_tls" "${mode}_host_tcp_before_tls" \
     "${mode}_host_protocol_before_tls" "${mode}_docker_port_before_tls" \
-    "${mode}_data_volume_type_before_tls" "${mode}_data_volume_id_before_tls" "${mode}_server_settings_before-tls")
+    "${mode}_data_volume_type_before_tls" "${mode}_data_volume_id_before_tls" "${mode}_server_settings_before-tls" \
+    "${mode}_certificate_hostname" "${mode}_certificate_ip" "${mode}_certificate_trust")
   post_tls_first=$(first_failed_probe \
+    "${mode}_pg_hba_tls_rule" "${mode}_apply_tls_settings" "${mode}_ssl_pending_restart" \
     "${mode}_container_healthy_after_tls" "${mode}_process_restart_proven" \
     "${mode}_postgres_unix_socket_after_tls" "${mode}_postgres_internal_ipv4_after_tls" \
     "${mode}_host_tcp_after_tls" "${mode}_host_protocol_after_tls" \
