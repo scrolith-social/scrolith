@@ -192,7 +192,7 @@ jobs:
               fi
               printf '%s=%s\n' "$label" "$rc" >> "$probes"
             }
-            docker inspect --format '{"status":"{{.State.Status}}","running":{{.State.Running}},"exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}","startedAt":"{{.State.StartedAt}}","restartCount":{{.RestartCount}},"hostPortBindings":{{json .HostConfig.PortBindings}},"publishedPorts":{{json .NetworkSettings.Ports}},"mountTypes":"{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}","networks":"{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}};{{end}}"}' "$container_name" > "$EVIDENCE_DIR/postgres-${phase}-container.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$EVIDENCE_DIR/postgres-${phase}-container.json"
+            docker inspect --format '{"status":"{{.State.Status}}","running":{{.State.Running}},"exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}","startedAt":"{{.State.StartedAt}}","restartCount":{{.RestartCount}},"hostPortBindings":{{json .HostConfig.PortBindings}},"publishedPorts":{{json .NetworkSettings.Ports}},"configuredTmpfs":{{json .HostConfig.Tmpfs}},"mountTypes":"{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}","networks":"{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}};{{end}}"}' "$container_name" > "$EVIDENCE_DIR/postgres-${phase}-container.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$EVIDENCE_DIR/postgres-${phase}-container.json"
             network_list="$RUNNER_TEMP/inspector-pg17-${phase}-networks"
             network_json="$EVIDENCE_DIR/postgres-${phase}-network.json"
             : > "$network_json"
@@ -211,7 +211,15 @@ jobs:
             probe_expected container_network "$network_name" docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}}{{end}}' "$container_name"
             probe_expected loopback_host_port_binding 127.0.0.1:55432 docker inspect --format '{{with index .HostConfig.PortBindings "5432/tcp"}}{{(index . 0).HostIp}}:{{(index . 0).HostPort}}{{end}}' "$container_name"
             probe_expected docker_port_mapping 127.0.0.1:55432 docker port "$container_name" 5432/tcp
-            probe_expected postgres_data_tmpfs_mount 'tmpfs@/var/lib/postgresql/data;' docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name"
+            probe_expected postgres_data_tmpfs_configured true docker inspect --format '{{if index .HostConfig.Tmpfs "/var/lib/postgresql/data"}}true{{else}}false{{end}}' "$container_name"
+            probe_expected postgres_data_tmpfs_mounted true docker exec "$container_name" sh -c \
+              "awk '\$2 == \"/var/lib/postgresql/data\" && \$3 == \"tmpfs\" { found=1 } END { print found ? \"true\" : \"false\" }' /proc/mounts"
+            if mount_types="$(timeout 10s docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name" 2>/dev/null)"; then
+              if [[ "$mount_types" =~ (^|;)(volume|bind)@/var/lib/postgresql/data(/|;) ]]; then data_mount_safe=false; else data_mount_safe=true; fi
+            else
+              data_mount_safe=false
+            fi
+            probe_expected postgres_data_no_persistent_mount true printf '%s' "$data_mount_safe"
             probe host_ipv4_tcp timeout 5s bash -c 'exec 3<>/dev/tcp/127.0.0.1/55432'
             probe host_postgres_protocol_ready pg_isready -h 127.0.0.1 -p 55432 -U postgres -d postgres -t 3
             expected_ssl=off
@@ -228,8 +236,8 @@ jobs:
           assert_postgres_phase() {
             phase="$1"
             probes="$EVIDENCE_DIR/postgres-${phase}-probes.txt"
-            expected_count=13
-            case "$phase" in after-tls*) expected_count=14 ;; esac
+            expected_count=15
+            case "$phase" in after-tls*) expected_count=16 ;; esac
             actual_count="$(wc -l < "$probes" | tr -d ' ')"
             if [ "$actual_count" -ne "$expected_count" ]; then
               echo "PostgreSQL ${phase} probe set is incomplete; expected ${expected_count}, observed ${actual_count}." >&2
@@ -653,10 +661,19 @@ jobs:
                     exit 1
                   fi
                   mount_types="$(docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name")"
-                  case "$mount_types" in
-                    *'tmpfs@/var/lib/postgresql/data;'*) printf 'postgres_data_mount=expected_tmpfs\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt" ;;
-                    *) printf 'postgres_data_mount=unexpected_task_owned_mount_will_be_removed\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt" ;;
-                  esac
+                  tmpfs_configured="$(docker inspect --format '{{if index .HostConfig.Tmpfs "/var/lib/postgresql/data"}}true{{else}}false{{end}}' "$container_name" 2>/dev/null || printf false)"
+                  if docker exec "$container_name" sh -c \
+                    "awk '\$2 == \"/var/lib/postgresql/data\" && \$3 == \"tmpfs\" { found=1 } END { exit !found }' /proc/mounts" >/dev/null 2>&1; then
+                    tmpfs_mounted=true
+                  else
+                    tmpfs_mounted=false
+                  fi
+                  if [[ "$mount_types" =~ (^|;)(volume|bind)@/var/lib/postgresql/data(/|;) ]]; then data_mount_safe=false; else data_mount_safe=true; fi
+                  if [[ "$tmpfs_configured" == true && "$tmpfs_mounted" == true && "$data_mount_safe" == true ]]; then
+                    printf 'postgres_data_mount=expected_tmpfs_no_docker_volume\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt"
+                  else
+                    printf 'postgres_data_mount=unexpected_task_owned_mount_will_be_removed\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt"
+                  fi
                   if [[ "$mount_types" == *'volume@'* ]]; then
                     docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name" \
                       > "$volume_file"

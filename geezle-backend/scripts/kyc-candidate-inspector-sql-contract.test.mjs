@@ -230,6 +230,20 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /\[\[ "\$mode" == internal \]\] && extra\+=\(--internal\)/);
   assert.match(networkDiagnostic, /--publish "127\.0\.0\.1:\$\{port\}:5432"/);
   assert.match(networkDiagnostic, /--tmpfs \/var\/lib\/postgresql\/data/);
+  assert.match(networkDiagnostic, /data_tmpfs_configured\(\)[\s\S]*HostConfig\.Tmpfs/);
+  assert.match(networkDiagnostic, /data_tmpfs_mounted\(\)[\s\S]*\/proc\/mounts/);
+  assert.match(networkDiagnostic, /data_directory_has_persistent_mount\(\)[\s\S]*volume\|bind/);
+  assert.match(networkDiagnostic, /record_data_storage\(\)[\s\S]*%s_tmpfs_configured_%s[\s\S]*%s_tmpfs_mounted_%s[\s\S]*%s_no_persistent_data_mount_%s/);
+  assert.doesNotMatch(networkDiagnostic, /grep -q '\^tmpfs@\/var\/lib\/postgresql\/data;'/,
+    'Docker .Mounts must not be treated as the source of tmpfs configuration');
+  assert.match(networkDiagnostic, /run_tls_command\(\)[\s\S]*failed_exit_%s/);
+  for (const category of [
+    'certificate_copy', 'private_key_copy', 'file_ownership', 'certificate_permissions',
+    'private_key_permissions', 'enable_ssl', 'set_certificate_path', 'set_private_key_path'
+  ]) assert.match(networkDiagnostic, new RegExp(`run_tls_command "\\$mode" ${category}`));
+  assert.match(networkDiagnostic, /tls_file_metadata=passed/);
+  assert.doesNotMatch(networkDiagnostic, /tls_config=failed/,
+    'TLS setup failures must identify the allowlisted command category');
   assert.match(networkDiagnostic, /sslmode=verify-full/);
   assert.match(networkDiagnostic, /test-ca\.crt/);
   assert.match(networkDiagnostic, /serverAuth/);
@@ -244,6 +258,10 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /\[\[ "\$output" == 'TLS_VERIFY_FULL=true' \]\]/);
   assert.match(networkDiagnostic, /bridge_host_protocol_after_tls bridge_docker_port_after_tls/);
   assert.match(networkDiagnostic, /bridge_server_settings_after-tls bridge_tls_verify_full_query/);
+  for (const probe of [
+    'bridge_tmpfs_configured_before_tls', 'bridge_tmpfs_mounted_before_tls', 'bridge_no_persistent_data_mount_before_tls',
+    'bridge_tmpfs_configured_after_tls', 'bridge_tmpfs_mounted_after_tls', 'bridge_no_persistent_data_mount_after_tls'
+  ]) assert.ok(networkDiagnostic.includes(probe), `required ephemeral-storage probe ${probe} must be asserted`);
   assert.match(networkDiagnostic, /anonymous_volume_count=/);
   assert.match(networkDiagnostic, /anonymous_volumes_removed=true/);
   assert.match(networkDiagnostic, /docker volume inspect "\$volume_name"/);
@@ -271,12 +289,16 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /probe_expected network_internal false docker network inspect/);
   assert.match(workflow, /probe_expected loopback_host_port_binding 127\.0\.0\.1:55432/);
   assert.match(workflow, /probe_expected host_tls_verify_full TLS_VERIFY_FULL=true/);
-  assert.match(workflow, /probe_expected postgres_data_tmpfs_mount 'tmpfs@\/var\/lib\/postgresql\/data;'/);
-  assert.match(workflow, /expected_count=13[\s\S]*after-tls\*\) expected_count=14/);
+  assert.match(workflow, /probe_expected postgres_data_tmpfs_configured true docker inspect --format '\{\{if index \.HostConfig\.Tmpfs/);
+  assert.match(workflow, /probe_expected postgres_data_tmpfs_mounted true docker exec[\s\S]*\/proc\/mounts/);
+  assert.match(workflow, /postgres_data_no_persistent_mount true printf '%s' "\$data_mount_safe"/);
+  assert.match(workflow, /expected_count=15[\s\S]*after-tls\*\) expected_count=16/);
   assert.ok(workflow.includes('actual_count="$(wc -l < "$probes" | tr -d \' \')"'));
   assert.match(workflow, /expected_ssl=off[\s\S]*case "\$phase" in after-tls\*\) expected_ssl=on/);
   assert.match(workflow, /state="\$\(docker inspect --format '\{\{\.State\.Health\.Status\}\}' "\$container_name" 2>\/dev\/null \|\| true\)"/);
   assert.doesNotMatch(workflow, /for attempt in \$\(seq 1 90\); do\s+if pg_isready --host 127\.0\.0\.1 --port 55432/);
+  assert.match(workflow, /tmpfs_configured="\$\(docker inspect --format '\{\{if index \.HostConfig\.Tmpfs/);
+  assert.match(workflow, /tmpfs_mounted=true[\s\S]*data_mount_safe=true[\s\S]*expected_tmpfs_no_docker_volume/);
   assert.match(workflow, /unexpected_task_owned_mount_will_be_removed/);
   assert.ok(workflow.indexOf('docker rm --force --volumes "$container_name"') > workflow.indexOf('unexpected_task_owned_mount_will_be_removed'));
   assert.match(workflow, /pg_isready -h 127\.0\.0\.1 -p 5432/);

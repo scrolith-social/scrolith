@@ -23,6 +23,35 @@ networks=()
 cleanup_failed=0
 unexpected_mount_observed=0
 
+data_tmpfs_configured() {
+  local container=$1
+  timeout 10s docker inspect --format '{{if index .HostConfig.Tmpfs "/var/lib/postgresql/data"}}true{{else}}false{{end}}' "$container" 2>/dev/null
+}
+
+data_tmpfs_mounted() {
+  local container=$1
+  timeout 10s docker exec "$container" sh -c \
+    "awk '\$2 == \"/var/lib/postgresql/data\" && \$3 == \"tmpfs\" { found=1 } END { print found ? \"true\" : \"false\" }' /proc/mounts" 2>/dev/null
+}
+
+data_directory_has_persistent_mount() {
+  local container=$1 mounts
+  mounts=$(timeout 10s docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container" 2>/dev/null) || return 1
+  if [[ "$mounts" =~ (^|;)(volume|bind)@/var/lib/postgresql/data(/|;) ]]; then
+    printf 'true\n'
+  else
+    printf 'false\n'
+  fi
+}
+
+data_directory_storage_is_ephemeral() {
+  local container=$1 configured mounted persistent
+  configured=$(data_tmpfs_configured "$container") || return 1
+  mounted=$(data_tmpfs_mounted "$container") || return 1
+  persistent=$(data_directory_has_persistent_mount "$container") || return 1
+  [[ "$configured" == true && "$mounted" == true && "$persistent" == false ]]
+}
+
 cleanup() {
   local container network labels mounts volume_file volume_name volume_count container_cleanup_failed
   set +e
@@ -36,8 +65,7 @@ cleanup() {
         cleanup_failed=1
         continue
       fi
-      mounts=$(docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container" 2>/dev/null)
-      if [[ "$mounts" != *'tmpfs@/var/lib/postgresql/data;'* || "$mounts" == *'volume@'* ]]; then
+      if ! data_directory_storage_is_ephemeral "$container"; then
         # This uniquely task-owned container was created here without volume
         # arguments; any attached image-declared anonymous volume is task-owned.
         unexpected_mount_observed=1
@@ -137,6 +165,37 @@ record_expected() {
   printf '%s=%s\n' "$label" "$rc" >> "$evidence_dir/probes.txt"
 }
 
+record_data_storage() {
+  local mode=$1 container=$2 phase=$3 configured mounted persistent rc=0
+  configured=$(data_tmpfs_configured "$container" 2>/dev/null) || configured=unavailable
+  mounted=$(data_tmpfs_mounted "$container" 2>/dev/null) || mounted=unavailable
+  persistent=$(data_directory_has_persistent_mount "$container" 2>/dev/null) || persistent=unavailable
+  [[ "$configured" == true ]] || rc=1
+  [[ "$mounted" == true ]] || rc=1
+  [[ "$persistent" == false ]] || rc=1
+  printf '%s_tmpfs_configured_%s=%s\n' "$mode" "$phase" "$([[ "$configured" == true ]] && echo 0 || echo 1)" >> "$evidence_dir/probes.txt"
+  printf '%s_tmpfs_mounted_%s=%s\n' "$mode" "$phase" "$([[ "$mounted" == true ]] && echo 0 || echo 1)" >> "$evidence_dir/probes.txt"
+  printf '%s_no_persistent_data_mount_%s=%s\n' "$mode" "$phase" "$([[ "$persistent" == false ]] && echo 0 || echo 1)" >> "$evidence_dir/probes.txt"
+  if [[ "$rc" == 0 ]]; then
+    printf '%s_data_storage=tmpfs_no_docker_volume\n' "$mode" >> "$evidence_dir/probes.txt"
+  else
+    printf '%s_data_storage=unexpected\n' "$mode" >> "$evidence_dir/probes.txt"
+  fi
+  return 0
+}
+
+run_tls_command() {
+  local mode=$1 category=$2 rc=0
+  shift 2
+  if timeout 10s "$@" >/dev/null 2>&1; then
+    printf '%s_tls_%s=passed\n' "$mode" "$category" >> "$evidence_dir/probes.txt"
+  else
+    rc=$?
+    printf '%s_tls_%s=failed_exit_%s\n' "$mode" "$category" "$rc" >> "$evidence_dir/probes.txt"
+    return 1
+  fi
+}
+
 record_server_settings() {
   local mode=$1 phase=$2 container=$3 expected_ssl=$4 settings listen_addresses port ssl_enabled cert_path key_path rc=0
   if settings=$(timeout 10s docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
@@ -153,14 +212,9 @@ record_server_settings() {
 
 capture_metadata() {
   local mode=$1 container=$2 port=$3 phase=$4 network=$5
-  docker inspect --format '{"status":"{{.State.Status}}","running":{{.State.Running}},"exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}","startedAt":"{{.State.StartedAt}}","restartCount":{{.RestartCount}},"hostPortBindings":{{json .HostConfig.PortBindings}},"publishedPorts":{{json .NetworkSettings.Ports}},"mountTypes":"{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}","networkNames":"{{range $name, $item := .NetworkSettings.Networks}}{{$name}};{{end}}"}' "$container" > "$evidence_dir/${mode}-${phase}-container.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$evidence_dir/${mode}-${phase}-container.json"
+  docker inspect --format '{"status":"{{.State.Status}}","running":{{.State.Running}},"exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}","startedAt":"{{.State.StartedAt}}","restartCount":{{.RestartCount}},"hostPortBindings":{{json .HostConfig.PortBindings}},"publishedPorts":{{json .NetworkSettings.Ports}},"configuredTmpfs":{{json .HostConfig.Tmpfs}},"mountTypes":"{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}","networkNames":"{{range $name, $item := .NetworkSettings.Networks}}{{$name}};{{end}}"}' "$container" > "$evidence_dir/${mode}-${phase}-container.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$evidence_dir/${mode}-${phase}-container.json"
   docker network inspect --format '{"id":"{{.Id}}","name":"{{.Name}}","driver":"{{.Driver}}","internal":{{.Internal}},"subnets":"{{range .IPAM.Config}}{{.Subnet}};{{end}}"}' "$network" > "$evidence_dir/${mode}-network.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$evidence_dir/${mode}-network.json"
   docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container" > "$evidence_dir/${mode}-${phase}-mount-types.txt" 2>/dev/null || :
-  if ! grep -q '^tmpfs@/var/lib/postgresql/data;' "$evidence_dir/${mode}-${phase}-mount-types.txt" || grep -q 'volume@' "$evidence_dir/${mode}-${phase}-mount-types.txt"; then
-    printf '%s_data_storage=unexpected\n' "$mode" >> "$evidence_dir/probes.txt"
-  else
-    printf '%s_data_storage=tmpfs_no_docker_volume\n' "$mode" >> "$evidence_dir/probes.txt"
-  fi
   docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
     -c "SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl') || '|' || current_setting('ssl_cert_file') || '|' || current_setting('ssl_key_file')" \
     > "$evidence_dir/${mode}-${phase}-server-settings.txt" 2>/dev/null || printf 'unavailable\n' > "$evidence_dir/${mode}-${phase}-server-settings.txt"
@@ -221,27 +275,32 @@ probe_topology() {
   record_probe "${mode}_host_protocol_before_tls" pg_isready -h 127.0.0.1 -p "$port" -U postgres -d postgres -t 3
   docker port "$container" 5432/tcp > "$evidence_dir/${mode}-docker-port.txt" 2>&1 || :
   record_expected "${mode}_docker_port_before_tls" "127.0.0.1:$port" cat "$evidence_dir/${mode}-docker-port.txt"
-  expected_storage="tmpfs@/var/lib/postgresql/data;"
-  record_expected "${mode}_tmpfs_without_docker_volume_before_tls" "$expected_storage" docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container"
+  record_data_storage "$mode" "$container" before_tls
   capture_metadata "$mode" "$container" "$port" before-tls "$network"
   record_server_settings "$mode" before-tls "$container" off
   [[ "$healthy" == true ]] || return 1
 
   if [[ "$healthy" == true ]]; then
-    docker cp "$private_tmp/server.crt" "$container:/var/lib/postgresql/data/server.crt" >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker cp "$private_tmp/server.key" "$container:/var/lib/postgresql/data/server.key" >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker exec --user root "$container" chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker exec --user root "$container" chmod 644 /var/lib/postgresql/data/server.crt >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker exec --user root "$container" chmod 600 /var/lib/postgresql/data/server.key >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker exec --user postgres "$container" stat -c '%U:%G:%a' /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key > "$evidence_dir/${mode}-tls-file-ownership.txt" 2>/dev/null || :
+    run_tls_command "$mode" certificate_copy docker cp "$private_tmp/server.crt" "$container:/var/lib/postgresql/data/server.crt" || return 1
+    run_tls_command "$mode" private_key_copy docker cp "$private_tmp/server.key" "$container:/var/lib/postgresql/data/server.key" || return 1
+    run_tls_command "$mode" file_ownership docker exec --user root "$container" chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key || return 1
+    run_tls_command "$mode" certificate_permissions docker exec --user root "$container" chmod 644 /var/lib/postgresql/data/server.crt || return 1
+    run_tls_command "$mode" private_key_permissions docker exec --user root "$container" chmod 600 /var/lib/postgresql/data/server.key || return 1
+    if ! timeout 10s docker exec --user postgres "$container" stat -c '%U:%G:%a' /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key > "$evidence_dir/${mode}-tls-file-ownership.txt" 2>/dev/null ||
+      ! grep -qx 'postgres:postgres:644' "$evidence_dir/${mode}-tls-file-ownership.txt" ||
+      ! grep -qx 'postgres:postgres:600' "$evidence_dir/${mode}-tls-file-ownership.txt"; then
+      printf '%s_tls_file_metadata=failed\n' "$mode" >> "$evidence_dir/probes.txt"
+      return 1
+    fi
+    printf '%s_tls_file_metadata=passed\n' "$mode" >> "$evidence_dir/probes.txt"
     openssl x509 -in "$private_tmp/server.crt" -noout -dates -ext subjectAltName -ext extendedKeyUsage > "$evidence_dir/${mode}-certificate-identity.txt" 2>/dev/null || :
     openssl x509 -in "$private_tmp/server.crt" -noout -checkhost localhost >/dev/null 2>&1 || { printf '%s_tls_hostname=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
     openssl x509 -in "$private_tmp/server.crt" -noout -checkip 127.0.0.1 >/dev/null 2>&1 || { printf '%s_tls_ip=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
     openssl verify -CAfile "$private_tmp/test-ca.crt" "$private_tmp/server.crt" > "$evidence_dir/${mode}-certificate-trust.txt" 2>&1 || { printf '%s_tls_trust=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
     printf '%s_tls_certificate_identity=passed\n' "$mode" >> "$evidence_dir/probes.txt"
-    docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl='on'" >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_cert_file='server.crt'" >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
-    docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_key_file='server.key'" >/dev/null 2>&1 || { printf '%s_tls_config=failed\n' "$mode" >> "$evidence_dir/probes.txt"; return 1; }
+    run_tls_command "$mode" enable_ssl docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl='on'" || return 1
+    run_tls_command "$mode" set_certificate_path docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_cert_file='server.crt'" || return 1
+    run_tls_command "$mode" set_private_key_path docker exec --user postgres "$container" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_key_file='server.key'" || return 1
     printf '%s_tls_configured=true\n' "$mode" >> "$evidence_dir/probes.txt"
   else
     printf '%s_tls_config=not_reached_initial_health_failed\n' "$mode" >> "$evidence_dir/probes.txt"
@@ -268,7 +327,7 @@ probe_topology() {
     record_probe "${mode}_host_protocol_after_tls" pg_isready -h 127.0.0.1 -p "$port" -U postgres -d postgres -t 3
     docker port "$container" 5432/tcp > "$evidence_dir/${mode}-docker-port-after-tls.txt" 2>&1 || :
     record_expected "${mode}_docker_port_after_tls" "127.0.0.1:$port" cat "$evidence_dir/${mode}-docker-port-after-tls.txt"
-    record_expected "${mode}_tmpfs_without_docker_volume_after_tls" "$expected_storage" docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container"
+    record_data_storage "$mode" "$container" after_tls
     if output=$(timeout 10s psql "host=localhost hostaddr=127.0.0.1 port=$port dbname=postgres user=postgres sslmode=verify-full sslrootcert=$private_tmp/test-ca.crt" \
         --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only \
         --command="SELECT CASE WHEN ssl THEN 'TLS_VERIFY_FULL=true' ELSE 'TLS_VERIFY_FULL=false' END FROM pg_stat_ssl WHERE pid=pg_backend_pid()" \
@@ -293,12 +352,14 @@ probe_topology() {
       bridge_container_running_before_tls bridge_postgres_pid1_before_tls bridge_postgres_unix_socket_before_tls \
       bridge_postgres_internal_ipv4_before_tls bridge_network_driver_before_tls bridge_network_internal_before_tls \
       bridge_container_network_before_tls bridge_loopback_host_port_binding_before_tls bridge_host_tcp_before_tls \
-      bridge_host_protocol_before_tls bridge_docker_port_before_tls bridge_tmpfs_without_docker_volume_before_tls \
+      bridge_host_protocol_before_tls bridge_docker_port_before_tls bridge_tmpfs_configured_before_tls \
+      bridge_tmpfs_mounted_before_tls bridge_no_persistent_data_mount_before_tls \
       bridge_server_settings_before-tls bridge_container_running_after_tls bridge_postgres_pid1_after_tls \
       bridge_postgres_unix_socket_after_tls bridge_postgres_internal_ipv4_after_tls bridge_network_driver_after_tls \
       bridge_network_internal_after_tls bridge_container_network_after_tls bridge_loopback_host_port_binding_after_tls \
       bridge_host_tcp_after_tls bridge_host_protocol_after_tls bridge_docker_port_after_tls \
-      bridge_tmpfs_without_docker_volume_after_tls bridge_server_settings_after-tls bridge_tls_verify_full_query; do
+      bridge_tmpfs_configured_after_tls bridge_tmpfs_mounted_after_tls bridge_no_persistent_data_mount_after_tls \
+      bridge_server_settings_after-tls bridge_tls_verify_full_query; do
       grep -qx "$required_probe=0" "$evidence_dir/probes.txt" || return 1
     done
   fi
