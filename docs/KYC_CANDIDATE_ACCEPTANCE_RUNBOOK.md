@@ -397,23 +397,20 @@ were **not run** for this PR.
    auth bypass or use real accounts. Candidate registration/Human Verification
    configuration and synthetic mail/access requirements must be checked before
    account creation; do not assume production settings carry over.
-6. Run the migrator only after a separately reviewed candidate database role
-   procedure has established and checked the two candidate database roles. The
-   job is manual and has no retries. Record its immutable image digest, output
-   exit status, migration ledger count, and final grants without recording a
-   connection string or user row.
-   The read-only `inspect.sql` ledger report must use the candidate migrator
-   login with its versioned connection's startup option
-   `options=-c role=scrolith_kyc_acceptance_migrator`, so the NOLOGIN migrator
-   group owns and can read `_prisma_migrations`. The runtime login is
-   intentionally denied access to that ledger; do not add a runtime grant to
-   make inspection succeed. Keep the connection TLS-verified with the
-   canonical PostgreSQL hostname. `inspect.sql` briefly switches to the
-   authenticated login to inspect its own `pg_stat_ssl` row, then restores the
-   NOLOGIN migrator group before reading the catalog. Its TLS assertion proves
-   encryption for that session; it does not prove the client validated the
-   server certificate or hostname. The candidate connection must still pass
-   `verify-full` with the approved CA before SQL is run.
+6. Keep the migrator job limited to its Prisma migration entrypoint; it is not
+   an arbitrary SQL runner. The catalog report uses the separate candidate
+   inspector login and the private manual job described in
+   `docs/KYC_CANDIDATE_DATABASE_INSPECTOR.md`. The inspector has only database
+   `CONNECT`, schema `USAGE`, and column-scoped `SELECT` on
+   `_prisma_migrations.migration_name`, `finished_at`, and `rolled_back_at`.
+   It has no access to application tables, the migration `logs` column, or
+   write/schema privileges. The runtime login remains denied migration-ledger
+   access. The job is disabled by default and must not be deployed or started
+   until its identity, secret reference, repository-scoped image pull, private
+   connectivity, and owner cost approvals are verified. Use the canonical
+   PostgreSQL hostname with client-side `sslmode=verify-full` and the approved
+   CA. The SQL `pg_stat_ssl` check proves encryption only; it does not prove
+   certificate-chain or hostname validation.
 7. Confirm API `/api/health` and `/api/readyz`, frontend route readiness, and
    bridge `/startupz`, `/readyz`, and `/healthz`. Verify the scanner server
    certificate chain, hostname, client certificate rejection/acceptance, that
