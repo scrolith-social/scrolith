@@ -18,6 +18,7 @@ runner_temp=${RUNNER_TEMP:-/tmp}
 private_tmp=$(mktemp -d "$runner_temp/pg-network-diagnostic.XXXXXX")
 case "$private_tmp" in "$runner_temp"/pg-network-diagnostic.*) ;; *) echo 'Temporary certificate directory escaped runner temp.' >&2; exit 2 ;; esac
 chmod 700 "$private_tmp"
+umask 077
 containers=()
 networks=()
 cleanup_failed=0
@@ -184,14 +185,37 @@ record_data_storage() {
   return 0
 }
 
+classify_safe_command_failure() {
+  local error_file=$1
+  if grep -Eqi 'operation not permitted|permission denied' "$error_file"; then
+    printf 'permission_denied\n'
+  elif grep -Eqi 'no such file or directory|cannot stat' "$error_file"; then
+    printf 'target_missing\n'
+  elif grep -Eqi 'invalid user|unknown user|unknown group|invalid group' "$error_file"; then
+    printf 'identity_missing\n'
+  elif grep -Eqi 'read-only file system' "$error_file"; then
+    printf 'read_only_filesystem\n'
+  elif grep -Eqi 'no space left on device' "$error_file"; then
+    printf 'storage_exhausted\n'
+  else
+    printf 'unclassified\n'
+  fi
+}
+
 run_tls_command() {
-  local mode=$1 category=$2 rc=0
+  local mode=$1 category=$2 rc=0 error_file failure_class
   shift 2
-  if timeout 10s "$@" >/dev/null 2>&1; then
+  error_file="$private_tmp/${mode}-${category}.stderr"
+  : > "$error_file"
+  chmod 600 "$error_file"
+  if timeout 10s "$@" >/dev/null 2>"$error_file"; then
+    rm -f -- "$error_file"
     printf '%s_tls_%s=passed\n' "$mode" "$category" >> "$evidence_dir/probes.txt"
   else
     rc=$?
-    printf '%s_tls_%s=failed_exit_%s\n' "$mode" "$category" "$rc" >> "$evidence_dir/probes.txt"
+    failure_class=$(classify_safe_command_failure "$error_file")
+    rm -f -- "$error_file"
+    printf '%s_tls_%s=failed_exit_%s_class_%s\n' "$mode" "$category" "$rc" "$failure_class" >> "$evidence_dir/probes.txt"
     return 1
   fi
 }

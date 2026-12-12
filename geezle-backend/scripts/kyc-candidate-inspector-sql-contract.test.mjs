@@ -237,6 +237,15 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.doesNotMatch(networkDiagnostic, /grep -q '\^tmpfs@\/var\/lib\/postgresql\/data;'/,
     'Docker .Mounts must not be treated as the source of tmpfs configuration');
   assert.match(networkDiagnostic, /run_tls_command\(\)[\s\S]*failed_exit_%s/);
+  assert.match(networkDiagnostic, /classify_safe_command_failure\(\)[\s\S]*permission_denied[\s\S]*target_missing[\s\S]*identity_missing[\s\S]*read_only_filesystem[\s\S]*storage_exhausted[\s\S]*unclassified/);
+  const tlsCommandBody = networkDiagnostic.match(/run_tls_command\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(tlsCommandBody, 'TLS command wrapper must remain explicit and reviewable');
+  assert.match(tlsCommandBody, /error_file="\$private_tmp\/\$\{mode\}-\$\{category\}\.stderr"/);
+  assert.match(tlsCommandBody, /timeout 10s "\$@" >\/dev\/null 2>"\$error_file"/);
+  assert.match(tlsCommandBody, /classify_safe_command_failure "\$error_file"/);
+  assert.match(tlsCommandBody, /rm -f -- "\$error_file"[\s\S]*failed_exit_%s_class_%s/);
+  assert.doesNotMatch(tlsCommandBody, /cat "\$error_file"|cp .*error_file|tee .*error_file/,
+    'raw TLS command errors must not enter CI logs or uploaded evidence');
   for (const category of [
     'certificate_copy', 'private_key_copy', 'file_ownership', 'certificate_permissions',
     'private_key_permissions', 'enable_ssl', 'set_certificate_path', 'set_private_key_path'
