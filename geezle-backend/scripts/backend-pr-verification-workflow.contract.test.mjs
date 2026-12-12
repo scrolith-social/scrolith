@@ -37,6 +37,38 @@ test('workflow stays credential-free and runs the full disposable backend valida
   assert.match(workflow, /contract_test="\$GITHUB_WORKSPACE\/geezle-backend\/scripts\/backend-pr-verification-workflow\.contract\.test\.mjs"/);
 });
 
+test('PG17 role-test artifact uploads only the sanitized summary on success or failure', () => {
+  const upload = workflow.match(
+    /^      - name: Upload sanitized PostgreSQL 17 role-test summary\r?\n([\s\S]*?)(?=^      - name: |^    [a-z])/m
+  )?.[1];
+  assert.ok(upload, 'the PG17 role summary upload must be present');
+  assert.match(upload, /^        if: always\(\)\s*$/m);
+  assert.match(upload, /actions\/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882/);
+  assert.match(upload, /pg17-role-validation-summary-\*\.json/);
+  assert.doesNotMatch(upload, /pg17-role-validation-\*\.log|pg17-role-validation-\*\.json/,
+    'detailed runner logs and the internal summary are not uploaded');
+  assert.match(upload, /retention-days: 14/);
+  assert.doesNotMatch(workflow, /id-token:\s*write|secrets\./);
+});
+
+test('dependency remediation runs standard Node 22 installation, full audits, and cross-platform checks', () => {
+  const job = workflow.match(/^  dependency-remediation-compatibility:\r?\n([\s\S]*)$/m)?.[1] ?? '';
+  assert.notEqual(job, '', 'the exact-PR compatibility job must exist');
+  assert.match(job, /matrix:\r?\n\s+os: \[ubuntu-24\.04, windows-2022\]/);
+  assert.match(job, /node-version: '22\.18\.0'/);
+  assert.match(job, /npm ci[^\r\n]*--no-audit --no-fund/);
+  assert.doesNotMatch(job, /npm ci[^\r\n]*--ignore-scripts/);
+  assert.match(job, /npm run prisma:generate/);
+  assert.match(job, /npm audit --registry=https:\/\/registry\.npmjs\.org --audit-level=low/);
+  assert.match(job, /npm audit --registry=https:\/\/registry\.npmjs\.org --omit=dev --audit-level=low/);
+  assert.match(job, /npm ls --all glob jest ts-jest tsx test-exclude minimatch/);
+  assert.match(job, /npm explain glob[\s\S]*npm explain tsx[\s\S]*npm explain test-exclude/);
+  assert.match(job, /test-exclude-compatibility\.test\.mjs/);
+  assert.match(job, /tsx-watch-lifecycle\.test\.mjs/);
+  assert.match(job, /safeObjectKey\.test\.ts src\/utils\/security\/requiredSecret\.test\.ts/);
+  assert.doesNotMatch(job, /secrets\.|id-token:\s*write|az login|docker push|publish_images/);
+});
+
 test('candidate Bicep templates compile from the repository root', () => {
   const bicepStep = workflow.match(
     /^      - name: Compile candidate KYC Bicep templates\r?\n([\s\S]*?)(?=^      - name: |^    [a-z])/m

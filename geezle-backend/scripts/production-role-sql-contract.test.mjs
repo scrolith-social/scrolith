@@ -302,9 +302,20 @@ test('PG17 runtime-role harness executes both guarded Profile and financial-hist
   assert.match(postgresHarness, /STRIPE_WEBHOOK_SECRET:\s*`whsec_local_synthetic_\$\{randomBytes\(32\)/,
     'signed webhook coverage uses only an ephemeral synthetic test secret');
   assert.match(postgresHarness, /authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime/);
+  assert.match(postgresHarness, /profileRuntimeCounts\.testCount, 2/);
+  assert.match(postgresHarness, /profileRuntimeCounts\.passed, 2/);
   assert.match(postgresHarness, /financialHistoryCounts\.passed, 9/);
-  assert.match(postgresHarness, /financialHistoryCounts\.skipped \?\? 0, 0/);
-  assert.match(postgresHarness, /financialHistoryCounts\.total, 9/);
+  assert.match(postgresHarness, /financialHistoryCounts\.testCount, 9/);
+  assert.match(postgresHarness, /assert\.equal\(counts\.skipped \?\? 0, 0/);
+  assert.match(postgresHarness, /assert\.equal\(counts\.pending \?\? 0, 0/);
+  const safeProjection = postgresHarness.match(/const safeSummary = \{([\s\S]*?)\n    \};\n    await writeFile\(safeSummaryPath/)?.[1] ?? '';
+  assert.notEqual(safeProjection, '', 'a distinct uploadable summary projection must be constructed');
+  assert.doesNotMatch(safeProjection, /logLines|containerName|hostPort|DATABASE_URL|JWT_SECRET/,
+    'the uploadable summary excludes raw command output and connection/auth details');
+  assert.match(postgresHarness, /safeSummaryPath/);
+  assert.match(postgresHarness, /guardedHttpSuites: resultSummary\.guardedHttpSuites \?\? \{\}/);
+  assert.match(postgresHarness, /status: validationComplete && !resultSummary\.cleanupFailure \? 'passed' : 'incomplete'/);
+  assert.match(postgresHarness, /pg17-role-validation-summary-\$\{runId\}\.json/);
 });
 
 test('existing-database inspection is read-only and reports only role, marker, ownership, and ACL metadata', async () => {
