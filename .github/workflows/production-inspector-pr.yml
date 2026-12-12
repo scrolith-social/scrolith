@@ -283,13 +283,21 @@ jobs:
             sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < "$RUNNER_TEMP/inspector-pg17-tls/server.key"
           docker exec --user root "$container_name" sed -i '1i hostssl all scrolith_kyc_acceptance_inspector_login 0.0.0.0/0 scram-sha-256' /var/lib/postgresql/data/pg_hba.conf
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="ALTER SYSTEM SET ssl = 'on'; ALTER SYSTEM SET ssl_cert_file = 'server.crt'; ALTER SYSTEM SET ssl_key_file = 'server.key';"
+            --command="ALTER SYSTEM SET ssl = 'on'"
+          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="ALTER SYSTEM SET ssl_cert_file = 'server.crt'"
+          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="ALTER SYSTEM SET ssl_key_file = 'server.key'"
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT count(*)=3 AND bool_and(applied) AND bool_and(error IS NULL) FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file')" \
             | grep -qx t
-          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="SELECT setting || '|' || pending_restart FROM pg_settings WHERE name='ssl'" \
-            | grep -qx 'off|t'
+          pre_restart_ssl_state="$(docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT setting || '|' || context || '|' || pending_restart FROM pg_settings WHERE name='ssl'")"
+          printf '%s\n' "$pre_restart_ssl_state" | grep -qx 'off|sighup|f'
+          IFS='|' read -r pre_restart_ssl_setting pre_restart_ssl_context pre_restart_ssl_pending_restart <<< "$pre_restart_ssl_state"
+          printf 'ssl_setting=%s\nssl_context=%s\nssl_pending_restart=%s\n' \
+            "$pre_restart_ssl_setting" "$pre_restart_ssl_context" "$pre_restart_ssl_pending_restart" \
+            > "$EVIDENCE_DIR/postgres-tls-pre-restart-state.txt"
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT pg_postmaster_start_time()" > "$RUNNER_TEMP/inspector-pg17-postmaster-start-before.txt"
           docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-container-start-before.txt"
@@ -300,7 +308,7 @@ jobs:
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT count(*)=0 FROM pg_hba_file_rules WHERE error IS NOT NULL" \
             | grep -qx t
-          printf 'tls_configuration_pending_restart=true\n' > "$EVIDENCE_DIR/postgres-tls-startup-check.txt"
+          printf 'tls_pre_restart_configuration_verified=true\n' > "$EVIDENCE_DIR/postgres-tls-startup-check.txt"
           timeout 20s docker restart "$container_name" > /dev/null
           for attempt in $(seq 1 90); do
             state="$(docker inspect --format '{{.State.Health.Status}}' "$container_name" 2>/dev/null || true)"
