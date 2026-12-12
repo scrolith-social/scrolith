@@ -1,5 +1,11 @@
 \set ON_ERROR_STOP on
+\if :{?inspector_valid_until}
+\else
+  \echo ERROR: inspector_valid_until is required and must be between five minutes and two hours from now
+  \quit 3
+\endif
 BEGIN;
+SET LOCAL statement_timeout = '30s';
 SET LOCAL lock_timeout = '5s';
 
 DO $guard$
@@ -33,7 +39,7 @@ BEGIN
   IF group_oid IS NULL OR login_oid IS NULL OR ledger_oid IS NULL THEN
     RAISE EXCEPTION 'candidate inspector roles or migration ledger are missing';
   END IF;
-  IF (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit
+  IF (SELECT rolcanlogin OR rolconnlimit <> 1 OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit
       FROM pg_catalog.pg_roles WHERE oid = group_oid)
      OR (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
          FROM pg_catalog.pg_roles WHERE oid = login_oid) THEN
@@ -137,15 +143,26 @@ BEGIN
 END
 $guard$;
 
+SELECT CASE WHEN :'inspector_valid_until'::timestamptz >= clock_timestamp() + interval '5 minutes'
+                  AND :'inspector_valid_until'::timestamptz <= clock_timestamp() + interval '2 hours'
+            THEN true ELSE false END AS inspector_validity_is_bounded \gset
+\if :inspector_validity_is_bounded
+\else
+  \echo ERROR: inspector_valid_until is outside the approved five-minute to two-hour window
+  ROLLBACK;
+  \quit 3
+\endif
+
 -- The password or identity credential must already be provisioned through a
 -- separately approved secret/authentication path. This script never handles it.
-ALTER ROLE scrolith_kyc_acceptance_inspector_login LOGIN;
+ALTER ROLE scrolith_kyc_acceptance_inspector_login LOGIN CONNECTION LIMIT 1 VALID UNTIL :'inspector_valid_until';
 
 DO $assertions$
 BEGIN
-  IF NOT (SELECT rolcanlogin FROM pg_catalog.pg_roles
+  IF NOT (SELECT rolcanlogin AND rolconnlimit = 1 AND rolvaliduntil > clock_timestamp()
+                  AND rolvaliduntil <= clock_timestamp() + interval '2 hours'
           WHERE rolname = 'scrolith_kyc_acceptance_inspector_login') THEN
-    RAISE EXCEPTION 'candidate inspector login did not enable';
+    RAISE EXCEPTION 'candidate inspector login did not enable with bounded connection and authentication expiry';
   END IF;
 END
 $assertions$;

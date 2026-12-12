@@ -1,4 +1,7 @@
 \set ON_ERROR_STOP on
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '30s';
+SET LOCAL lock_timeout = '5s';
 
 -- Read-only catalog inspection. Never select application rows or secret data.
 DO $guard$
@@ -37,6 +40,7 @@ SELECT current_database() AS database_name,
        current_user AS inspection_role,
        current_setting('server_version') AS postgres_version,
        :'kyc_tls_active'::boolean AS tls_active;
+SELECT 'transaction_read_only|' || current_setting('transaction_read_only');
 
 -- Role attributes only; do not query pg_authid or password verifiers.
 SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
@@ -138,3 +142,4 @@ SELECT 'migration_ledger' AS report,
        NULL::bigint AS unfinished_rows,
        NULL::bigint AS rolled_back_rows;
 \endif
+COMMIT;

@@ -73,13 +73,16 @@ jobs:
           node --check geezle-backend/scripts/kyc-candidate-inspector-postgres17.test.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs
+          node --check geezle-backend/scripts/sanitize-trivy-report.mjs
+          node --check geezle-backend/scripts/sanitize-trivy-report.test.mjs
           node --test --test-reporter=spec \
             geezle-backend/scripts/production-inspector-sql-contract.test.mjs \
             geezle-backend/scripts/production-inspector-runner.test.mjs \
             geezle-backend/scripts/production-inspector-release-workflow.test.mjs \
             geezle-backend/scripts/production-language-preferences-operator.test.mjs \
             geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs \
-            geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs
+            geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs \
+            geezle-backend/scripts/sanitize-trivy-report.test.mjs
           python3 deploy/postgres/test_extract_inspector_oci_layout.py -v
           sh -n deploy/postgres/run-production-inspector.sh
           sh -n deploy/postgres/run-production-language-preferences-change.sh
@@ -100,27 +103,56 @@ jobs:
             --outfile "$EVIDENCE_DIR/kyc-candidate-inspector-job.json" \
             2>&1 | tee "$EVIDENCE_DIR/kyc-candidate-bicep-build.log"
 
-      - name: Prepare disposable PostgreSQL 17 TLS cluster
+      - name: Install PostgreSQL client for bounded host-side probes
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install --yes --no-install-recommends postgresql-client
+          psql --version | tee "$EVIDENCE_DIR/psql-client-version.txt"
+
+      - name: Compare disposable PostgreSQL internal and bridge loopback topologies
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n geezle-backend/scripts/kyc-candidate-inspector-network-diagnostic.sh
+          bash geezle-backend/scripts/kyc-candidate-inspector-network-diagnostic.sh \
+            "$POSTGRES_IMAGE" "$EVIDENCE_DIR/network-comparison"
+
+      - name: Prepare disposable PostgreSQL 17 TLS cluster
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/inspector-pg17-tls"
+          chmod 700 "$RUNNER_TEMP/inspector-pg17-tls"
           openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$RUNNER_TEMP/inspector-pg17-tls/test-ca.key" \
+            -out "$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
+            -days 1 -subj '/CN=Scrolith disposable PostgreSQL test CA' \
+            -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign'
+          openssl req -new -newkey rsa:2048 -nodes \
             -keyout "$RUNNER_TEMP/inspector-pg17-tls/server.key" \
-            -out "$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
-            -days 1 -subj '/CN=localhost' \
-            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-            -addext 'basicConstraints=critical,CA:TRUE'
-          chmod 600 "$RUNNER_TEMP/inspector-pg17-tls/server.key"
-          chmod 644 "$RUNNER_TEMP/inspector-pg17-tls/server.crt"
+            -out "$RUNNER_TEMP/inspector-pg17-tls/server.csr" \
+            -subj '/CN=localhost'
+          cat > "$RUNNER_TEMP/inspector-pg17-tls/server.ext" <<'EOF'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth
+          subjectAltName=DNS:localhost,IP:127.0.0.1
+          EOF
+          openssl x509 -req -in "$RUNNER_TEMP/inspector-pg17-tls/server.csr" \
+            -CA "$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
+            -CAkey "$RUNNER_TEMP/inspector-pg17-tls/test-ca.key" \
+            -CAcreateserial -days 1 -extfile "$RUNNER_TEMP/inspector-pg17-tls/server.ext" \
+            -out "$RUNNER_TEMP/inspector-pg17-tls/server.crt"
+          chmod 600 "$RUNNER_TEMP/inspector-pg17-tls/test-ca.key" "$RUNNER_TEMP/inspector-pg17-tls/server.key"
+          chmod 644 "$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" "$RUNNER_TEMP/inspector-pg17-tls/server.crt"
           container_name="scrolith-inspector-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           network_name="scrolith-inspector-net-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           printf '%s\n' "$container_name" > "$RUNNER_TEMP/inspector-pg17-container-name"
           printf '%s\n' "$network_name" > "$RUNNER_TEMP/inspector-pg17-network-name"
           docker network create \
-            --internal \
             --label com.scrolith.task=kyc-candidate-inspector-pg17 \
             --label "com.scrolith.workflow-run=$GITHUB_RUN_ID" \
             --label "com.scrolith.workflow-attempt=$GITHUB_RUN_ATTEMPT" \
@@ -132,16 +164,87 @@ jobs:
             --label "com.scrolith.workflow-attempt=$GITHUB_RUN_ATTEMPT" \
             --network "$network_name" \
             --publish 127.0.0.1:55432:5432 \
+            --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=1g,mode=0700 \
             --env POSTGRES_USER=postgres \
             --env POSTGRES_DB=postgres \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
             --health-cmd='pg_isready -U postgres -d postgres' \
             --health-interval=2s --health-timeout=3s --health-retries=40 \
             "$POSTGRES_IMAGE" > "$EVIDENCE_DIR/postgres-container-id.txt"
+          docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name" \
+            > "$RUNNER_TEMP/inspector-pg17-anonymous-volume-names"
+          capture_postgres_phase() {
+            phase="$1"
+            probes="$EVIDENCE_DIR/postgres-${phase}-probes.txt"
+            : > "$probes"
+            probe() {
+              label="$1"; shift
+              if timeout 10s "$@" >/dev/null 2>&1; then rc=0; else rc=$?; fi
+              printf '%s=%s\n' "$label" "$rc" >> "$probes"
+            }
+            probe_expected() {
+              label="$1"; expected="$2"; shift 2
+              actual=""
+              if actual="$(timeout 10s "$@" 2>/dev/null)"; then
+                if [ "$actual" = "$expected" ]; then rc=0; else rc=1; fi
+              else
+                rc=$?
+              fi
+              printf '%s=%s\n' "$label" "$rc" >> "$probes"
+            }
+            docker inspect --format '{"status":"{{.State.Status}}","running":{{.State.Running}},"exitCode":{{.State.ExitCode}},"health":"{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}","startedAt":"{{.State.StartedAt}}","restartCount":{{.RestartCount}},"hostPortBindings":{{json .HostConfig.PortBindings}},"publishedPorts":{{json .NetworkSettings.Ports}},"mountTypes":"{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}","networks":"{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}};{{end}}"}' "$container_name" > "$EVIDENCE_DIR/postgres-${phase}-container.json" 2>/dev/null || printf '{"inspection":"unavailable"}\n' > "$EVIDENCE_DIR/postgres-${phase}-container.json"
+            network_list="$RUNNER_TEMP/inspector-pg17-${phase}-networks"
+            network_json="$EVIDENCE_DIR/postgres-${phase}-network.json"
+            : > "$network_json"
+            docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$container_name" > "$network_list" 2>/dev/null || :
+            while IFS= read -r network; do
+              [ -n "$network" ] || continue
+              case "$network" in "scrolith-inspector-net-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}") ;; *) printf 'unexpected-network-name\n' >> "$network_json"; continue ;; esac
+              docker network inspect --format '{"id":"{{.Id}}","name":"{{.Name}}","driver":"{{.Driver}}","internal":{{.Internal}},"subnets":"{{range .IPAM.Config}}{{.Subnet}};{{end}}"}' "$network" >> "$network_json" 2>/dev/null || :
+            done < "$network_list"
+            probe_expected container_running true docker inspect --format '{{.State.Running}}' "$container_name"
+            probe_expected postgres_process postgres docker exec "$container_name" sh -c 'cat /proc/1/comm'
+            probe postgres_unix_socket docker exec "$container_name" pg_isready -U postgres -d postgres -t 3
+            probe postgres_internal_ipv4 docker exec "$container_name" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres -t 3
+            probe_expected network_driver bridge docker network inspect --format '{{.Driver}}' "$network_name"
+            probe_expected network_internal false docker network inspect --format '{{.Internal}}' "$network_name"
+            probe_expected container_network "$network_name" docker inspect --format '{{range $name, $endpoint := .NetworkSettings.Networks}}{{$name}}{{end}}' "$container_name"
+            probe_expected loopback_host_port_binding 127.0.0.1:55432 docker inspect --format '{{with index .HostConfig.PortBindings "5432/tcp"}}{{(index . 0).HostIp}}:{{(index . 0).HostPort}}{{end}}' "$container_name"
+            probe_expected docker_port_mapping 127.0.0.1:55432 docker port "$container_name" 5432/tcp
+            probe_expected postgres_data_tmpfs_mount 'tmpfs@/var/lib/postgresql/data;' docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name"
+            probe host_ipv4_tcp timeout 5s bash -c 'exec 3<>/dev/tcp/127.0.0.1/55432'
+            probe host_postgres_protocol_ready pg_isready -h 127.0.0.1 -p 55432 -U postgres -d postgres -t 3
+            expected_ssl=off
+            case "$phase" in after-tls*) expected_ssl=on ;; esac
+            probe_expected server_settings "*|5432|$expected_ssl" docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --dbname=postgres --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl')"
+            docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --dbname=postgres --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl') || '|' || current_setting('ssl_cert_file') || '|' || current_setting('ssl_key_file')" > "$EVIDENCE_DIR/postgres-listen-config-$phase.txt" 2>/dev/null || printf 'unavailable\n' > "$EVIDENCE_DIR/postgres-listen-config-$phase.txt"
+            case "$phase" in
+              after-tls*)
+                probe_expected host_tls_verify_full TLS_VERIFY_FULL=true psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only --command="SELECT CASE WHEN ssl THEN 'TLS_VERIFY_FULL=true' ELSE 'TLS_VERIFY_FULL=false' END FROM pg_stat_ssl WHERE pid=pg_backend_pid()"
+                ;;
+            esac
+            cat "$probes"
+          }
+          assert_postgres_phase() {
+            phase="$1"
+            probes="$EVIDENCE_DIR/postgres-${phase}-probes.txt"
+            expected_count=13
+            case "$phase" in after-tls*) expected_count=14 ;; esac
+            actual_count="$(wc -l < "$probes" | tr -d ' ')"
+            if [ "$actual_count" -ne "$expected_count" ]; then
+              echo "PostgreSQL ${phase} probe set is incomplete; expected ${expected_count}, observed ${actual_count}." >&2
+              return 1
+            fi
+            if ! awk -F= 'NF != 2 || $2 !~ /^0$/ { failed = 1 } END { exit failed }' "$probes"; then
+              echo "A required PostgreSQL connectivity probe failed in phase ${phase}; see the allowlisted per-probe status artifact." >&2
+              return 1
+            fi
+          }
           for attempt in $(seq 1 90); do
             state="$(docker inspect --format '{{.State.Health.Status}}' "$container_name" 2>/dev/null || true)"
             if [ "$state" = healthy ]; then break; fi
             if [ "$attempt" -eq 90 ]; then
+              capture_postgres_phase before-tls-health-timeout
               docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
               node geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs \
                 "$RUNNER_TEMP/inspector-pg17-startup.log" > "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
@@ -151,6 +254,16 @@ jobs:
             fi
             sleep 2
           done
+          capture_postgres_phase before-tls-ready
+          assert_postgres_phase before-tls-ready
+          openssl x509 -in "$RUNNER_TEMP/inspector-pg17-tls/server.crt" -noout -dates -ext subjectAltName -ext extendedKeyUsage > "$EVIDENCE_DIR/postgres-server-certificate-identity.txt"
+          openssl x509 -in "$RUNNER_TEMP/inspector-pg17-tls/server.crt" -noout -checkhost localhost >/dev/null
+          openssl x509 -in "$RUNNER_TEMP/inspector-pg17-tls/server.crt" -noout -checkip 127.0.0.1 >/dev/null
+          openssl verify -CAfile "$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" "$RUNNER_TEMP/inspector-pg17-tls/server.crt" > "$EVIDENCE_DIR/postgres-server-certificate-trust.txt"
+          openssl x509 -in "$RUNNER_TEMP/inspector-pg17-tls/server.crt" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum | awk '{print $1}' > "$RUNNER_TEMP/inspector-pg17-tls/cert-public-key.sha256"
+          openssl pkey -in "$RUNNER_TEMP/inspector-pg17-tls/server.key" -pubout -outform DER | sha256sum | awk '{print $1}' > "$RUNNER_TEMP/inspector-pg17-tls/key-public-key.sha256"
+          cmp -s "$RUNNER_TEMP/inspector-pg17-tls/cert-public-key.sha256" "$RUNNER_TEMP/inspector-pg17-tls/key-public-key.sha256"
+          printf 'certificate_san=localhost,127.0.0.1\ncertificate_eku=serverAuth\ncertificate_trust=verified\ncertificate_key_match=true\n' > "$EVIDENCE_DIR/postgres-server-certificate-checks.txt"
           docker cp "$RUNNER_TEMP/inspector-pg17-tls/server.crt" "$container_name:/var/lib/postgresql/data/server.crt"
           docker cp "$RUNNER_TEMP/inspector-pg17-tls/server.key" "$container_name:/var/lib/postgresql/data/server.key"
           docker exec --user root "$container_name" chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key
@@ -161,10 +274,21 @@ jobs:
             --command="ALTER SYSTEM SET ssl_cert_file = 'server.crt'"
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="ALTER SYSTEM SET ssl_key_file = 'server.key'"
+          docker exec --user root "$container_name" sed -i '1i hostssl all scrolith_kyc_acceptance_inspector_login 0.0.0.0/0 scram-sha-256' /var/lib/postgresql/data/pg_hba.conf
+          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="ALTER SYSTEM SET password_encryption = 'scram-sha-256'"
+          docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT pg_reload_conf()"
+          docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
+            --command="SELECT count(*)=0 FROM pg_hba_file_rules WHERE error IS NOT NULL" \
+            | grep -qx t
+          docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt"
           docker restart "$container_name" > /dev/null
           for attempt in $(seq 1 90); do
-            if pg_isready --host 127.0.0.1 --port 55432 --username postgres --dbname postgres >/dev/null 2>&1; then break; fi
+            state="$(docker inspect --format '{{.State.Health.Status}}' "$container_name" 2>/dev/null || true)"
+            if [ "$state" = healthy ]; then break; fi
             if [ "$attempt" -eq 90 ]; then
+              capture_postgres_phase after-tls-health-timeout
               docker logs "$container_name" > "$RUNNER_TEMP/inspector-pg17-startup.log" 2>&1 || true
               node geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs \
                 "$RUNNER_TEMP/inspector-pg17-startup.log" > "$EVIDENCE_DIR/postgres-container-startup-diagnostic.json"
@@ -174,12 +298,33 @@ jobs:
             fi
             sleep 2
           done
-          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
+          capture_postgres_phase after-tls-ready
+          assert_postgres_phase after-tls-ready
+          docker inspect --format '{{.State.StartedAt}}' "$container_name" > "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"
+          if cmp -s "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt" "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"; then
+            echo 'PostgreSQL container start time did not change after the TLS restart.' >&2
+            exit 1
+          fi
+          printf 'postgres_process_restart_completed=true\n' > "$EVIDENCE_DIR/postgres-tls-restart-check.txt"
+          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only --command="SELECT 'TLS_VERIFY_FULL=' || ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
             | tee "$EVIDENCE_DIR/postgres-tls-check.txt" | grep -qx 'TLS_VERIFY_FULL=true'
-          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/server.crt" \
+          effective_tls_settings="$(psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
+            --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only \
+            --command="SELECT current_setting('listen_addresses') || '|' || current_setting('port') || '|' || current_setting('ssl') || '|' || current_setting('ssl_cert_file') || '|' || current_setting('ssl_key_file')")"
+          printf '%s\n' "$effective_tls_settings" > "$EVIDENCE_DIR/postgres-effective-server-settings.txt"
+          IFS='|' read -r listen_addresses server_port ssl_enabled cert_path key_path <<< "$effective_tls_settings"
+          test -n "$listen_addresses" && test "$server_port" = '5432' && test "$ssl_enabled" = 'on'
+          test "$cert_path" = 'server.crt' && test "$key_path" = 'server.key'
+          docker exec --user postgres "$container_name" stat -c '%U:%G:%a' /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key > "$EVIDENCE_DIR/postgres-server-certificate-file-ownership.txt"
+          printf 'postgres:postgres:644\npostgres:postgres:600\n' | diff - "$EVIDENCE_DIR/postgres-server-certificate-file-ownership.txt"
+          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
             --no-psqlrc --set=ON_ERROR_STOP=1 \
             --command="CREATE ROLE azure_pg_admin NOLOGIN; CREATE ROLE synthetic_inspector_admin LOGIN CREATEDB CREATEROLE NOSUPERUSER NOINHERIT NOREPLICATION NOBYPASSRLS; GRANT azure_pg_admin TO synthetic_inspector_admin WITH ADMIN FALSE, INHERIT FALSE, SET FALSE;"
+          psql "host=localhost hostaddr=127.0.0.1 port=55432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=$RUNNER_TEMP/inspector-pg17-tls/test-ca.crt" \
+            --no-psqlrc --set=ON_ERROR_STOP=1 --no-align --tuples-only \
+            --command="SELECT current_setting('password_encryption')" \
+            | tee "$EVIDENCE_DIR/postgres-password-encryption.txt" | grep -qx 'scram-sha-256'
 
       - name: Run guarded PostgreSQL 17 inspector integration harness
         shell: bash
@@ -193,7 +338,7 @@ jobs:
           PGDATABASE: postgres
           PGUSER: synthetic_inspector_admin
           PGSSLMODE: verify-full
-          PGSSLROOTCERT: ${{ runner.temp }}/inspector-pg17-tls/server.crt
+          PGSSLROOTCERT: ${{ runner.temp }}/inspector-pg17-tls/test-ca.crt
           PGAPPNAME: scrolith-disposable-inspector-pg17-test
           PGCONNECT_TIMEOUT: '5'
         run: |
@@ -224,7 +369,7 @@ jobs:
           PGDATABASE: postgres
           PGUSER: synthetic_inspector_admin
           PGSSLMODE: verify-full
-          PGSSLROOTCERT: ${{ runner.temp }}/inspector-pg17-tls/server.crt
+          PGSSLROOTCERT: ${{ runner.temp }}/inspector-pg17-tls/test-ca.crt
           PGAPPNAME: scrolith-disposable-kyc-inspector-pg17-test
           PGCONNECT_TIMEOUT: '5'
         run: |
@@ -245,6 +390,7 @@ jobs:
 
       - name: Build exact-source inspector OCI image and record provenance
         id: image
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -351,6 +497,7 @@ jobs:
 
       - name: Install verified Trivy 0.76.2 and refresh vulnerability database
         id: trivy
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -374,96 +521,52 @@ jobs:
 
       - name: Scan exact OCI image manifest without suppressions
         id: scan
+        if: ${{ !cancelled() && steps.image.outcome == 'success' && steps.trivy.outcome == 'success' }}
         shell: bash
         env:
           IMAGE_DIGEST: ${{ steps.image.outputs.image_digest }}
           PLATFORM_MANIFEST_DIGEST: ${{ steps.image.outputs.platform_manifest_digest }}
         run: |
           set -euo pipefail
+          set +x
           trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
           oci_archive="$RUNNER_TEMP/scrolith-production-inspector.oci.tar"
           oci_layout="$RUNNER_TEMP/scrolith-production-inspector-oci-layout"
+          raw_dir="$RUNNER_TEMP/production-inspector-trivy-private"
+          mkdir -m 700 -p "$raw_dir"
+          chmod 700 "$raw_dir"
+          raw_report="$raw_dir/report.json"
+          raw_stderr="$raw_dir/stderr.log"
           python3 deploy/postgres/extract-inspector-oci-layout.py \
             "$oci_archive" "$oci_layout" 2>&1 | tee "$EVIDENCE_DIR/oci-layout-extract.log"
-          oci_image="$oci_layout"
-          printf '%q ' "$trivy_bin" image --config= --ignorefile= --secret-config= \
-            --cache-dir "$RUNNER_TEMP/trivy-cache" --input "$oci_image" --platform linux/amd64 \
-            --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
-            --format json --output "$EVIDENCE_DIR/trivy-report.json" --exit-code 1 \
-            > "$EVIDENCE_DIR/trivy-scan-command.txt"
           set +e
           "$trivy_bin" image \
             --config= \
             --ignorefile= \
             --secret-config= \
             --cache-dir "$RUNNER_TEMP/trivy-cache" \
-            --input "$oci_image" \
+            --input "$oci_layout" \
             --platform linux/amd64 \
-            --scanners vuln \
+            --scanners vuln,misconfig,secret \
             --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
             --format json \
-            --output "$EVIDENCE_DIR/trivy-report.json" \
+            --output "$raw_report" \
             --exit-code 1 \
-            2> >(tee "$EVIDENCE_DIR/trivy-scan.stderr.log" >&2)
+            2>"$raw_stderr"
           scan_rc=$?
           set -e
-          python3 - "$EVIDENCE_DIR/trivy-report.json" "$EVIDENCE_DIR" "$IMAGE_DIGEST" "$PLATFORM_MANIFEST_DIGEST" "$TRIVY_VERSION" "$scan_rc" <<'PY'
-          import collections
-          import datetime
-          import json
-          import pathlib
-          import sys
-
-          report_path, out_dir, digest, platform_digest, version, code = sys.argv[1:]
-          report_file = pathlib.Path(report_path)
-          if not report_file.is_file() or report_file.stat().st_size == 0:
-              summary = {
-                  'imageDigest': digest,
-                  'platformManifestDigest': platform_digest,
-                  'scanner': 'Trivy ' + version,
-                  'scanStatus': 'failed-no-raw-report',
-                  'exitCode': int(code),
-                  'findings': [],
-              }
-              (pathlib.Path(out_dir) / 'trivy-summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-              raise SystemExit('Trivy did not produce a raw JSON report')
-          report = json.loads(report_file.read_text(encoding='utf-8'))
-          counts = collections.Counter()
-          findings = []
-          for result in report.get('Results') or []:
-              for vuln in result.get('Vulnerabilities') or []:
-                  severity = vuln.get('Severity', 'UNKNOWN')
-                  counts[severity] += 1
-                  findings.append({
-                      'target': result.get('Target'),
-                      'class': result.get('Class'),
-                      'type': result.get('Type'),
-                      'vulnerabilityID': vuln.get('VulnerabilityID'),
-                      'pkgName': vuln.get('PkgName'),
-                      'installedVersion': vuln.get('InstalledVersion'),
-                      'fixedVersion': vuln.get('FixedVersion'),
-                      'severity': severity,
-                  })
-          summary = {
-              'imageDigest': digest,
-              'platformManifestDigest': platform_digest,
-              'scanner': 'Trivy ' + version,
-              'database': report.get('Metadata', {}),
-              'scanStatus': ('completed-no-findings-at-configured-severities' if int(code) == 0
-                             else ('completed-with-findings-nonzero-exit' if findings
-                                   else 'failed-nonzero-without-findings')),
-              'severityCounts': {level: counts[level] for level in ('UNKNOWN','LOW','MEDIUM','HIGH','CRITICAL')},
-              'findingCount': len(findings),
-              'exitCode': int(code),
-              'noSuppressions': True,
-              'findings': findings,
-              'generatedAtUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-          }
-          (pathlib.Path(out_dir) / 'trivy-summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-          if int(code) != 0 and not findings:
-              raise SystemExit('Trivy exited nonzero without vulnerability findings; classify as scanner failure, not a clean scan')
-          PY
-          printf 'imageDigest=%s\nplatformManifestDigest=%s\nscanner=Trivy %s\nscanExitCode=%s\n' "$IMAGE_DIGEST" "$PLATFORM_MANIFEST_DIGEST" "$TRIVY_VERSION" "$scan_rc" | tee "$EVIDENCE_DIR/scan-result.txt"
+          node geezle-backend/scripts/sanitize-trivy-report.mjs \
+            "$raw_report" "$EVIDENCE_DIR" "$scan_rc" "$TRIVY_VERSION"
+          finding_count="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["findingCount"])' "$EVIDENCE_DIR/trivy-summary.json")"
+          [[ "$finding_count" =~ ^[0-9]+$ ]]
+          if [ "$scan_rc" -eq 0 ] && [ "$finding_count" -ne 0 ]; then scan_rc=1; fi
+          printf '{"imageDigest":"%s","platformManifestDigest":"%s","scanner":"Trivy %s","scanExitCode":%s,"noSuppressions":true}\n' \
+            "$IMAGE_DIGEST" "$PLATFORM_MANIFEST_DIGEST" "$TRIVY_VERSION" "$scan_rc" \
+            > "$EVIDENCE_DIR/scan-result.json"
+          rm -f -- "$raw_report" "$raw_stderr"
+          rmdir -- "$raw_dir"
+          test ! -e "$raw_report" && test ! -e "$raw_stderr" && test ! -e "$raw_dir"
+          cat "$EVIDENCE_DIR/trivy-summary.json"
           echo "scan_exit_code=$scan_rc" >> "$GITHUB_OUTPUT"
           exit "$scan_rc"
 
@@ -534,6 +637,7 @@ jobs:
         run: |
           set -euo pipefail
           name_file="$RUNNER_TEMP/inspector-pg17-container-name"
+          volume_file="$RUNNER_TEMP/inspector-pg17-anonymous-volume-names"
           docker info >/dev/null 2>&1 || { echo 'Docker daemon unavailable; task-resource cleanup cannot be verified.' >&2; exit 1; }
           if [ -f "$name_file" ]; then
             container_name="$(cat "$name_file")"
@@ -548,7 +652,18 @@ jobs:
                     echo 'Refusing cleanup because task ownership labels do not match this workflow run.' >&2
                     exit 1
                   fi
-                  docker rm --force "$container_name"
+                  mount_types="$(docker inspect --format '{{range .Mounts}}{{.Type}}@{{.Destination}};{{end}}' "$container_name")"
+                  case "$mount_types" in
+                    *'tmpfs@/var/lib/postgresql/data;'*) printf 'postgres_data_mount=expected_tmpfs\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt" ;;
+                    *) printf 'postgres_data_mount=unexpected_task_owned_mount_will_be_removed\n' > "$EVIDENCE_DIR/postgres-data-mount-cleanup.txt" ;;
+                  esac
+                  if [[ "$mount_types" == *'volume@'* ]]; then
+                    docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_name" \
+                      > "$volume_file"
+                  else
+                    : > "$volume_file"
+                  fi
+                  docker rm --force --volumes "$container_name"
                   if docker container ls --all --quiet --filter "name=^/${container_name}$" | grep -q .; then
                     echo 'Task-owned PostgreSQL container remains after cleanup.' >&2
                     exit 1
@@ -560,6 +675,22 @@ jobs:
             esac
           else
             printf 'container_removed=not-created\n' > "$EVIDENCE_DIR/postgres-container-cleanup.txt"
+          fi
+          if [ -f "$volume_file" ]; then
+            volume_count=0
+            while IFS= read -r volume_name; do
+              [ -n "$volume_name" ] || continue
+              volume_count=$((volume_count + 1))
+              if docker volume inspect "$volume_name" >/dev/null 2>&1; then
+                printf 'anonymous_volumes_removed=false\nremaining_volume_count=%s\n' "$volume_count" > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
+                echo 'A volume attached to the task-owned PostgreSQL container remains after docker rm --volumes.' >&2
+                exit 1
+              fi
+            done < "$volume_file"
+            printf 'anonymous_volumes_removed=true\nanonymous_volume_count=%s\n' "$volume_count" > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
+            rm -f -- "$volume_file"
+          else
+            printf 'anonymous_volumes_removed=not-created_or_not-observed\n' > "$EVIDENCE_DIR/postgres-attached-volume-cleanup.txt"
           fi
           network_file="$RUNNER_TEMP/inspector-pg17-network-name"
           if [ -f "$network_file" ]; then
@@ -589,12 +720,272 @@ jobs:
             printf 'network_removed=not-created\n' > "$EVIDENCE_DIR/postgres-network-cleanup.txt"
           fi
 
+      - name: Remove task-owned PostgreSQL test CA and leaf key material
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          tls_dir="$RUNNER_TEMP/inspector-pg17-tls"
+          if [ -d "$tls_dir" ]; then
+            test "$tls_dir" = "$RUNNER_TEMP/inspector-pg17-tls"
+            rm -f -- "$tls_dir/server.key" "$tls_dir/server.crt" "$tls_dir/test-ca.key" "$tls_dir/test-ca.crt" \
+              "$tls_dir/server.csr" "$tls_dir/server.ext" "$tls_dir/test-ca.srl" \
+              "$tls_dir/cert-public-key.sha256" "$tls_dir/key-public-key.sha256"
+            if find "$tls_dir" -mindepth 1 -print -quit | grep -q .; then
+              echo 'Private TLS temporary directory contains unexpected files; refusing recursive cleanup.' >&2
+              exit 1
+            fi
+            rmdir -- "$tls_dir"
+            printf 'private_tls_files_removed=true\n' > "$EVIDENCE_DIR/postgres-private-tls-cleanup.txt"
+          else
+            printf 'private_tls_files_removed=already-absent\n' > "$EVIDENCE_DIR/postgres-private-tls-cleanup.txt"
+          fi
+          startup_log="$RUNNER_TEMP/inspector-pg17-startup.log"
+          if [ -f "$startup_log" ]; then
+            test "$startup_log" = "$RUNNER_TEMP/inspector-pg17-startup.log"
+            rm -f -- "$startup_log"
+          fi
+          rm -f -- "$RUNNER_TEMP/inspector-pg17-started-at-before-tls-restart.txt" \
+            "$RUNNER_TEMP/inspector-pg17-started-at-after-tls-restart.txt"
+
       - name: Upload inspector build and scan evidence
         if: always()
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
         with:
           name: production-inspector-evidence-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/production-inspector-evidence
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
+
+  candidate-inspector-image:
+    name: Candidate inspector OCI build and unsuppressed scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TRIVY_VERSION: 0.76.2
+      TRIVY_CHECKSUMS_SHA256: 802e4ac1418ed967cd3c4b901f4f71ca00b7363ede67778665a22d9f13f58c83
+
+    steps:
+      - name: Initialize private candidate image evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/kyc-candidate-inspector-image-evidence"
+          mkdir -m 700 -p "$evidence_dir"
+          printf 'EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
+
+      - name: Check out exact PR source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+
+      - name: Set up Buildx provenance-capable builder
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver: docker-container
+
+      - name: Build candidate inspector image as immutable OCI archive
+        id: build
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          set +x
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SOURCE_SHA"
+          available_kib="$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')"
+          [[ "$available_kib" =~ ^[0-9]+$ ]]
+          test "$available_kib" -ge 8388608
+          printf 'source_commit=%s\nrunner_disk_available_kib=%s\n' "$actual_sha" "$available_kib" > "$EVIDENCE_DIR/build-inputs.txt"
+          docker version --format 'client={{.Client.Version}} server={{.Server.Version}}' | tee "$EVIDENCE_DIR/docker-version.txt"
+          docker buildx version | tee "$EVIDENCE_DIR/buildx-version.txt"
+          docker buildx build \
+            --pull --no-cache \
+            --platform linux/amd64 \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
+            --output "type=oci,dest=$EVIDENCE_DIR/kyc-candidate-inspector.oci.tar" \
+            --file deploy/postgres/kyc-candidate-acceptance/inspector/Dockerfile \
+            . 2>&1 | tee "$EVIDENCE_DIR/candidate-image-build.log"
+          python3 - "$EVIDENCE_DIR/kyc-candidate-inspector.oci.tar" "$EVIDENCE_DIR" "$actual_sha" <<'PY'
+          import hashlib, json, pathlib, re, sys, tarfile
+          archive_path, evidence_path, source_sha = map(pathlib.Path, sys.argv[1:4])
+          evidence = evidence_path
+          metadata = json.loads((evidence / 'build-metadata.json').read_text(encoding='utf-8'))
+          image_digest = metadata.get('containerimage.digest')
+          if not isinstance(image_digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_digest):
+              raise SystemExit('Build metadata has no immutable image digest')
+          with tarfile.open(archive_path, 'r:*') as archive:
+              index_bytes = archive.extractfile('index.json').read()
+              index = json.loads(index_bytes)
+              calculated_index = 'sha256:' + hashlib.sha256(index_bytes).hexdigest()
+              if calculated_index != image_digest:
+                  raise SystemExit('OCI index digest differs from Buildx image digest')
+              candidates, attestations = [], []
+              visited = set()
+              def blob_for(digest):
+                  if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest or ''):
+                      raise SystemExit('OCI archive contains a malformed descriptor digest')
+                  name = 'blobs/sha256/' + digest.split(':', 1)[1]
+                  stream = archive.extractfile(name)
+                  if stream is None:
+                      raise SystemExit('OCI archive descriptor blob is missing')
+                  blob = stream.read()
+                  if 'sha256:' + hashlib.sha256(blob).hexdigest() != digest:
+                      raise SystemExit('OCI archive descriptor content failed SHA-256 verification')
+                  return blob
+              def visit(index_doc, depth=0):
+                  if depth > 4:
+                      raise SystemExit('OCI index nesting exceeds the validation bound')
+                  for desc in index_doc.get('manifests', []):
+                      digest = desc.get('digest')
+                      content = blob_for(digest)
+                      media = desc.get('mediaType', '')
+                      if desc.get('annotations', {}).get('vnd.docker.reference.type') == 'attestation-manifest':
+                          manifest = json.loads(content)
+                          for layer in manifest.get('layers', []):
+                              statement = json.loads(blob_for(layer.get('digest')))
+                              predicate = statement.get('predicateType', '')
+                              if predicate:
+                                  attestations.append({'predicateType': predicate, 'digest': layer.get('digest')})
+                          continue
+                      if media == 'application/vnd.oci.image.index.v1+json':
+                          visit(json.loads(content), depth + 1)
+                          continue
+                      if media in ('application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'):
+                          platform = desc.get('platform') or {}
+                          if (platform.get('os'), platform.get('architecture')) not in ((None, None), ('linux', 'amd64')):
+                              continue
+                          manifest = json.loads(content)
+                          config = json.loads(blob_for(manifest['config']['digest']))
+                          for layer in manifest.get('layers', []):
+                              blob_for(layer['digest'])
+                          candidates.append({'manifestDigest': digest, 'config': config})
+              visit(index)
+              if len(candidates) != 1:
+                  raise SystemExit(f'Expected one linux/amd64 image manifest; found {len(candidates)}')
+              predicate_types = {item['predicateType'] for item in attestations}
+              if not any('provenance' in item.lower() for item in predicate_types):
+                  raise SystemExit('OCI archive contains no Buildx provenance attestation')
+              if not any('spdx' in item.lower() or 'cyclonedx' in item.lower() for item in predicate_types):
+                  raise SystemExit('OCI archive contains no Buildx SBOM attestation')
+              cfg = candidates[0]['config'].get('config') or {}
+              user = cfg.get('User', '')
+              if user != '10001:10001':
+                  raise SystemExit('Candidate inspector image does not use the expected non-root UID/GID')
+              entrypoint = cfg.get('Entrypoint') or []
+              if entrypoint != ['/bin/sh', '/opt/scrolith/run-inspector.sh']:
+                  raise SystemExit('Candidate inspector entrypoint differs from the reviewed wrapper')
+              dockerfile = pathlib.Path('deploy/postgres/kyc-candidate-acceptance/inspector/Dockerfile')
+              base = next((line.split(maxsplit=1)[1] for line in dockerfile.read_text().splitlines() if line.startswith('FROM ')), '')
+              if '@sha256:' not in base:
+                  raise SystemExit('Candidate inspector base image is not digest-pinned')
+              report = {
+                  'sourceCommit': str(source_sha), 'platform': 'linux/amd64',
+                  'imageDigest': image_digest, 'platformManifestDigest': candidates[0]['manifestDigest'],
+                  'ociIndexDigest': calculated_index,
+                  'ociArchiveSha256': hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+                  'runtimeUser': user, 'entrypoint': entrypoint,
+                  'dockerfile': str(dockerfile), 'baseImage': base,
+                  'attestationPredicateTypes': sorted(predicate_types),
+                  'dockerfileSha256': hashlib.sha256(dockerfile.read_bytes()).hexdigest(),
+                  'inspectionSqlSha256': hashlib.sha256(pathlib.Path('deploy/postgres/kyc-candidate-acceptance/inspector/inspect.sql').read_bytes()).hexdigest(),
+                  'wrapperSha256': hashlib.sha256(pathlib.Path('deploy/postgres/kyc-candidate-acceptance/inspector/run-inspector.sh').read_bytes()).hexdigest(),
+              }
+          (evidence / 'image-identity.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+          (evidence / 'build-provenance.json').write_text(json.dumps({
+              'builder': 'GitHub-hosted ubuntu-24.04 / Docker Buildx',
+              'sourceCommit': str(source_sha), 'buildMetadata': metadata,
+              'ociArchiveSha256': report['ociArchiveSha256'],
+              'attestations': report['attestationPredicateTypes'],
+          }, indent=2) + '\n', encoding='utf-8')
+          PY
+
+      - name: Install verified Trivy and refresh vulnerability database
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
+          mkdir -m 700 -p "$trivy_root" "$RUNNER_TEMP/trivy-cache"
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
+            --output "$trivy_root/checksums.txt"
+          printf '%s  %s\n' "$TRIVY_CHECKSUMS_SHA256" "$trivy_root/checksums.txt" | sha256sum --check --status
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output "$trivy_root/trivy.tar.gz"
+          binary_sha="$(awk '$2 == "trivy_'"$TRIVY_VERSION"'_Linux-64bit.tar.gz" {print $1}' "$trivy_root/checksums.txt")"
+          test "${#binary_sha}" -eq 64
+          printf '%s  %s\n' "$binary_sha" "$trivy_root/trivy.tar.gz" | sha256sum --check --status
+          tar -xzf "$trivy_root/trivy.tar.gz" -C "$trivy_root" trivy
+          "$trivy_root/trivy" --version | tee "$EVIDENCE_DIR/trivy-version.txt"
+          "$trivy_root/trivy" image --cache-dir "$RUNNER_TEMP/trivy-cache" --download-db-only \
+            2>&1 | tee "$EVIDENCE_DIR/trivy-db-refresh.log"
+
+      - name: Scan exact candidate OCI artifact and create a secret-safe SBOM/report
+        id: scan-candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          raw_dir="$RUNNER_TEMP/kyc-candidate-inspector-trivy-private"
+          mkdir -m 700 -p "$raw_dir"
+          chmod 700 "$raw_dir"
+          raw_report="$raw_dir/report.json"
+          raw_stderr="$raw_dir/stderr.log"
+          layout="$RUNNER_TEMP/kyc-candidate-inspector-oci-layout"
+          python3 deploy/postgres/extract-inspector-oci-layout.py "$EVIDENCE_DIR/kyc-candidate-inspector.oci.tar" "$layout" \
+            2>&1 | tee "$EVIDENCE_DIR/oci-layout-extract.log"
+          "$trivy_bin" image --cache-dir "$RUNNER_TEMP/trivy-cache" --input "$layout" --platform linux/amd64 \
+            --format cyclonedx --output "$EVIDENCE_DIR/sbom.cdx.json"
+          set +e
+          "$trivy_bin" image --config= --ignorefile= --secret-config= \
+            --cache-dir "$RUNNER_TEMP/trivy-cache" --input "$layout" --platform linux/amd64 \
+            --scanners vuln,misconfig,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json --output "$raw_report" --exit-code 1 2>"$raw_stderr"
+          scan_rc=$?
+          set -e
+          node geezle-backend/scripts/sanitize-trivy-report.mjs \
+            "$raw_report" "$EVIDENCE_DIR" "$scan_rc" "$TRIVY_VERSION"
+          finding_count="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["findingCount"])' "$EVIDENCE_DIR/trivy-summary.json")"
+          [[ "$finding_count" =~ ^[0-9]+$ ]]
+          if [ "$scan_rc" -eq 0 ] && [ "$finding_count" -ne 0 ]; then scan_rc=1; fi
+          python3 - "$EVIDENCE_DIR/image-identity.json" "$EVIDENCE_DIR/scan-result.json" "$scan_rc" <<'PY'
+          import json, os, pathlib, re, sys
+          identity_path, result_path, code = sys.argv[1:]
+          identity = json.loads(pathlib.Path(identity_path).read_text(encoding='utf-8'))
+          digest = identity.get('imageDigest')
+          platform_digest = identity.get('platformManifestDigest')
+          pattern = re.compile(r'^sha256:[0-9a-f]{64}$')
+          if not pattern.fullmatch(digest or '') or not pattern.fullmatch(platform_digest or ''):
+              raise SystemExit('Candidate image identity is incomplete; scan evidence cannot be bound to an immutable digest')
+          pathlib.Path(result_path).write_text(json.dumps({
+              'imageDigest': digest, 'platformManifestDigest': platform_digest,
+              'scanner': 'Trivy ' + os.environ['TRIVY_VERSION'],
+              'scanExitCode': int(code), 'noSuppressions': True,
+          }, indent=2) + '\n', encoding='utf-8')
+          PY
+          rm -f "$raw_report" "$raw_stderr"
+          rmdir "$raw_dir"
+          test ! -e "$raw_report" && test ! -e "$raw_stderr" && test ! -e "$raw_dir"
+          echo "scan_exit_code=$scan_rc" >> "$GITHUB_OUTPUT"
+          exit "$scan_rc"
+
+      - name: Upload candidate inspector OCI, provenance, SBOM, and redacted scan evidence
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: kyc-candidate-inspector-image-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/kyc-candidate-inspector-image-evidence
           if-no-files-found: warn
           retention-days: 30
           compression-level: 0

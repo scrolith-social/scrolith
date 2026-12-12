@@ -31,7 +31,8 @@ SELECT current_database() AS database_name,
        current_user AS effective_operator,
        (SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()) AS tls_active;
 
-SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+SELECT rolname, rolcanlogin, rolconnlimit, rolvaliduntil,
+       rolsuper, rolcreatedb, rolcreaterole,
        rolreplication, rolbypassrls, rolinherit
 FROM pg_catalog.pg_roles
 WHERE rolname IN (

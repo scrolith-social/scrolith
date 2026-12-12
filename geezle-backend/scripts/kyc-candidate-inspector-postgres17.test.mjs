@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -47,6 +48,32 @@ function args(extra) {
   return ['-X', '-w', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate', '-A', '-t', '-q', ...extra];
 }
 
+function pgpassEscape(value) {
+  return String(value).replaceAll('\\', '\\\\').replaceAll(':', '\\:');
+}
+
+async function setScramPassword(psqlPath, roleName, user, db, passfile, adminEnv, steps) {
+  const password = randomBytes(32).toString('base64url');
+  assert.match(password, /^[A-Za-z0-9_-]{40,}$/);
+  const result = spawnSync(psqlPath, args(['-c', `\\password ${roleName}`]), {
+    env: adminEnv,
+    cwd: repoRoot,
+    encoding: 'utf8',
+    input: `${password}\n${password}\n`,
+    timeout: 30000,
+    maxBuffer: 1024 * 1024,
+    windowsHide: true
+  });
+  const exitCode = result.status ?? (result.error ? 124 : 1);
+  const sqlState = (result.stderr ?? '').split(/\r?\n/)
+    .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
+    .find(Boolean)?.[1] ?? null;
+  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState });
+  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${sqlState ? ` (SQLSTATE ${sqlState})` : ' (diagnostic output withheld)'}`);
+  await writeFile(passfile, `${pgpassEscape('localhost')}:${process.env.PGPORT}:${pgpassEscape(db)}:${pgpassEscape(user)}:${password}\n`, { encoding: 'utf8', mode: 0o600 });
+  await chmod(passfile, 0o600);
+}
+
 function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cwd = repoRoot } = {}) {
   const result = spawnSync(psqlPath, args(extra), {
     env, cwd, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024, windowsHide: true
@@ -59,6 +86,15 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
   else assert.equal(exitCode, 0, `${label} failed${sqlState ? ` (SQLSTATE ${sqlState})` : ' (diagnostic output withheld)'}`);
   return result.stdout ?? '';
+}
+
+async function waitForInspectorSession(psqlPath, adminEnv, steps, expectedCount) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const count = runPsql(psqlPath, ['-c', "SELECT count(*)::text FROM pg_catalog.pg_stat_activity WHERE usename='scrolith_kyc_acceptance_inspector_login' AND application_name='scrolith-disposable-kyc-inspector-pg17-test'"], adminEnv, 'observe only the synthetic inspector test session count', { steps }).trim();
+    if (count === String(expectedCount)) return;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  }
+  assert.fail(`expected ${expectedCount} active synthetic inspector session(s)`);
 }
 
 test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls back on disposable TLS PostgreSQL 17', {
@@ -86,7 +122,9 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
   await mkdir(evidenceRoot, { recursive: true });
 
   const tempRoot = await mkdtemp(resolve(os.tmpdir(), 'scrolith-kyc-inspector-pg17-'));
-  const passfile = resolve(tempRoot, 'absent-passfile');
+  const passfile = resolve(tempRoot, 'inspector.pgpass');
+  await writeFile(passfile, '', { encoding: 'utf8', mode: 0o600 });
+  await chmod(passfile, 0o600);
   const steps = [];
   const summary = {
     postgresMajor: 17,
@@ -101,6 +139,8 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
   let inspectorRolesCreated = false;
   let reportOutput = '';
   let testFailure;
+  let activeSession;
+  let activeSessionExit;
   const adminMaintenance = safeEnv('synthetic_inspector_admin', 'postgres', passfile);
   const adminDb = safeEnv('synthetic_inspector_admin', database, passfile);
   const postgresMaintenance = safeEnv('postgres', 'postgres', passfile);
@@ -125,9 +165,18 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'setup.sql')], adminDb, 'create disabled candidate inspector login/group', { steps });
     const disabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolinherit)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector'"], adminMaintenance, 'assert inspector group remains NOLOGIN', { steps }).trim();
     assert.equal(disabled, 'true');
+    await setScramPassword(psqlPath, 'scrolith_kyc_acceptance_inspector_login', 'scrolith_kyc_acceptance_inspector_login', database, passfile, adminDb, steps);
     const inspectorEnv = safeEnv('scrolith_kyc_acceptance_inspector_login', database, passfile);
+    const validUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject inspector connection while login is NOLOGIN', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, '28000');
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement without a bounded validity parameter', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).exitCode, 3);
+    const excessiveValidity = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+    runPsql(psqlPath, ['-v', `inspector_valid_until=${excessiveValidity}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement beyond the two-hour bound', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).exitCode, 3);
+    const stillDisabledAfterValidityFailures = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify invalid validity requests leave inspector disabled', { steps }).trim();
+    assert.equal(stillDisabledAfterValidityFailures, 'true');
 
     const migratorEnv = safeEnv('scrolith_kyc_acceptance_migrator_login', database, passfile, {
       PGOPTIONS: '-c role=scrolith_kyc_acceptance_migrator'
@@ -146,12 +195,22 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     runPsql(psqlPath, ['-c', 'GRANT SELECT (finished_at) ON TABLE public."_prisma_migrations" TO scrolith_kyc_acceptance_inspector'], migratorEnv, 'restore only synthetic partial ACL', { steps });
 
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC-column ACL drift before login enablement', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement while private KYC-column ACL exists', { expectFailure: true, steps });
+    runPsql(psqlPath, ['-v', `inspector_valid_until=${validUntil}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement while private KYC-column ACL exists', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
     const stillNoLogin = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify rejected enablement kept inspector NOLOGIN', { steps }).trim();
     assert.equal(stillNoLogin, 'true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC-column ACL drift', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'enable the inspector login only after the grant is verified', { steps });
+    runPsql(psqlPath, ['-v', `inspector_valid_until=${validUntil}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'enable the inspector login only after the grant is verified with a bounded expiry', { steps });
+    const boundedLogin = runPsql(psqlPath, ['-c', "SELECT rolconnlimit::text || '|' || (rolvaliduntil > now() AND rolvaliduntil <= now() + interval '2 hours')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login connection and authentication limits', { steps }).trim();
+    assert.equal(boundedLogin, '1|true');
+    const wrongPassfile = resolve(tempRoot, 'wrong.pgpass');
+    await writeFile(wrongPassfile, `localhost:${process.env.PGPORT}:${database}:scrolith_kyc_acceptance_inspector_login:${randomBytes(32).toString('base64url')}\n`, { encoding: 'utf8', mode: 0o600 });
+    await chmod(wrongPassfile, 0o600);
+    runPsql(psqlPath, ['-c', 'SELECT 1'], safeEnv('scrolith_kyc_acceptance_inspector_login', database, wrongPassfile), 'reject an incorrect synthetic SCRAM password', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '28P01');
+    runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'accept the temporary correct synthetic SCRAM password', { steps }).trim();
+    const passwordMethod = runPsql(psqlPath, ['-c', "SELECT current_setting('password_encryption')"], adminMaintenance, 'verify disposable PostgreSQL uses SCRAM password hashing', { steps }).trim();
+    assert.equal(passwordMethod, 'scram-sha-256');
     runPsql(psqlPath, ['-c', 'SELECT logs FROM public."_prisma_migrations" LIMIT 1'], inspectorEnv, 'deny migration log access to inspector', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, '42501');
     runPsql(psqlPath, ['-c', 'SELECT * FROM public."User" LIMIT 1'], inspectorEnv, 'deny table-wide application-row read', { expectFailure: true, steps });
@@ -187,10 +246,34 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     reportOutput = runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'inspect.sql')], inspectorEnv, 'run read-only inspection as dedicated candidate login', { steps });
     assert.match(reportOutput, /scrolith_kyc_acceptance_inspector_login/);
     assert.match(reportOutput, /migration_ledger\|present\|4\|2\|1\|1/);
+    assert.match(reportOutput, /transaction_read_only\|on/);
     assert.doesNotMatch(reportOutput, new RegExp(privateSentinel));
 
+    runPsql(psqlPath, ['-c', "ALTER ROLE scrolith_kyc_acceptance_inspector_login VALID UNTIL 'epoch'"], adminMaintenance, 'expire the synthetic inspector password for the negative authentication case', { steps });
+    runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject an expired synthetic SCRAM password', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '28P01');
+
+    runPsql(psqlPath, ['-c', `ALTER ROLE scrolith_kyc_acceptance_inspector_login VALID UNTIL '${validUntil}'`], adminMaintenance, 'restore only the short-lived synthetic login window for session-disablement coverage', { steps });
+    activeSession = spawn(psqlPath, args(['-c', 'SELECT pg_sleep(10)']), {
+      env: inspectorEnv,
+      cwd: repoRoot,
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    activeSessionExit = new Promise((resolveExit) => activeSession.once('close', resolveExit));
+    await waitForInspectorSession(psqlPath, postgresDb, steps, 1);
+    runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'enforce one-connection limit while an inspector session is active', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '53300');
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'disable-login.sql')], adminDb, 'disable inspector login after bounded synthetic inspection', { steps });
-    const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login remains disabled', { steps }).trim();
+    await waitForInspectorSession(psqlPath, postgresDb, steps, 1);
+    const activeExitCode = await activeSessionExit;
+    activeSession = undefined;
+    steps.push({ label: 'existing bounded inspector session exits without forced termination', exitCode: activeExitCode, expectedFailure: false, sqlState: null });
+    assert.equal(activeExitCode, 0);
+    await waitForInspectorSession(psqlPath, postgresDb, steps, 0);
+    runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject the inspector login after NOLOGIN restoration', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, '28000');
+    const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1 AND rolvaliduntil <= timestamptz '1970-01-01 00:00:01+00')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login is disabled, expired, and connection limited', { steps }).trim();
     assert.equal(loginDisabled, 'true');
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC ACL drift before inspector grant rollback', { steps });
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
@@ -208,6 +291,10 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     summary.result = 'failed';
     testFailure = error;
   } finally {
+    if (activeSession && activeSession.exitCode === null) {
+      activeSession.kill('SIGTERM');
+      await activeSessionExit;
+    }
     // The database is created inside a fresh task-owned CI PostgreSQL
     // container; cleanup targets only this fixed, preflight-absent test DB and
     // six task-specific test roles.

@@ -27,7 +27,7 @@ BEGIN
 END
 $guard$;
 
-ALTER ROLE scrolith_kyc_acceptance_inspector_login NOLOGIN;
+ALTER ROLE scrolith_kyc_acceptance_inspector_login NOLOGIN VALID UNTIL 'epoch';
 COMMIT;
 
 -- NOLOGIN prevents new connections but does not terminate existing sessions.
