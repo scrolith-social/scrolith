@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - backend/main
+      - codex/image-upload-persistence-20261201
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -67,7 +68,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
           submodules: true
+
+      - name: Checkout base workflow contract for exact-source CI
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .workflow-contract-base
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
 
       - name: Set up Node.js 22.18.0
         uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
@@ -76,11 +87,27 @@ jobs:
           cache: npm
           cache-dependency-path: geezle-backend/package-lock.json
 
+      - name: Verify backend PR workflow contract
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract_test="$GITHUB_WORKSPACE/.workflow-contract-base/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
+          if [[ ! -f "$contract_test" ]]; then
+            contract_test="$GITHUB_WORKSPACE/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
+          fi
+          test -f "$contract_test"
+          node --test "$contract_test"
+
       - name: Check KYC frontend and ClamAV runtime Dockerfile contracts
         run: >-
           node --test
           scripts/kyc-frontend-runtime-contract.test.mjs
           scripts/kyc-clamav-runtime-contract.test.mjs
+
+      - name: Check the minimal migrator image contract when present in the PR source
+        if: ${{ hashFiles('geezle-backend/scripts/migrator-image.contract.test.mjs') != '' }}
+        run: node --test scripts/migrator-image.contract.test.mjs
 
       - name: Validate isolated KYC acceptance deployment contract
         working-directory: .
@@ -89,6 +116,18 @@ jobs:
           node --test --test-reporter=spec \
             scripts/kyc-candidate-acceptance-contract.test.mjs \
             scripts/kyc-candidate-db-secret-contract.test.mjs
+
+      - name: Compile candidate KYC Bicep templates
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          az bicep build \
+            --file deploy/azure/kyc-candidate-acceptance.bicep \
+            --outfile "$RUNNER_TEMP/kyc-candidate-acceptance.json"
+          az bicep build \
+            --file deploy/azure/kyc-candidate-acceptance-resources.bicep \
+            --outfile "$RUNNER_TEMP/kyc-candidate-acceptance-resources.json"
 
       - name: Build the candidate frontend image without publishing
         working-directory: .
@@ -175,6 +214,15 @@ jobs:
           SCROLITH_PG17_TEST_IMAGE: postgres:17.12-bookworm@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
           SCROLITH_ROLE_VALIDATION_EVIDENCE_DIR: ${{ runner.temp }}/scrolith-role-pg17-evidence
         run: node --test --test-reporter=spec scripts/production-role-postgres17.test.mjs
+
+      - name: Upload sanitized PostgreSQL 17 role-test summary
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: scrolith-role-pg17-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scrolith-role-pg17-evidence/pg17-role-validation-summary-*.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Install pinned frontend dependencies for authenticated browser validation
         working-directory: geezle
@@ -411,3 +459,64 @@ jobs:
             done <<< "$migration_statuses"
           fi
           git diff --check "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+
+  dependency-remediation-compatibility:
+    name: Dependency remediation standard install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        working-directory: geezle-backend
+    env:
+      DATABASE_URL: postgresql://scrolith_test:local-only@127.0.0.1:5432/scrolith_test
+    steps:
+      - name: Checkout exact PR source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+
+      - name: Set up supported Node.js 22
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: geezle-backend/package-lock.json
+
+      - name: Install dependencies using normal lifecycle scripts
+        run: npm ci --registry=https://registry.npmjs.org --fetch-retries=5 --fetch-retry-factor=2 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000 --no-audit --no-fund
+
+      - name: Generate Prisma client through the supported package script
+        run: npm run prisma:generate
+
+      - name: Require zero findings in the complete dependency tree
+        run: npm audit --registry=https://registry.npmjs.org --audit-level=low
+
+      - name: Require zero findings in production dependencies
+        run: npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=low
+
+      - name: Verify dependency resolution and vulnerable package paths
+        run: |
+          npm ls --all glob jest ts-jest tsx test-exclude minimatch
+          npm explain glob
+          npm explain tsx
+          npm explain test-exclude
+
+      - name: Verify test-exclude selection behavior
+        run: node --test scripts/test-exclude-compatibility.test.mjs
+
+      - name: Verify production TypeScript build after standard installation
+        run: npm run build:prod
+
+      - name: Verify tsx watch restart and shutdown lifecycle
+        if: runner.os == 'Linux'
+        run: node --test scripts/tsx-watch-lifecycle.test.mjs
+
+      - name: Run focused Jest and ts-jest compatibility tests
+        run: node ./node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --runTestsByPath src/utils/security/safeObjectKey.test.ts src/utils/security/requiredSecret.test.ts

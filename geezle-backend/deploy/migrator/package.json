@@ -1,0 +1,14 @@
+{
+  "name": "scrolith-kyc-migrator",
+  "version": "1.0.0",
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "dotenv": "16.6.1",
+    "prisma": "7.10.1"
+  },
+  "overrides": {
+    "effect": "3.22.1"
+  },
+  "private": true
+}

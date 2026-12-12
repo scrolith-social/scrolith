@@ -43,6 +43,21 @@ const redact = (value) => String(value)
   .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[REDACTED_DATABASE_URL]')
   .replace(/((?:password|token|secret)\s*[=:]\s*)[^\s,;]+/gi, '$1[REDACTED]');
 
+function parseJestSummary(output, label) {
+  const suiteSummary = output.match(/Test Suites:\s*([^\r\n]+)/)?.[1] ?? '';
+  const testSummary = output.match(/Tests:\s*([^\r\n]+)/)?.[1] ?? '';
+  const counts = Object.fromEntries(
+    [...testSummary.matchAll(/(\d+)\s+(failed|skipped|passed|pending|todo|total)/g)]
+      .map((match) => [match[2], Number(match[1])])
+  );
+  assert.match(suiteSummary, /^1 passed,\s*1 total$/, `${label} must execute exactly one real suite`);
+  assert.equal(counts.failed ?? 0, 0, `${label} must not contain failed tests`);
+  assert.equal(counts.pending ?? 0, 0, `${label} must not contain pending tests`);
+  assert.equal(counts.todo ?? 0, 0, `${label} must not contain todo tests`);
+  assert.equal(counts.skipped ?? 0, 0, `${label} must not contain skipped tests`);
+  return { suiteCount: 1, testCount: counts.total, passed: counts.passed ?? 0, skipped: counts.skipped ?? 0, failed: counts.failed ?? 0 };
+}
+
 function assertKycInspectionIdentityAndTls(output, label) {
   const row = output.split(/\r?\n/)
     .find((line) => line.startsWith('scrolith_kyc_acceptance_test|'));
@@ -108,6 +123,7 @@ test('production PostgreSQL role bootstrap, migrations, finalization and runtime
     migrationsExpected: 143,
     steps: []
   };
+  let validationComplete = false;
   let containerStarted = false;
   let hostPort;
   let mismatchHostsEntry;
@@ -808,18 +824,35 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
       REDIS_TEST_MODE: 'local',
       REDIS_RATE_LIMIT_FAIL_CLOSED: 'true',
       ALLOW_DEV_AUTH_BYPASS: 'false',
+      ALLOW_DEV_ADMIN_BYPASS: 'false',
       DISABLE_BACKGROUND_WORKERS: 'true',
       SCROLITH_MONEY_MOVEMENT_ENABLED: 'false',
       EXTERNAL_PLATFORM_API_ENABLED: 'false',
       SCROLITHA_PROVIDER: 'disabled',
       UPLOAD_DRIVER: 'local',
-      JWT_SECRET: randomBytes(48).toString('base64url')
+      JWT_SECRET: randomBytes(48).toString('base64url'),
+      STRIPE_WEBHOOK_SECRET: `whsec_local_synthetic_${randomBytes(32).toString('base64url')}`
     };
-    run('authenticated language-preference save, onboarding completion, reload, and denied-column HTTP regression on disposable cloned PG17 under scrolith_runtime', process.execPath, [
+    const profileRuntimeRun = run('authenticated language-preference save, onboarding completion, reload, and denied-column HTTP regression on disposable cloned PG17 under scrolith_runtime', process.execPath, [
       resolve(backendRoot, 'node_modules', 'jest', 'bin', 'jest.js'),
       '--config', 'jest.config.cjs', '--runInBand', '--runTestsByPath',
       'src/__tests__/profile.runtime-role.integration.test.ts', '--testTimeout=60000'
     ], { cwd: backendRoot, env: httpEnv, timeout: 180000 });
+    const profileRuntimeCounts = parseJestSummary(profileRuntimeRun.output, 'guarded Profile runtime-role HTTP suite');
+    assert.equal(profileRuntimeCounts.testCount, 2, 'both guarded Profile runtime-role HTTP cases must execute');
+    assert.equal(profileRuntimeCounts.passed, 2, 'both guarded Profile runtime-role HTTP cases must pass');
+    resultSummary.guardedHttpSuites ??= {};
+    resultSummary.guardedHttpSuites.profileRuntimeRole = profileRuntimeCounts;
+
+    const financialHistoryRun = run('authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime', process.execPath, [
+      resolve(backendRoot, 'node_modules', 'jest', 'bin', 'jest.js'),
+      '--config', 'jest.config.cjs', '--runInBand', '--runTestsByPath',
+      'src/__tests__/community.financial-history.runtime.integration.test.ts', '--testTimeout=180000'
+    ], { cwd: backendRoot, env: httpEnv, timeout: 360000 });
+    const financialHistoryCounts = parseJestSummary(financialHistoryRun.output, 'guarded financial-history HTTP suite');
+    assert.equal(financialHistoryCounts.passed, 9, 'all nine guarded financial-history HTTP cases must pass');
+    assert.equal(financialHistoryCounts.testCount, 9, 'all nine guarded financial-history cases must be reported');
+    resultSummary.guardedHttpSuites.financialHistory = financialHistoryCounts;
 
     const finalMigrationState = query('record exact migration count, marker state, and effective roles', 'synthetic_bootstrap_admin', `
       SELECT (SELECT count(*)::text FROM public."_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) || ':' ||
@@ -829,7 +862,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     `);
     assert.equal(finalMigrationState, '143:true:scrolith_backup=NOLOGIN,scrolith_migrator=NOLOGIN,scrolith_runtime=LOGIN');
     resultSummary.finalState = finalMigrationState;
-    resultSummary.runtimeOperations = 'synthetic inserts, language preference and follow-onboarding updates/reloads, exact User allowlist, forbidden security-column update, financial field denial, direct and cascading-delete protection including restrictive Order-to-Gig retention, DDL/ledger denial passed';
+    resultSummary.runtimeOperations = 'synthetic inserts, guarded financial-history HTTP cases, Profile language preference and follow-onboarding updates/reloads, exact User allowlist, forbidden security-column update, financial field denial, direct and cascading-delete protection including restrictive Order-to-Gig retention, DDL/ledger denial passed';
 
     psql('temporarily enable migrator only inside disposable existing-database permission test', 'synthetic_bootstrap_admin', 'scrolith', 'ALTER ROLE scrolith_migrator LOGIN;');
 
@@ -1180,6 +1213,7 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     resultSummary.incrementalState = 'User targeted columns granted; all pre-existing User and public-schema runtime privileges preserved; runtime LOGIN/migrator NOLOGIN/backup NOLOGIN';
     const currentContainer = docker('verify task container label and image before cleanup', ['inspect', containerName, '--format', '{{index .Config.Labels "com.scrolith.validation.owner"}} {{.Image}}']);
     assert.match(currentContainer.output, /^production-db-role-pg17-20261121\s+sha256:/);
+    validationComplete = true;
   } finally {
     const exists = spawnSync('docker', ['inspect', containerName], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
     if (exists.status === 0) {
@@ -1216,9 +1250,25 @@ exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tm
     await rm(tempRoot, { recursive: true, force: true });
     const logPath = join(evidenceRoot, `pg17-role-validation-${runId}.log`);
     const summaryPath = join(evidenceRoot, `pg17-role-validation-${runId}.json`);
+    const safeSummaryPath = join(evidenceRoot, `pg17-role-validation-summary-${runId}.json`);
     await writeFile(logPath, logLines.join('\n'), 'utf8');
     await writeFile(summaryPath, `${JSON.stringify(resultSummary, null, 2)}\n`, 'utf8');
+    const safeSummary = {
+      schemaVersion: 1,
+      sourceSha,
+      clientVersions: resultSummary.clientVersions ?? null,
+      status: validationComplete && !resultSummary.cleanupFailure ? 'passed' : 'incomplete',
+      migrationCount: resultSummary.finalState?.split(':')[0] ?? null,
+      runtimeRoles: resultSummary.finalState?.split(':').slice(2).join(':') ?? null,
+      guardedHttpSuites: resultSummary.guardedHttpSuites ?? {},
+      profileRollbackVerified: Boolean(resultSummary.profileRollback),
+      incrementalRollbackVerified: Boolean(resultSummary.rollbackState),
+      cleanupSucceeded: !resultSummary.cleanupFailure,
+      steps: resultSummary.steps.map(({ label, exitCode, durationMs }) => ({ label, exitCode, durationMs }))
+    };
+    await writeFile(safeSummaryPath, `${JSON.stringify(safeSummary, null, 2)}\n`, 'utf8');
     console.log(`Disposable PostgreSQL 17 validation evidence: ${basename(logPath)} / ${basename(summaryPath)}`);
+    console.log(`Sanitized PostgreSQL 17 summary: ${basename(safeSummaryPath)}`);
   }
 
   assert.equal(containerStarted, true, 'task-owned local PostgreSQL container was created for the run');

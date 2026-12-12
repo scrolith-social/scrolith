@@ -38,8 +38,11 @@ function validWorkloadParameters() {
   const parameters = {
     deployWorkloads: { value: true },
     workloadApproval: { value: 'DEPLOY_KYC_CANDIDATE_WORKLOADS' },
-    externalAcrScopeApproval: { value: 'ALLOW_KYC_CANDIDATE_ACR_PULL_CROSS_RESOURCE_GROUP' },
+    workloadAcrPullAccessApproval: { value: 'USE_VERIFIED_KYC_WORKLOAD_ACR_PULL' },
+    postgresTlsVerificationApproval: { value: 'VERIFY_FULL_CANDIDATE_POSTGRES_TLS' },
+    candidateEnvironmentDomain: { value: 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io' },
     frontendSourceCommit: { value: '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e' },
+    rootSourceCommit: { value: 'c45ae40c8f054abd35c8698f838056be9122663d' },
     apiVaultName: { value: vaultParameters.api },
     scannerVaultName: { value: vaultParameters.scanner },
     migratorVaultName: { value: vaultParameters.migrator }
@@ -311,7 +314,8 @@ test('scanner bridge and API require mutual TLS with the configured internal DNS
   const bicep = read('deploy/azure/kyc-candidate-acceptance-resources.bicep');
   const api = read('geezle-backend/src/services/kyc/kyc.clamav.service.ts');
   const bridge = read('geezle-backend/deploy/clamav/tlsbridge/main.go');
-  assert.match(bicep, /var scannerTlsServerName = '\$\{scannerAppName\}\.internal\.\$\{environment\.properties\.defaultDomain\}'/);
+  assert.match(bicep, /var scannerTlsServerName = '\$\{scannerAppName\}\.internal\.\$\{candidateEnvironmentDomain\}'/);
+  assert.match(bicep, /candidateEnvironmentDomain == expectedCandidateEnvironmentDomain/);
   assert.match(bicep, /name: 'CLAMAV_MODE', value: 'tcp_tls'/);
   assert.match(bicep, /name: 'CLAMAV_FAIL_OPEN', value: 'false'/);
   assert.match(api, /servername,[\s\S]*rejectUnauthorized:\s*true/);

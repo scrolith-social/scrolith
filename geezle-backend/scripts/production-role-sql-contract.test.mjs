@@ -8,6 +8,35 @@ const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const postgresRoot = resolve(backendRoot, '..', 'deploy', 'postgres');
 const readSql = (name) => readFile(resolve(postgresRoot, name), 'utf8');
 
+test('disposable runtime finalizer replaces bootstrap User-wide UPDATE with the reviewed column allowlist', async () => {
+  const finalizer = await readSql('scrolith-runtime-finalize.sql');
+  const productionGrants = await readSql('scrolith-production-runtime-grants.sql');
+  const userUpdateGrant = (sql) => sql.match(
+    /GRANT UPDATE\s*\((?<columns>[^)]*)\)\s*ON TABLE\s+:"application_schema"\."User"\s+TO\s+:"runtime_role"\s*;/s
+  )?.groups?.columns
+    .split(',')
+    .map((column) => column.trim().replaceAll('"', ''))
+    .sort();
+
+  assert.deepEqual(
+    userUpdateGrant(finalizer),
+    userUpdateGrant(productionGrants),
+    'disposable and production User UPDATE allowlists stay identical'
+  );
+  assert.match(finalizer, /FOREACH table_name IN ARRAY ARRAY\[\s*'User'/,
+    'dynamic column-level bootstrap UPDATE grants are revoked from User');
+  assert.match(finalizer, /REVOKE UPDATE ON TABLE[\s\S]*?:"application_schema"\."User"[\s\S]*?FROM :"runtime_role";/,
+    'table-wide bootstrap UPDATE is revoked before the explicit column grants');
+  assert.match(finalizer, /user_update_columns TEXT\[\] := ARRAY\[[\s\S]*?'updatedAt'[\s\S]*?\];/,
+    'the verifier carries the exact User update allowlist');
+  assert.match(finalizer, /has_table_privilege\('scrolith_runtime', 'public\."User"', 'UPDATE'\)/,
+    'the verifier rejects table-wide User UPDATE');
+  assert.match(finalizer, /has_column_privilege\('scrolith_runtime', 'public\."User"', user_column\.column_name, 'UPDATE'\)[\s\S]*?NOT user_column\.column_name = ANY\(user_update_columns\)/,
+    'the verifier rejects any User UPDATE column outside the allowlist');
+  assert.match(finalizer, /runtime User UPDATE allowlist does not match/,
+    'the finalizer fails transactionally when effective User privileges drift');
+});
+
 test('test-only role scripts still reject non-test/e2e database targets', async () => {
   for (const name of [
     'scrolith-runtime-migrator-roles.sql',
@@ -253,6 +282,40 @@ test('Profile UPDATE rollback is SQL-derived, guarded, and exercised atomically 
   );
   assert.doesNotMatch(postgresHarness, /(?:relacl|attacl)::text/,
     'ACL rollback assertions do not depend on equivalent ACL array text representations');
+});
+
+test('PG17 runtime-role harness executes both guarded Profile and financial-history HTTP suites', async () => {
+  const postgresHarness = await readFile(resolve(backendRoot, 'scripts', 'production-role-postgres17.test.mjs'), 'utf8');
+  const profileTestPath = 'src/__tests__/profile.runtime-role.integration.test.ts';
+  const financialHistoryTestPath = 'src/__tests__/community.financial-history.runtime.integration.test.ts';
+  const profileInvocation = postgresHarness.indexOf(profileTestPath);
+  const financialHistoryInvocation = postgresHarness.indexOf(financialHistoryTestPath);
+
+  assert.ok(profileInvocation >= 0, 'PG17 harness invokes the Profile runtime-role HTTP tests');
+  assert.ok(financialHistoryInvocation > profileInvocation, 'financial-history tests run after Profile tests on the same disposable clone');
+  assert.match(postgresHarness, /SCROLITH_ROLE_HTTP_TEST_APPROVED:\s*'true'/,
+    'guarded suites are explicitly approved only for the cloned disposable role database');
+  assert.match(postgresHarness, /ALLOW_DEV_AUTH_BYPASS:\s*'false'/,
+    'both suites exercise JWT authentication without development bypass');
+  assert.match(postgresHarness, /ALLOW_DEV_ADMIN_BYPASS:\s*'false'/,
+    'admin-route coverage must not inherit Jest’s enabled development-admin bypass default');
+  assert.match(postgresHarness, /STRIPE_WEBHOOK_SECRET:\s*`whsec_local_synthetic_\$\{randomBytes\(32\)/,
+    'signed webhook coverage uses only an ephemeral synthetic test secret');
+  assert.match(postgresHarness, /authenticated financial-history HTTP regressions on disposable cloned PG17 under scrolith_runtime/);
+  assert.match(postgresHarness, /profileRuntimeCounts\.testCount, 2/);
+  assert.match(postgresHarness, /profileRuntimeCounts\.passed, 2/);
+  assert.match(postgresHarness, /financialHistoryCounts\.passed, 9/);
+  assert.match(postgresHarness, /financialHistoryCounts\.testCount, 9/);
+  assert.match(postgresHarness, /assert\.equal\(counts\.skipped \?\? 0, 0/);
+  assert.match(postgresHarness, /assert\.equal\(counts\.pending \?\? 0, 0/);
+  const safeProjection = postgresHarness.match(/const safeSummary = \{([\s\S]*?)\n    \};\n    await writeFile\(safeSummaryPath/)?.[1] ?? '';
+  assert.notEqual(safeProjection, '', 'a distinct uploadable summary projection must be constructed');
+  assert.doesNotMatch(safeProjection, /logLines|containerName|hostPort|DATABASE_URL|JWT_SECRET/,
+    'the uploadable summary excludes raw command output and connection/auth details');
+  assert.match(postgresHarness, /safeSummaryPath/);
+  assert.match(postgresHarness, /guardedHttpSuites: resultSummary\.guardedHttpSuites \?\? \{\}/);
+  assert.match(postgresHarness, /status: validationComplete && !resultSummary\.cleanupFailure \? 'passed' : 'incomplete'/);
+  assert.match(postgresHarness, /pg17-role-validation-summary-\$\{runId\}\.json/);
 });
 
 test('existing-database inspection is read-only and reports only role, marker, ownership, and ACL metadata', async () => {

@@ -408,20 +408,22 @@ const emitPostMetricsUpdated = async (
 ) => {
   const payload: any = { postId, metric };
   try {
-    const post = await prisma.communityPost.findUnique({
-      where: { id: postId },
-      select: {
-        likesCount: true,
-        commentsCount: true,
-        sharesCount: true,
-        repostsCount: true,
-        viewsCount: true
-      }
-    });
+    const [post, commentsCount] = await Promise.all([
+      prisma.communityPost.findUnique({
+        where: { id: postId },
+        select: {
+          likesCount: true,
+          sharesCount: true,
+          repostsCount: true,
+          viewsCount: true
+        }
+      }),
+      prisma.communityPostComment.count({ where: { postId, status: 'active' } })
+    ]);
     if (post) {
       payload.interactions = {
         likes: Number(post.likesCount || 0),
-        comments: Number(post.commentsCount || 0),
+        comments: Number(commentsCount || 0),
         shares: Number(post.sharesCount || 0),
         reposts: Number(post.repostsCount || 0),
         views: Number(post.viewsCount || 0)
