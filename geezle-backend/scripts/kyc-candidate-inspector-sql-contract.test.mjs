@@ -211,7 +211,10 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /--publish 127\.0\.0\.1:55432:5432[\s\S]*POSTGRES_HOST_AUTH_METHOD=trust/);
   assert.doesNotMatch(workflow, /--tmpfs \/var\/lib\/postgresql\/data/);
   assert.match(workflow, /data_mount_type=volume[\s\S]*data_volume_id=%s/);
-  assert.ok(workflow.includes('mapfile -t attached_volume_names < "$RUNNER_TEMP/inspector-pg17-anonymous-volume-names"'));
+  assert.ok(workflow.includes("mapfile -t attached_volume_names < <(sed '/^$/d' \"$RUNNER_TEMP/inspector-pg17-anonymous-volume-names\")"),
+    'volume count validation must ignore only blank lines added by formatted Docker output');
+  assert.equal((workflow.match(/mapfile -t attached_volume_names < <\(sed '\/\^\$\/d' "\$volume_file"\)/g) || []).length, 2,
+    'container and volume cleanup must use the same blank-line normalization');
   assert.ok(workflow.includes('[ "${#attached_volume_names[@]}" -eq 1 ]'));
   assert.ok(workflow.includes('[ "${attached_volume_names[0]}" = "$data_volume_name" ]'));
   assert.match(workflow, /docker rm --force "\$container_name"[\s\S]*docker volume rm "\$expected_data_volume"/);
