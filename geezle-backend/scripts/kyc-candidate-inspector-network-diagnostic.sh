@@ -167,8 +167,12 @@ capture_metadata() {
 }
 
 probe_topology() {
-  local mode=$1 port=$2 network="scrolith-pg-netdiag-${mode}-${run_id}-${attempt}"
-  local container="scrolith-pg-netdiag-${mode}-${run_id}-${attempt}" healthy=false i status tls_ok=false
+  local mode=$1
+  local port=$2
+  local network container
+  network="scrolith-pg-netdiag-${mode}-${run_id}-${attempt}"
+  container="scrolith-pg-netdiag-${mode}-${run_id}-${attempt}"
+  local healthy=false i status tls_ok=false
   local extra=()
   [[ "$mode" == internal ]] && extra+=(--internal)
   networks+=("$network")

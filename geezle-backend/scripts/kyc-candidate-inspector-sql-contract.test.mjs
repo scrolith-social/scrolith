@@ -223,6 +223,10 @@ test('PR validation executes candidate inspector checks only on credential-free 
   const topologyComparePosition = workflow.indexOf('Compare disposable PostgreSQL internal and bridge loopback topologies');
   assert.ok(clientInstallPosition >= 0 && topologyComparePosition > clientInstallPosition, 'host psql probes run after the client is installed');
   const networkDiagnostic = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-network-diagnostic.sh'));
+  const topologyBody = networkDiagnostic.match(/probe_topology\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(topologyBody, 'network comparison must retain its topology probe function');
+  assert.match(topologyBody, /local mode=\$1\n\s*local port=\$2\n\s*local network container\n\s*network="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"\n\s*container="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"/,
+    'variables must be assigned before dependent expansions under set -u');
   assert.match(networkDiagnostic, /\[\[ "\$mode" == internal \]\] && extra\+=\(--internal\)/);
   assert.match(networkDiagnostic, /--publish "127\.0\.0\.1:\$\{port\}:5432"/);
   assert.match(networkDiagnostic, /--tmpfs \/var\/lib\/postgresql\/data/);
@@ -245,6 +249,16 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /docker volume inspect "\$volume_name"/);
   assert.match(networkDiagnostic, /docker rm --force --volumes/);
   assert.doesNotMatch(networkDiagnostic, /--network\s+host|set -x|docker logs|printenv|env\s*\|/);
+  const workflowCandidateBuild = workflow.slice(workflow.indexOf('- name: Build candidate inspector image as immutable OCI archive'),
+    workflow.indexOf('- name: Install verified Trivy and refresh vulnerability database'));
+  assert.match(workflowCandidateBuild, /layout_index_sha256 = 'sha256:' \+ hashlib\.sha256\(layout_index_bytes\)\.hexdigest\(\)/);
+  assert.match(workflowCandidateBuild, /layout_descriptor\.get\('digest'\) != image_digest/);
+  assert.match(workflowCandidateBuild, /metadata_descriptor\.get\('digest'\) != image_digest/);
+  assert.match(workflowCandidateBuild, /image_index = json\.loads\(blob_for\(image_digest\)\)/);
+  assert.match(workflowCandidateBuild, /visit\(image_index\)/);
+  assert.match(workflowCandidateBuild, /'ociIndexDigest': image_digest, 'ociLayoutIndexSha256': layout_index_sha256/);
+  assert.doesNotMatch(workflowCandidateBuild, /calculated_index != image_digest/,
+    'Buildx image digest is the descriptor digest, not the hash of the OCI transport index.json');
   assert.match(workflow, /capture_postgres_phase before-tls-ready/);
   assert.match(workflow, /capture_postgres_phase after-tls-ready/);
   assert.match(workflow, /assert_postgres_phase\(\) \{[\s\S]*awk -F= 'NF != 2 \|\| \$2 !~ \/\^0\$\//);

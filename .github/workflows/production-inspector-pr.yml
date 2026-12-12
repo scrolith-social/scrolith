@@ -824,11 +824,6 @@ jobs:
           if not isinstance(image_digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_digest):
               raise SystemExit('Build metadata has no immutable image digest')
           with tarfile.open(archive_path, 'r:*') as archive:
-              index_bytes = archive.extractfile('index.json').read()
-              index = json.loads(index_bytes)
-              calculated_index = 'sha256:' + hashlib.sha256(index_bytes).hexdigest()
-              if calculated_index != image_digest:
-                  raise SystemExit('OCI index digest differs from Buildx image digest')
               candidates, attestations = [], []
               visited = set()
               def blob_for(digest):
@@ -842,6 +837,22 @@ jobs:
                   if 'sha256:' + hashlib.sha256(blob).hexdigest() != digest:
                       raise SystemExit('OCI archive descriptor content failed SHA-256 verification')
                   return blob
+              layout_index_bytes = archive.extractfile('index.json').read()
+              layout_index = json.loads(layout_index_bytes)
+              layout_index_sha256 = 'sha256:' + hashlib.sha256(layout_index_bytes).hexdigest()
+              layout_descriptors = layout_index.get('manifests', [])
+              if len(layout_descriptors) != 1:
+                  raise SystemExit(f'Expected one Buildx image descriptor in OCI layout; found {len(layout_descriptors)}')
+              layout_descriptor = layout_descriptors[0]
+              metadata_descriptor = metadata.get('containerimage.descriptor') or {}
+              if (layout_descriptor.get('digest') != image_digest
+                      or metadata_descriptor.get('digest') != image_digest
+                      or layout_descriptor.get('mediaType') != metadata_descriptor.get('mediaType')
+                      or layout_descriptor.get('size') != metadata_descriptor.get('size')):
+                  raise SystemExit('Buildx image digest does not match the OCI layout descriptor')
+              if layout_descriptor.get('mediaType') != 'application/vnd.oci.image.index.v1+json':
+                  raise SystemExit('Buildx output descriptor is not an OCI image index')
+              image_index = json.loads(blob_for(image_digest))
               def visit(index_doc, depth=0):
                   if depth > 4:
                       raise SystemExit('OCI index nesting exceeds the validation bound')
@@ -869,7 +880,7 @@ jobs:
                           for layer in manifest.get('layers', []):
                               blob_for(layer['digest'])
                           candidates.append({'manifestDigest': digest, 'config': config})
-              visit(index)
+              visit(image_index)
               if len(candidates) != 1:
                   raise SystemExit(f'Expected one linux/amd64 image manifest; found {len(candidates)}')
               predicate_types = {item['predicateType'] for item in attestations}
@@ -891,7 +902,7 @@ jobs:
               report = {
                   'sourceCommit': str(source_sha), 'platform': 'linux/amd64',
                   'imageDigest': image_digest, 'platformManifestDigest': candidates[0]['manifestDigest'],
-                  'ociIndexDigest': calculated_index,
+                  'ociIndexDigest': image_digest, 'ociLayoutIndexSha256': layout_index_sha256,
                   'ociArchiveSha256': hashlib.sha256(archive_path.read_bytes()).hexdigest(),
                   'runtimeUser': user, 'entrypoint': entrypoint,
                   'dockerfile': str(dockerfile), 'baseImage': base,
