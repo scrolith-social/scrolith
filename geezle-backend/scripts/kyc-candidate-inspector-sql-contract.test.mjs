@@ -284,10 +284,15 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(networkDiagnostic, /first_failed_layer_before_tls=%s\\n%s_first_failed_layer_after_tls=%s/);
   assert.match(networkDiagnostic, /run_safe_command\(\)[\s\S]*classify_safe_command_failure[\s\S]*rm -f -- "\$error_file"[\s\S]*_class=%s/);
   assert.match(networkDiagnostic, /run_safe_command "\$mode" pg_hba_tls_rule docker exec --user root/);
-  assert.match(networkDiagnostic, /run_safe_command "\$mode" apply_tls_settings docker exec --user postgres[\s\S]*ALTER SYSTEM SET ssl='on'/);
+  assert.match(networkDiagnostic, /run_safe_command "\$mode" set_ssl docker exec --user postgres[\s\S]*-c "ALTER SYSTEM SET ssl='on'"/);
+  assert.match(networkDiagnostic, /run_safe_command "\$mode" set_ssl_cert_file docker exec --user postgres[\s\S]*-c "ALTER SYSTEM SET ssl_cert_file='server\.crt'"/);
+  assert.match(networkDiagnostic, /run_safe_command "\$mode" set_ssl_key_file docker exec --user postgres[\s\S]*-c "ALTER SYSTEM SET ssl_key_file='server\.key'"/);
   const postTlsSummary = networkDiagnostic.slice(networkDiagnostic.indexOf('post_tls_first=$(first_failed_probe'));
   const hbaFailurePosition = postTlsSummary.indexOf('"${mode}_pg_hba_tls_rule"');
   const postTlsHealthPosition = postTlsSummary.indexOf('"${mode}_container_healthy_after_tls"');
+  assert.notEqual(postTlsSummary.indexOf('"${mode}_set_ssl"'), -1);
+  assert.notEqual(postTlsSummary.indexOf('"${mode}_set_ssl_cert_file"'), -1);
+  assert.notEqual(postTlsSummary.indexOf('"${mode}_set_ssl_key_file"'), -1);
   assert.notEqual(hbaFailurePosition, -1);
   assert.notEqual(postTlsHealthPosition, -1);
   assert.ok(hbaFailurePosition < postTlsHealthPosition);

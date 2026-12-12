@@ -292,9 +292,12 @@ probe_topology() {
   run_safe_command "$mode" pg_hba_tls_rule docker exec --user root "$container" \
     sed -i '1i hostssl all scrolith_kyc_acceptance_inspector_login 0.0.0.0/0 scram-sha-256' \
     /var/lib/postgresql/data/pg_hba.conf || return 1
-  run_safe_command "$mode" apply_tls_settings docker exec --user postgres "$container" \
-    psql -X -v ON_ERROR_STOP=1 -d postgres \
-    -c "ALTER SYSTEM SET ssl='on'; ALTER SYSTEM SET ssl_cert_file='server.crt'; ALTER SYSTEM SET ssl_key_file='server.key';" || return 1
+  run_safe_command "$mode" set_ssl docker exec --user postgres "$container" \
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl='on'" || return 1
+  run_safe_command "$mode" set_ssl_cert_file docker exec --user postgres "$container" \
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_cert_file='server.crt'" || return 1
+  run_safe_command "$mode" set_ssl_key_file docker exec --user postgres "$container" \
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_key_file='server.key'" || return 1
   record_expected "${mode}_ssl_pending_restart" 'off|t' docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
     -c "SELECT setting || '|' || pending_restart FROM pg_settings WHERE name='ssl'"
   docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
@@ -392,7 +395,8 @@ for mode in internal bridge; do
     "${mode}_data_volume_type_before_tls" "${mode}_data_volume_id_before_tls" "${mode}_server_settings_before-tls" \
     "${mode}_certificate_hostname" "${mode}_certificate_ip" "${mode}_certificate_trust")
   post_tls_first=$(first_failed_probe \
-    "${mode}_pg_hba_tls_rule" "${mode}_apply_tls_settings" "${mode}_ssl_pending_restart" \
+    "${mode}_pg_hba_tls_rule" "${mode}_set_ssl" "${mode}_set_ssl_cert_file" \
+    "${mode}_set_ssl_key_file" "${mode}_ssl_pending_restart" \
     "${mode}_container_healthy_after_tls" "${mode}_process_restart_proven" \
     "${mode}_postgres_unix_socket_after_tls" "${mode}_postgres_internal_ipv4_after_tls" \
     "${mode}_host_tcp_after_tls" "${mode}_host_protocol_after_tls" \
