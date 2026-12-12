@@ -35,9 +35,6 @@ record_expected() {
   shift 2
   if actual=$(timeout 10s "$@" 2>/dev/null); then
     [[ "$actual" == "$expected" ]] || rc=1
-    if [[ "$label" == *_ssl_pre_restart_state && "$actual" =~ ^(on|off)\|(internal|postmaster|sighup|superuser-backend|backend|superuser|user)\|[tf]$ ]]; then
-      printf '%s_value=%s\n' "$label" "$actual" >> "$evidence_dir/probes.txt"
-    fi
   else
     rc=$?
   fi
@@ -301,8 +298,8 @@ probe_topology() {
     psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_cert_file='server.crt'" || return 1
   run_safe_command "$mode" set_ssl_key_file docker exec --user postgres "$container" \
     psql -X -v ON_ERROR_STOP=1 -d postgres -c "ALTER SYSTEM SET ssl_key_file='server.key'" || return 1
-  record_expected "${mode}_ssl_pre_restart_state" 'off|sighup|f' docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
-    -c "SELECT setting || '|' || context || '|' || pending_restart FROM pg_settings WHERE name='ssl'"
+  record_expected "${mode}_ssl_configuration_applied" t docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
+    -c "SELECT count(*)=3 AND bool_and(applied) AND bool_and(error IS NULL) AND bool_and(CASE name WHEN 'ssl' THEN setting='on' WHEN 'ssl_cert_file' THEN setting='server.crt' WHEN 'ssl_key_file' THEN setting='server.key' ELSE false END) FROM pg_file_settings WHERE name IN ('ssl', 'ssl_cert_file', 'ssl_key_file')"
   docker exec --user postgres "$container" psql -X -A -t -q -v ON_ERROR_STOP=1 -d postgres \
     -c "SELECT pg_postmaster_start_time()" > "$private_tmp/${container}.postmaster-before" 2>/dev/null || return 1
   docker inspect --format '{{.State.StartedAt}}' "$container" > "$private_tmp/${container}.container-before" 2>/dev/null || return 1
@@ -348,7 +345,7 @@ probe_topology() {
       bridge_loopback_host_binding_requested_before_tls=0 bridge_host_tcp_before_tls=0 bridge_host_protocol_before_tls=0 \
       bridge_docker_port_before_tls=0 bridge_data_volume_type_before_tls=0 bridge_data_volume_id_before_tls=0 \
       bridge_server_settings_before-tls=0 bridge_certificate_hostname=0 bridge_certificate_ip=0 bridge_certificate_trust=0 \
-      bridge_ssl_pre_restart_state=0 bridge_container_healthy_after_tls=0 bridge_process_restart_proven=0 \
+      bridge_ssl_configuration_applied=0 bridge_container_healthy_after_tls=0 bridge_process_restart_proven=0 \
       bridge_postgres_unix_socket_after_tls=0 bridge_postgres_internal_ipv4_after_tls=0 bridge_host_tcp_after_tls=0 \
       bridge_host_protocol_after_tls=0 bridge_docker_port_after_tls=0 bridge_data_volume_id_after_tls=0 \
       bridge_server_settings_after-tls=0 bridge_tls_verify_full_query=0; do
@@ -399,7 +396,7 @@ for mode in internal bridge; do
     "${mode}_certificate_hostname" "${mode}_certificate_ip" "${mode}_certificate_trust")
   post_tls_first=$(first_failed_probe \
     "${mode}_pg_hba_tls_rule" "${mode}_set_ssl" "${mode}_set_ssl_cert_file" \
-    "${mode}_set_ssl_key_file" "${mode}_ssl_pre_restart_state" \
+    "${mode}_set_ssl_key_file" "${mode}_ssl_configuration_applied" \
     "${mode}_container_healthy_after_tls" "${mode}_process_restart_proven" \
     "${mode}_postgres_unix_socket_after_tls" "${mode}_postgres_internal_ipv4_after_tls" \
     "${mode}_host_tcp_after_tls" "${mode}_host_protocol_after_tls" \
