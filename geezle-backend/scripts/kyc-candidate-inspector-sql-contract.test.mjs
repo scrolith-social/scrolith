@@ -247,7 +247,7 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.doesNotMatch(tlsCommandBody, /cat "\$error_file"|cp .*error_file|tee .*error_file/,
     'raw TLS command errors must not enter CI logs or uploaded evidence');
   for (const category of [
-    'certificate_copy', 'private_key_copy', 'file_ownership', 'certificate_permissions',
+    'certificate_copy', 'private_key_copy', 'certificate_ownership', 'private_key_ownership', 'certificate_permissions',
     'private_key_permissions', 'enable_ssl', 'set_certificate_path', 'set_private_key_path'
   ]) assert.match(networkDiagnostic, new RegExp(`run_tls_command "\\$mode" ${category}`));
   assert.match(networkDiagnostic, /tls_file_metadata=passed/);

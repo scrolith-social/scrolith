@@ -307,7 +307,8 @@ probe_topology() {
   if [[ "$healthy" == true ]]; then
     run_tls_command "$mode" certificate_copy docker cp "$private_tmp/server.crt" "$container:/var/lib/postgresql/data/server.crt" || return 1
     run_tls_command "$mode" private_key_copy docker cp "$private_tmp/server.key" "$container:/var/lib/postgresql/data/server.key" || return 1
-    run_tls_command "$mode" file_ownership docker exec --user root "$container" chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key || return 1
+    run_tls_command "$mode" certificate_ownership docker exec --user root "$container" chown postgres:postgres /var/lib/postgresql/data/server.crt || return 1
+    run_tls_command "$mode" private_key_ownership docker exec --user root "$container" chown postgres:postgres /var/lib/postgresql/data/server.key || return 1
     run_tls_command "$mode" certificate_permissions docker exec --user root "$container" chmod 644 /var/lib/postgresql/data/server.crt || return 1
     run_tls_command "$mode" private_key_permissions docker exec --user root "$container" chmod 600 /var/lib/postgresql/data/server.key || return 1
     if ! timeout 10s docker exec --user postgres "$container" stat -c '%U:%G:%a' /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key > "$evidence_dir/${mode}-tls-file-ownership.txt" 2>/dev/null ||
