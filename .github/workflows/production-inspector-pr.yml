@@ -272,10 +272,10 @@ jobs:
           openssl pkey -in "$RUNNER_TEMP/inspector-pg17-tls/server.key" -pubout -outform DER | sha256sum | awk '{print $1}' > "$RUNNER_TEMP/inspector-pg17-tls/key-public-key.sha256"
           cmp -s "$RUNNER_TEMP/inspector-pg17-tls/cert-public-key.sha256" "$RUNNER_TEMP/inspector-pg17-tls/key-public-key.sha256"
           printf 'certificate_san=localhost,127.0.0.1\ncertificate_eku=serverAuth\ncertificate_trust=verified\ncertificate_key_match=true\n' > "$EVIDENCE_DIR/postgres-server-certificate-checks.txt"
-          docker cp "$RUNNER_TEMP/inspector-pg17-tls/server.crt" "$container_name:/var/lib/postgresql/data/server.crt"
-          docker cp "$RUNNER_TEMP/inspector-pg17-tls/server.key" "$container_name:/var/lib/postgresql/data/server.key"
-          docker exec --user root "$container_name" chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key
-          docker exec --user root "$container_name" chmod 600 /var/lib/postgresql/data/server.key
+          docker exec --interactive --user postgres "$container_name" \
+            sh -c 'umask 022; cat > /var/lib/postgresql/data/server.crt' < "$RUNNER_TEMP/inspector-pg17-tls/server.crt"
+          docker exec --interactive --user postgres "$container_name" \
+            sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < "$RUNNER_TEMP/inspector-pg17-tls/server.key"
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="ALTER SYSTEM SET ssl = 'on'"
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \

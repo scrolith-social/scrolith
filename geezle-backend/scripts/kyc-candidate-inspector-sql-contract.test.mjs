@@ -216,6 +216,10 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /state="\$\(docker inspect --format '\{\{\.State\.Health\.Status\}\}' "\$container_name" 2>\/dev\/null \|\| true\)"/);
   assert.match(workflow, /postgres-effective-server-settings\.txt/);
   assert.match(workflow, /postgres-server-certificate-file-ownership\.txt/);
+  assert.match(workflow, /docker exec --interactive --user postgres "\$container_name"[\s\\\n]*sh -c 'umask 022; cat > \/var\/lib\/postgresql\/data\/server\.crt'/);
+  assert.match(workflow, /docker exec --interactive --user postgres "\$container_name"[\s\\\n]*sh -c 'umask 077; cat > \/var\/lib\/postgresql\/data\/server\.key'/);
+  assert.doesNotMatch(workflow, /docker cp .*server\.(?:crt|key).*\/var\/lib\/postgresql\/data|chown postgres:postgres \/var\/lib\/postgresql\/data/,
+    'PG17 TLS files must be created as postgres without root ownership changes');
   assert.match(workflow, /hostssl all scrolith_kyc_acceptance_inspector_login 0\.0\.0\.0\/0 scram-sha-256/);
   assert.match(workflow, /ALTER SYSTEM SET password_encryption = 'scram-sha-256'/);
   assert.equal((workflow.match(/PGSSLROOTCERT: .*test-ca\.crt/g) || []).length, 2);
@@ -247,9 +251,13 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.doesNotMatch(tlsCommandBody, /cat "\$error_file"|cp .*error_file|tee .*error_file/,
     'raw TLS command errors must not enter CI logs or uploaded evidence');
   for (const category of [
-    'certificate_copy', 'private_key_copy', 'certificate_ownership', 'private_key_ownership', 'certificate_permissions',
-    'private_key_permissions', 'enable_ssl', 'set_certificate_path', 'set_private_key_path'
+    'certificate_copy', 'private_key_copy', 'enable_ssl', 'set_certificate_path', 'set_private_key_path'
   ]) assert.match(networkDiagnostic, new RegExp(`run_tls_command "\\$mode" ${category}`));
+  assert.ok(topologyBody.includes("sh -c 'umask 022; cat > /var/lib/postgresql/data/server.crt' < \"$private_tmp/server.crt\""));
+  assert.ok(topologyBody.includes("sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < \"$private_tmp/server.key\""));
+  assert.match(topologyBody, /docker exec --interactive --user postgres/);
+  assert.doesNotMatch(topologyBody, /docker cp|chown postgres:postgres|chmod (?:644|600).*\/var\/lib\/postgresql\/data/,
+    'TLS files must be created by postgres with the intended modes');
   assert.match(networkDiagnostic, /tls_file_metadata=passed/);
   assert.doesNotMatch(networkDiagnostic, /tls_config=failed/,
     'TLS setup failures must identify the allowlisted command category');
