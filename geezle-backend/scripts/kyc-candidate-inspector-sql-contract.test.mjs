@@ -235,6 +235,10 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(workflow, /--interactive --user postgres "\$container_name"[\s\S]*cat > \/var\/lib\/postgresql\/data\/server\.crt[\s\S]*cat > \/var\/lib\/postgresql\/data\/server\.key/);
   assert.match(workflow, /hostssl all scrolith_kyc_acceptance_inspector_login 0\.0\.0\.0\/0 scram-sha-256/);
   assert.match(workflow, /ALTER SYSTEM SET password_encryption = 'scram-sha-256'/);
+  assert.match(workflow, /SELECT pg_reload_conf\(\)" \| grep -qx t/,
+    'configuration reload must fail closed on the boolean result without a constant-foldable division-by-zero sentinel');
+  assert.doesNotMatch(workflow, /pg_reload_conf\(\) THEN 1 ELSE 1\/0/,
+    'reload validation must not use an unreachable literal division by zero');
   assert.equal((workflow.match(/PGSSLROOTCERT: .*test-ca\.crt/g) || []).length, 2);
   const clientInstallPosition = workflow.indexOf('Install PostgreSQL client for bounded host-side probes');
   const topologyComparePosition = workflow.indexOf('Compare disposable PostgreSQL internal and bridge loopback topologies');

@@ -298,7 +298,7 @@ jobs:
           docker exec --user postgres "$container_name" psql -X -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="ALTER SYSTEM SET password_encryption = 'scram-sha-256'"
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
-            --command="SELECT CASE WHEN pg_reload_conf() THEN 1 ELSE 1/0 END" | grep -qx 1
+            --command="SELECT pg_reload_conf()" | grep -qx t
           docker exec --user postgres "$container_name" psql -X -A -t -q -v ON_ERROR_STOP=1 --username=postgres --dbname=postgres \
             --command="SELECT count(*)=0 FROM pg_hba_file_rules WHERE error IS NOT NULL" \
             | grep -qx t
