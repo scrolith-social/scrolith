@@ -93,6 +93,9 @@ function safeConnectionFailure(stderr) {
   if (/FATAL:\s*(?:28P01:\s*)?password authentication failed for user\s+"[^"\r\n]+"/i.test(diagnostic)) {
     return 'password_authentication_rejected';
   }
+  if (/FATAL:\s*(?:53300:\s*)?too many connections for role\s+"[^"\r\n]+"/i.test(diagnostic)) {
+    return 'role_connection_limit_reached';
+  }
   return null;
 }
 
@@ -187,6 +190,9 @@ test('safe PostgreSQL connection diagnostics classify auth denials without retai
   assert.equal(badPassword, 'password_authentication_rejected');
   assert.doesNotMatch(JSON.stringify(badPassword), /synthetic_inspector|28P01|FATAL/);
   assert.equal(safeConnectionFailure('FATAL: password authentication failed for user "synthetic_inspector"'), 'password_authentication_rejected');
+  const connectionLimit = safeConnectionFailure('psql: error: FATAL: 53300: too many connections for role "synthetic_inspector"');
+  assert.equal(connectionLimit, 'role_connection_limit_reached');
+  assert.doesNotMatch(JSON.stringify(connectionLimit), /synthetic_inspector|53300|FATAL|connections/);
   assert.equal(safeConnectionFailure('connection to server failed: Connection refused'), null);
 });
 
@@ -385,7 +391,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     activeSessionExit = new Promise((resolveExit) => activeSession.once('close', resolveExit));
     await waitForInspectorSession(psqlPath, postgresDb, steps, 1);
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'enforce one-connection limit while an inspector session is active', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).sqlState, '53300');
+    assert.equal(steps.at(-1).connectionFailure, 'role_connection_limit_reached');
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'disable-login.sql')], adminDb, 'disable inspector login after bounded synthetic inspection', { steps });
     await waitForInspectorSession(psqlPath, postgresDb, steps, 1);
     const activeExitCode = await activeSessionExit;

@@ -243,7 +243,7 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(loginHarness, /verify only the inspector LOGIN role has the one-connection limit/);
   assert.match(loginHarness, /reject login enablement when the LOGIN role exceeds one connection/);
   assert.match(loginHarness, /enable_login_role_attributes/);
-  assert.match(loginHarness, /sqlState, '53300'/);
+  assert.match(loginHarness, /enforce one-connection limit while an inspector session is active'[\s\S]*?connectionFailure, 'role_connection_limit_reached'/);
   assert.match(loginHarness, /existing bounded inspector session exits without forced termination/);
   assert.match(loginHarness, /await waitForInspectorSession\(psqlPath, postgresDb, steps, 0\)/);
 });
