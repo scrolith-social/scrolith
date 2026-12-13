@@ -373,7 +373,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
 
     runPsql(psqlPath, ['-c', "ALTER ROLE scrolith_kyc_acceptance_inspector_login VALID UNTIL 'epoch'"], adminMaintenance, 'expire the synthetic inspector password for the negative authentication case', { steps });
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject an expired synthetic SCRAM password', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).sqlState, '28P01');
+    assert.equal(steps.at(-1).connectionFailure, 'password_authentication_rejected');
 
     runPsql(psqlPath, ['-c', `ALTER ROLE scrolith_kyc_acceptance_inspector_login VALID UNTIL '${validUntil}'`], adminMaintenance, 'restore only the short-lived synthetic login window for session-disablement coverage', { steps });
     activeSession = spawn(psqlPath, args(['-c', 'SELECT pg_sleep(10)']), {

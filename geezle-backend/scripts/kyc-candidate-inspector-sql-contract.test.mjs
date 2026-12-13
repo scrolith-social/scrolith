@@ -237,7 +237,8 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(loginHarness, /set ephemeral SCRAM password/);
   assert.match(loginHarness, /reject an incorrect synthetic SCRAM password/);
   assert.match(loginHarness, /reject an expired synthetic SCRAM password/);
-  assert.match(loginHarness, /sqlState, '28P01'/);
+  assert.match(loginHarness, /reject an incorrect synthetic SCRAM password'[\s\S]*?connectionFailure, 'password_authentication_rejected'/);
+  assert.match(loginHarness, /reject an expired synthetic SCRAM password'[\s\S]*?connectionFailure, 'password_authentication_rejected'/);
   assert.match(loginHarness, /enforce one-connection limit while an inspector session is active/);
   assert.match(loginHarness, /verify only the inspector LOGIN role has the one-connection limit/);
   assert.match(loginHarness, /reject login enablement when the LOGIN role exceeds one connection/);
