@@ -82,7 +82,7 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
   const sqlState = (result.stderr ?? '').split(/\r?\n/)
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
-  steps?.push({ label, exitCode, expectedFailure, sqlState });
+  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState });
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
   else assert.equal(exitCode, 0, `${label} failed${sqlState ? ` (SQLSTATE ${sqlState})` : ' (diagnostic output withheld)'}`);
   return result.stdout ?? '';

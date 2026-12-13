@@ -101,6 +101,8 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(cleanup, /DROP ROLE scrolith_kyc_acceptance_inspector_login/);
   assert.doesNotMatch(enable + disable + cleanup, /PASSWORD\s*['"]|DROP OWNED/i);
   const loginHarness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
+  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState \}\)/,
+    'the disposable PostgreSQL harness must record the declared expected-failure option without referencing an undefined variable');
   assert.match(loginHarness, /set ephemeral SCRAM password/);
   assert.match(loginHarness, /reject an incorrect synthetic SCRAM password/);
   assert.match(loginHarness, /reject an expired synthetic SCRAM password/);
