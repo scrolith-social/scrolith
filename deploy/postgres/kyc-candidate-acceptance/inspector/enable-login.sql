@@ -171,6 +171,7 @@ DO $assertions$
 BEGIN
   IF NOT (SELECT rolcanlogin AND rolconnlimit = 1 AND rolvaliduntil > clock_timestamp()
                   AND rolvaliduntil <= clock_timestamp() + interval '2 hours'
+          FROM pg_catalog.pg_roles
           WHERE rolname = 'scrolith_kyc_acceptance_inspector_login') THEN
     RAISE EXCEPTION 'candidate inspector login did not enable with bounded connection and authentication expiry';
   END IF;

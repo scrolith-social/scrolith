@@ -197,6 +197,8 @@ test('credential enablement is separate and disablement does not terminate sessi
     'the one-connection limit belongs to the LOGIN principal; the NOLOGIN group has no connection to constrain');
   assert.match(setup, /CREATE ROLE scrolith_kyc_acceptance_inspector_login NOLOGIN INHERIT CONNECTION LIMIT 1/);
   assert.match(enable, /rolvaliduntil/);
+  assert.match(enable, /IF NOT \(SELECT rolcanlogin AND rolconnlimit = 1 AND rolvaliduntil > clock_timestamp\(\)[\s\S]*?FROM pg_catalog\.pg_roles\s+WHERE rolname = 'scrolith_kyc_acceptance_inspector_login'\)/,
+    'the post-enable role assertion must query the role catalog explicitly');
   assert.match(enable, /ledger_columns <> ARRAY\['finished_at', 'migration_name', 'rolled_back_at'\]/);
   assert.match(enable, /has_column_privilege\(login_oid, c\.oid, a\.attnum/);
   assert.match(enable, /has_sequence_privilege\(login_oid/);
