@@ -52,6 +52,8 @@ test('candidate setup creates only disabled, non-login catalog-inspector roles a
   assert.match(setup, /PUBLIC can read a public-schema relation or column/);
   assert.match(setup, /SECURITY DEFINER/);
   assert.match(setup, /acl\.privilege_type = 'CREATE'/);
+  assert.equal((setup.match(/IF pg_catalog\.pg_has_role\((?:login_oid|inspector_oid), '(?:scrolith_kyc_acceptance_runtime|scrolith_kyc_acceptance_migrator|azure_pg_admin)', 'MEMBER'\) THEN/g) ?? []).length, 6,
+    'each forbidden runtime, migrator, and Azure administrator membership path must remain a separate fail-closed assertion');
   assert.doesNotMatch(setup, /PASSWORD\s*['"]|GRANT\s+ALL|GRANT\s+SELECT\s+ON\s+ALL/i);
 });
 

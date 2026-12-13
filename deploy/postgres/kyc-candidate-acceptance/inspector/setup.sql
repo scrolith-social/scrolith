@@ -218,13 +218,26 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'candidate inspector roles have an unexpected direct database privilege';
   END IF;
-  IF pg_catalog.pg_has_role(login_oid, 'scrolith_kyc_acceptance_runtime', 'MEMBER')
-     OR pg_catalog.pg_has_role(login_oid, 'scrolith_kyc_acceptance_migrator', 'MEMBER')
-     OR pg_catalog.pg_has_role(login_oid, 'azure_pg_admin', 'MEMBER')
-     OR pg_catalog.pg_has_role(inspector_oid, 'scrolith_kyc_acceptance_runtime', 'MEMBER')
-     OR pg_catalog.pg_has_role(inspector_oid, 'scrolith_kyc_acceptance_migrator', 'MEMBER')
-     OR pg_catalog.pg_has_role(inspector_oid, 'azure_pg_admin', 'MEMBER') THEN
-    RAISE EXCEPTION 'candidate inspector must not be a member of runtime, migrator, or azure_pg_admin';
+  -- Keep the prohibited paths as individual assertions. This preserves the
+  -- fail-closed model while allowing the PG17 harness to identify the exact
+  -- offending path using only the numeric RAISE location.
+  IF pg_catalog.pg_has_role(login_oid, 'scrolith_kyc_acceptance_runtime', 'MEMBER') THEN
+    RAISE EXCEPTION 'candidate inspector login must not be a runtime member';
+  END IF;
+  IF pg_catalog.pg_has_role(login_oid, 'scrolith_kyc_acceptance_migrator', 'MEMBER') THEN
+    RAISE EXCEPTION 'candidate inspector login must not be a migrator member';
+  END IF;
+  IF pg_catalog.pg_has_role(login_oid, 'azure_pg_admin', 'MEMBER') THEN
+    RAISE EXCEPTION 'candidate inspector login must not be an Azure administrator member';
+  END IF;
+  IF pg_catalog.pg_has_role(inspector_oid, 'scrolith_kyc_acceptance_runtime', 'MEMBER') THEN
+    RAISE EXCEPTION 'candidate inspector group must not be a runtime member';
+  END IF;
+  IF pg_catalog.pg_has_role(inspector_oid, 'scrolith_kyc_acceptance_migrator', 'MEMBER') THEN
+    RAISE EXCEPTION 'candidate inspector group must not be a migrator member';
+  END IF;
+  IF pg_catalog.pg_has_role(inspector_oid, 'azure_pg_admin', 'MEMBER') THEN
+    RAISE EXCEPTION 'candidate inspector group must not be an Azure administrator member';
   END IF;
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_class AS c
