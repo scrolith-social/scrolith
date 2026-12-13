@@ -44,7 +44,7 @@ BEGIN
   IF runtime_oid IS NULL OR runtime_login_oid IS NULL OR migrator_oid IS NULL OR migrator_login_oid IS NULL THEN
     RAISE EXCEPTION 'candidate runtime and migrator group/login roles must already exist';
   END IF;
-  IF (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit
+  IF (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
       FROM pg_catalog.pg_roles WHERE oid = runtime_oid)
      OR (SELECT NOT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
          FROM pg_catalog.pg_roles WHERE oid = runtime_login_oid)

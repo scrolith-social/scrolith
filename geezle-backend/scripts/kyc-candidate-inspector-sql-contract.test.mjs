@@ -44,7 +44,15 @@ test('candidate inspector scripts pin database, PostgreSQL 17, and TLS without u
 });
 
 test('candidate setup creates only disabled, non-login catalog-inspector roles and rejects PUBLIC row access', async () => {
-  const setup = await read(resolve(inspectorRoot, 'setup.sql'));
+  const [setup, bootstrap] = await Promise.all([
+    read(resolve(inspectorRoot, 'setup.sql')),
+    read(resolve(repositoryRoot, 'deploy/postgres/kyc-candidate-acceptance/bootstrap-roles.sql'))
+  ]);
+  assert.match(bootstrap, /CREATE ROLE scrolith_kyc_acceptance_runtime NOLOGIN INHERIT/);
+  const runtimeRoleGuard = setup.match(/IF \(SELECT ([\s\S]*?) FROM pg_catalog\.pg_roles WHERE oid = runtime_oid\)/);
+  assert.ok(runtimeRoleGuard, 'inspector setup must validate the runtime group role attributes');
+  assert.match(runtimeRoleGuard[1], /OR NOT rolinherit/,
+    'inspector setup must accept the INHERIT runtime group created by candidate bootstrap');
   assert.match(setup, /CREATE ROLE scrolith_kyc_acceptance_inspector NOLOGIN NOINHERIT/);
   assert.match(setup, /CREATE ROLE scrolith_kyc_acceptance_inspector_login NOLOGIN INHERIT CONNECTION LIMIT 1/);
   assert.match(setup, /WITH INHERIT TRUE, SET FALSE, ADMIN FALSE/);
