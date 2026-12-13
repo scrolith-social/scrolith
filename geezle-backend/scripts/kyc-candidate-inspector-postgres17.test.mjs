@@ -83,13 +83,17 @@ function safeSqlPhase(stdout) {
 }
 
 function safeConnectionFailure(stderr) {
-  // libpq's psql diagnostic for a NOLOGIN role does not expose the SQLSTATE
-  // in its normal connection-error text. Reduce it to a fixed enum so the
-  // integration test can distinguish the expected policy denial from a
-  // network or password failure without retaining the diagnostic itself.
-  return /FATAL:\s*role\s+"[^"\r\n]+"\s+is not permitted to log in\b/i.test(String(stderr ?? ''))
-    ? 'role_login_disabled'
-    : null;
+  // libpq reports connection-time role/password denials as FATAL diagnostics;
+  // psql does not consistently expose their SQLSTATE. Reduce only known cases
+  // to fixed enums and never retain the role name or server message.
+  const diagnostic = String(stderr ?? '');
+  if (/FATAL:\s*role\s+"[^"\r\n]+"\s+is not permitted to log in\b/i.test(diagnostic)) {
+    return 'role_login_disabled';
+  }
+  if (/FATAL:\s*(?:28P01:\s*)?password authentication failed for user\s+"[^"\r\n]+"/i.test(diagnostic)) {
+    return 'password_authentication_rejected';
+  }
+  return null;
 }
 
 function safeUndefinedFunction(stderr, sqlState) {
@@ -175,11 +179,14 @@ test('safe PostgreSQL context parsing accepts multiline locations without retain
   assert.equal(safeSqlPhase('untrusted output SCROLITH_INSPECTOR_PHASE role-creation'), null);
 });
 
-test('safe PostgreSQL connection diagnostics distinguish NOLOGIN without retaining server text', () => {
+test('safe PostgreSQL connection diagnostics classify auth denials without retaining server text', () => {
   const noLogin = safeConnectionFailure('psql: error: connection failed: FATAL: role "synthetic_inspector" is not permitted to log in');
   assert.equal(noLogin, 'role_login_disabled');
   assert.doesNotMatch(JSON.stringify(noLogin), /synthetic_inspector|FATAL|connection/);
-  assert.equal(safeConnectionFailure('FATAL: password authentication failed for user "synthetic_inspector"'), null);
+  const badPassword = safeConnectionFailure('psql: error: FATAL: 28P01: password authentication failed for user "synthetic_inspector"');
+  assert.equal(badPassword, 'password_authentication_rejected');
+  assert.doesNotMatch(JSON.stringify(badPassword), /synthetic_inspector|28P01|FATAL/);
+  assert.equal(safeConnectionFailure('FATAL: password authentication failed for user "synthetic_inspector"'), 'password_authentication_rejected');
   assert.equal(safeConnectionFailure('connection to server failed: Connection refused'), null);
 });
 
@@ -322,7 +329,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     await writeFile(wrongPassfile, `localhost:${process.env.PGPORT}:${database}:scrolith_kyc_acceptance_inspector_login:${randomBytes(32).toString('base64url')}\n`, { encoding: 'utf8', mode: 0o600 });
     await chmod(wrongPassfile, 0o600);
     runPsql(psqlPath, ['-c', 'SELECT 1'], safeEnv('scrolith_kyc_acceptance_inspector_login', database, wrongPassfile), 'reject an incorrect synthetic SCRAM password', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).sqlState, '28P01');
+    assert.equal(steps.at(-1).connectionFailure, 'password_authentication_rejected');
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'accept the temporary correct synthetic SCRAM password', { steps }).trim();
     const passwordMethod = runPsql(psqlPath, ['-c', "SELECT current_setting('password_encryption')"], adminMaintenance, 'verify disposable PostgreSQL uses SCRAM password hashing', { steps }).trim();
     assert.equal(passwordMethod, 'scram-sha-256');
