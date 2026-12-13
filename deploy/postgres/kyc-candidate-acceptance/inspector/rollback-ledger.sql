@@ -61,7 +61,59 @@ BEGIN
        SELECT 1 FROM pg_catalog.pg_attribute AS a
        WHERE a.attrelid = ledger_oid AND a.attnum > 0 AND NOT a.attisdropped
          AND pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector_login', ledger_oid, a.attnum, 'INSERT,UPDATE,REFERENCES')
-     ) THEN
+     ) OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_class AS c
+       JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.oid <> ledger_oid
+         AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+         AND (
+           pg_catalog.has_table_privilege(inspector_oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+           OR pg_catalog.has_table_privilege('scrolith_kyc_acceptance_inspector_login', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+         )
+     ) OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_class AS c
+       JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+       JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+       WHERE n.nspname = 'public' AND c.oid <> ledger_oid
+         AND a.attnum > 0 AND NOT a.attisdropped
+         AND (
+           pg_catalog.has_column_privilege(inspector_oid, c.oid, a.attnum, 'SELECT,INSERT,UPDATE,REFERENCES')
+           OR pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector_login', c.oid, a.attnum, 'SELECT,INSERT,UPDATE,REFERENCES')
+         )
+     ) OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_class AS c
+       JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relkind = 'S'
+         AND (
+           pg_catalog.has_sequence_privilege(inspector_oid, c.oid, 'USAGE,SELECT,UPDATE')
+           OR pg_catalog.has_sequence_privilege('scrolith_kyc_acceptance_inspector_login', c.oid, 'USAGE,SELECT,UPDATE')
+         )
+     ) OR EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_proc AS p
+       JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.prosecdef
+         AND (
+           pg_catalog.has_function_privilege(inspector_oid, p.oid, 'EXECUTE')
+           OR pg_catalog.has_function_privilege('scrolith_kyc_acceptance_inspector_login', p.oid, 'EXECUTE')
+         )
+     ) OR pg_catalog.has_database_privilege(inspector_oid, current_database(), 'CREATE')
+       OR pg_catalog.has_database_privilege('scrolith_kyc_acceptance_inspector_login', current_database(), 'CREATE')
+       OR pg_catalog.has_schema_privilege(inspector_oid, 'public', 'CREATE')
+       OR pg_catalog.has_schema_privilege('scrolith_kyc_acceptance_inspector_login', 'public', 'CREATE')
+       OR EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_database AS d
+         CROSS JOIN LATERAL pg_catalog.aclexplode(
+           COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))
+         ) AS acl
+         WHERE d.datname = current_database()
+           AND acl.grantee IN (inspector_oid, pg_catalog.to_regrole('scrolith_kyc_acceptance_inspector_login'))
+           AND acl.privilege_type IN ('CREATE', 'TEMPORARY')
+       ) THEN
     RAISE EXCEPTION 'candidate inspector ledger ACL is partial or unexpected; no rollback was applied';
   END IF;
 END

@@ -95,10 +95,28 @@ test('ledger grant and rollback are exact, guarded, and transactional', async ()
   assert.ok(rollback.indexOf('BEGIN;') < rollback.indexOf('DO $guard$'), 'rollback ACL checks and mutation must share the atomic transaction');
   assert.match(rollback, /actual <> expected/);
   assert.match(rollback, /login_actual <> expected/);
+  assert.match(rollback, /n\.nspname = 'public' AND c\.oid <> ledger_oid[\s\S]*?has_table_privilege\(inspector_oid, c\.oid/,
+    'rollback must reject relation-level access outside the migration ledger before revoking the ledger grant');
+  assert.match(rollback, /n\.nspname = 'public' AND c\.oid <> ledger_oid[\s\S]*?has_column_privilege\(inspector_oid, c\.oid/,
+    'rollback must reject direct or inherited application-column access before revoking the ledger grant');
+  assert.match(rollback, /has_column_privilege\('scrolith_kyc_acceptance_inspector_login', c\.oid/,
+    'rollback must evaluate effective access for the actual login principal too');
+  assert.match(rollback, /has_sequence_privilege[\s\S]*?has_function_privilege[\s\S]*?has_database_privilege[\s\S]*?has_schema_privilege/,
+    'rollback must reject other public-object access paths before changing the ledger ACL');
   assert.match(rollback, /REVOKE SELECT \(migration_name, finished_at, rolled_back_at\)/);
   assert.match(rollback, /BEGIN;/);
   assert.match(rollback, /COMMIT;/);
   assert.doesNotMatch(rollback, /^\s*(?:DROP TABLE|DELETE FROM|TRUNCATE)\b/im);
+});
+
+test('candidate rollback rejection preserves unexpected KYC and intended ledger ACLs', async () => {
+  const [rollback, harness] = await Promise.all([
+    read(resolve(inspectorRoot, 'rollback-ledger.sql')),
+    read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'))
+  ]);
+  assert.match(rollback, /candidate inspector ledger ACL is partial or unexpected; no rollback was applied/);
+  assert.match(harness, /reject ledger rollback while inspector login retains direct KYC access[\s\S]*?rollback_acl_state_rejected[\s\S]*?verify rejected rollback leaves unexpected KYC access untouched[\s\S]*?assert\.equal\(unexpectedKycAccessPreserved, 'true'\)[\s\S]*?verify rejected rollback preserved all intended ledger grants[\s\S]*?assert\.equal\(grantStillIntact, 'true\|true\|true'\)/,
+    'the disposable PG17 case must prove a rejected rollback changes neither the unexpected app ACL nor the ledger grant');
 });
 
 test('ledger grant and rollback validate the dedicated login then activate the NOLOGIN group', async () => {

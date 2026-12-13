@@ -407,6 +407,8 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
     assert.equal(steps.at(-1).sqlGuard, 'rollback_acl_state_rejected');
+    const unexpectedKycAccessPreserved = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector_login','public.\"KYCDocument\"','private_document_bytes','SELECT')::text"], adminDb, 'verify rejected rollback leaves unexpected KYC access untouched for explicit operator repair', { steps }).trim();
+    assert.equal(unexpectedKycAccessPreserved, 'true');
     const grantStillIntact = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify rejected rollback preserved all intended ledger grants', { steps }).trim();
     assert.equal(grantStillIntact, 'true|true|true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC ACL drift before rollback', { steps });
