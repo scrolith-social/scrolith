@@ -4,8 +4,9 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 -- Grant only the three ledger columns read by the candidate inspection report.
--- Connect as the dedicated migrator login with its NOLOGIN group selected in
--- the startup options. This transaction never reads application rows.
+-- Connect as the dedicated migrator login, issue SET ROLE to its NOLOGIN group
+-- in the same psql session, then run this file. This transaction never reads
+-- application rows.
 DO $guard$
 DECLARE
   ledger_oid oid := pg_catalog.to_regclass('public."_prisma_migrations"');
@@ -22,7 +23,7 @@ BEGIN
   END IF;
   IF session_user <> 'scrolith_kyc_acceptance_migrator_login'
      OR current_user <> 'scrolith_kyc_acceptance_migrator' THEN
-    RAISE EXCEPTION 'candidate ledger grant requires the migrator login with its group active at connection start';
+    RAISE EXCEPTION 'candidate ledger grant requires the migrator login with its group active';
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_stat_ssl

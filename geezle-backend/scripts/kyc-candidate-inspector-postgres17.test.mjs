@@ -48,6 +48,13 @@ function args(extra) {
   return ['-X', '-w', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-A', '-t', '-q', ...extra];
 }
 
+function migratorRoleArgs(extra) {
+  // The login is deliberately NOINHERIT and receives SET (not INHERIT) on
+  // the migrator group. Activate that group after connection in the same
+  // psql session before running its guarded SQL or synthetic ACL operation.
+  return ['-c', 'SET ROLE scrolith_kyc_acceptance_migrator', ...extra];
+}
+
 function safeSqlContext(stderr) {
   // PostgreSQL may put a multi-line SQL statement in CONTEXT before emitting
   // the PL/pgSQL location on its own line. Match only that fixed location
@@ -252,21 +259,19 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     const stillDisabledAfterValidityFailures = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify invalid validity requests leave inspector disabled', { steps }).trim();
     assert.equal(stillDisabledAfterValidityFailures, 'true');
 
-    const migratorEnv = safeEnv('scrolith_kyc_acceptance_migrator_login', database, passfile, {
-      PGOPTIONS: '-c role=scrolith_kyc_acceptance_migrator'
-    });
+    const migratorEnv = safeEnv('scrolith_kyc_acceptance_migrator_login', database, passfile);
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_note) ON public."User" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce synthetic direct application-column ACL drift', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'grant-ledger.sql')], migratorEnv, 'reject direct application-column ACL before ledger grant', { expectFailure: true, steps });
+    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'grant-ledger.sql')]), migratorEnv, 'reject direct application-column ACL before ledger grant', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
     const noPartialLedger = runPsql(psqlPath, ['-c', "SELECT (NOT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT'))::text"], adminDb, 'assert rejected grant did not create ledger access', { steps }).trim();
     assert.equal(noPartialLedger, 'true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_note) ON public."User" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic direct application-column ACL drift', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'grant-ledger.sql')], migratorEnv, 'apply exact three-column ledger grant as migrator group', { steps });
-    runPsql(psqlPath, ['-c', 'REVOKE SELECT (finished_at) ON TABLE public."_prisma_migrations" FROM scrolith_kyc_acceptance_inspector'], migratorEnv, 'introduce synthetic partial ACL state', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject partial rollback state', { expectFailure: true, steps });
+    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'grant-ledger.sql')]), migratorEnv, 'apply exact three-column ledger grant as migrator group', { steps });
+    runPsql(psqlPath, migratorRoleArgs(['-c', 'REVOKE SELECT (finished_at) ON TABLE public."_prisma_migrations" FROM scrolith_kyc_acceptance_inspector']), migratorEnv, 'introduce synthetic partial ACL state', { steps });
+    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'rollback-ledger.sql')]), migratorEnv, 'reject partial rollback state', { expectFailure: true, steps });
     const partialUnchanged = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify failed rollback made no additional ACL changes', { steps }).trim();
     assert.equal(partialUnchanged, 'true|false|true');
-    runPsql(psqlPath, ['-c', 'GRANT SELECT (finished_at) ON TABLE public."_prisma_migrations" TO scrolith_kyc_acceptance_inspector'], migratorEnv, 'restore only synthetic partial ACL', { steps });
+    runPsql(psqlPath, migratorRoleArgs(['-c', 'GRANT SELECT (finished_at) ON TABLE public."_prisma_migrations" TO scrolith_kyc_acceptance_inspector']), migratorEnv, 'restore only synthetic partial ACL', { steps });
 
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC-column ACL drift before login enablement', { steps });
     runPsql(psqlPath, ['-v', `inspector_valid_until=${validUntil}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement while private KYC-column ACL exists', { expectFailure: true, steps });
@@ -350,12 +355,12 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1 AND rolvaliduntil <= timestamptz '1970-01-01 00:00:01+00')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login is disabled, expired, and connection limited', { steps }).trim();
     assert.equal(loginDisabled, 'true');
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC ACL drift before inspector grant rollback', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
+    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'rollback-ledger.sql')]), migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
     const grantStillIntact = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify rejected rollback preserved all intended ledger grants', { steps }).trim();
     assert.equal(grantStillIntact, 'true|true|true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC ACL drift before rollback', { steps });
-    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'revoke only the exact three ledger-column grants', { steps });
+    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'rollback-ledger.sql')]), migratorEnv, 'revoke only the exact three ledger-column grants', { steps });
     const noLedgerAccess = runPsql(psqlPath, ['-c', "SELECT (NOT pg_catalog.has_table_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','SELECT') AND NOT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT'))::text"], adminDb, 'assert ledger select removed after rollback', { steps }).trim();
     assert.equal(noLedgerAccess, 'true');
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'cleanup-roles.sql')], adminDb, 'remove only test inspector roles after grants and sessions are clear', { steps });

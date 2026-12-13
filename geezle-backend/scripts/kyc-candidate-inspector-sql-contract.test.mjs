@@ -100,6 +100,29 @@ test('ledger grant and rollback are exact, guarded, and transactional', async ()
   assert.doesNotMatch(rollback, /^\s*(?:DROP TABLE|DELETE FROM|TRUNCATE)\b/im);
 });
 
+test('migrator login activates its NOLOGIN group explicitly in the same psql session', async () => {
+  const [grant, rollback, harness] = await Promise.all([
+    read(resolve(inspectorRoot, 'grant-ledger.sql')),
+    read(resolve(inspectorRoot, 'rollback-ledger.sql')),
+    read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'))
+  ]);
+  assert.match(grant, /Connect as the dedicated migrator login, issue SET ROLE to its NOLOGIN group/i);
+  assert.match(grant, /in the same psql session/i);
+  assert.match(harness, /function migratorRoleArgs\(extra\)[\s\S]*?return \['-c', 'SET ROLE scrolith_kyc_acceptance_migrator', \.\.\.extra\]/);
+  assert.doesNotMatch(harness, /PGOPTIONS:\s*['"]-c role=scrolith_kyc_acceptance_migrator/,
+    'the startup option must not be used to select the group role');
+  const migratorCalls = harness.split(/\r?\n/).filter((line) => line.includes('runPsql(psqlPath,') && line.includes('migratorEnv'));
+  assert.ok(migratorCalls.length > 0);
+  assert.ok(migratorCalls.every((line) => line.includes('migratorRoleArgs([')),
+    'all guarded grant, rollback, and synthetic ACL operations must activate the migrator group first');
+  for (const sqlFile of ['grant-ledger.sql', 'rollback-ledger.sql']) {
+    assert.match(harness, new RegExp(`migratorRoleArgs\\(\\['-f', resolve\\(inspectorRoot, '${sqlFile}'\\)\\]\\)`),
+      `${sqlFile} must execute after the explicit SET ROLE command`);
+  }
+  assert.match(rollback, /current_user <> 'scrolith_kyc_acceptance_migrator'/,
+    'rollback must retain its current-role guard');
+});
+
 test('credential enablement is separate and disablement does not terminate sessions', async () => {
   const [enable, disable, cleanup, setup] = await Promise.all([
     read(resolve(inspectorRoot, 'enable-login.sql')),
