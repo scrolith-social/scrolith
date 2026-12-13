@@ -56,17 +56,33 @@ function safeSqlContext(stderr) {
   return match ? { line: Number(match[1]), operation: match[2] } : null;
 }
 
+function safeSqlPhase(stdout) {
+  const phases = new Map([
+    ['SCROLITH_INSPECTOR_PHASE preflight', 'preflight'],
+    ['SCROLITH_INSPECTOR_PHASE role-creation', 'role-creation'],
+    ['SCROLITH_INSPECTOR_PHASE base-grants', 'base-grants'],
+    ['SCROLITH_INSPECTOR_PHASE privilege-assertions', 'privilege-assertions']
+  ]);
+  let phase = null;
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    const knownPhase = phases.get(line.trim());
+    if (knownPhase !== undefined) phase = knownPhase;
+  }
+  return phase;
+}
+
 function safeUndefinedFunction(stderr, sqlState) {
   if (sqlState !== '42883') return null;
   const match = String(stderr ?? '').match(/ERROR:\s+42883:\s+function ((?:pg_catalog\.)?[A-Za-z_][A-Za-z0-9_.]*)\s*\(/);
   return match ? match[1] : null;
 }
 
-function failureSuffix(sqlState, sqlContext, undefinedFunction) {
+function failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase) {
   const state = sqlState ? ` (SQLSTATE ${sqlState}` : ' (diagnostic output withheld';
   const context = sqlContext === null ? '' : `, PL/pgSQL ${sqlContext.operation} line ${sqlContext.line}`;
   const functionName = undefinedFunction === null ? '' : `, undefined function ${undefinedFunction}`;
-  return `${state}${context}${functionName})`;
+  const phase = sqlPhase === null ? '' : `, setup phase ${sqlPhase}`;
+  return `${state}${context}${functionName}${phase})`;
 }
 
 function pgpassEscape(value) {
@@ -90,9 +106,10 @@ async function setScramPassword(psqlPath, roleName, user, db, passfile, adminEnv
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
   const sqlContext = safeSqlContext(result.stderr);
+  const sqlPhase = safeSqlPhase(result.stdout);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
-  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction });
-  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext, undefinedFunction)}`);
+  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase });
+  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase)}`);
   await writeFile(passfile, `${pgpassEscape('localhost')}:${process.env.PGPORT}:${pgpassEscape(db)}:${pgpassEscape(user)}:${password}\n`, { encoding: 'utf8', mode: 0o600 });
   await chmod(passfile, 0o600);
 }
@@ -106,10 +123,11 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
   const sqlContext = safeSqlContext(result.stderr);
+  const sqlPhase = safeSqlPhase(result.stdout);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
-  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction });
+  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase });
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
-  else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction)}`);
+  else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase)}`);
   return result.stdout ?? '';
 }
 
@@ -128,6 +146,8 @@ test('safe PostgreSQL context parsing accepts multiline locations without retain
   assert.deepEqual(context, { line: 84, operation: 'IF' });
   assert.doesNotMatch(JSON.stringify(context), /SYNTHETIC_PRIVATE_SENTINEL|public|SELECT/);
   assert.equal(safeSqlContext('ERROR: synthetic error without context'), null);
+  assert.equal(safeSqlPhase('SCROLITH_INSPECTOR_PHASE preflight\nSCROLITH_INSPECTOR_PHASE role-creation'), 'role-creation');
+  assert.equal(safeSqlPhase('untrusted output SCROLITH_INSPECTOR_PHASE role-creation'), null);
 });
 
 test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls back on disposable TLS PostgreSQL 17', {

@@ -2,6 +2,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
+\echo SCROLITH_INSPECTOR_PHASE preflight
 DO $preflight$
 DECLARE
   operator_oid oid;
@@ -153,6 +154,7 @@ $preflight$;
 
 -- No password is set here. Provision it through the approved interactive
 -- password prompt and secret store, then run enable-login.sql separately.
+\echo SCROLITH_INSPECTOR_PHASE role-creation
 DO $create_roles$
 BEGIN
   EXECUTE 'CREATE ROLE scrolith_kyc_acceptance_inspector NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS';
@@ -160,12 +162,14 @@ BEGIN
 END
 $create_roles$;
 
+\echo SCROLITH_INSPECTOR_PHASE base-grants
 GRANT scrolith_kyc_acceptance_inspector TO scrolith_kyc_acceptance_inspector_login
   WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
 GRANT CONNECT ON DATABASE scrolith_kyc_acceptance_test
   TO scrolith_kyc_acceptance_inspector;
 GRANT USAGE ON SCHEMA public TO scrolith_kyc_acceptance_inspector;
 
+\echo SCROLITH_INSPECTOR_PHASE privilege-assertions
 DO $assertions$
 DECLARE
   inspector_oid oid := 'scrolith_kyc_acceptance_inspector'::regrole;
