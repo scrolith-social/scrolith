@@ -267,21 +267,22 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     assert.equal(stillDisabledAfterValidityFailures, 'true');
 
     const migratorEnv = safeEnv('scrolith_kyc_acceptance_migrator_login', database, passfile);
-    const migratorLoginContext = runPsql(psqlPath, ['-c', "SELECT current_database() || '|' || current_setting('server_version_num') || '|' || session_user || '|' || current_user"], migratorEnv, 'verify migrator login database, server, and authenticated role before ledger grant', { steps }).trim();
-    const [migratorDatabase, serverVersionNum, migratorSessionUser, migratorCurrentUser] = parseCandidateInspectorIdentityContext(migratorLoginContext, 4) ?? [];
+    const migratorLoginContext = runPsql(psqlPath, ['-c', "SELECT current_database() || '|' || current_setting('server_version_num') || '|' || session_user || '|' || current_user || '|' || COALESCE((SELECT ssl::text FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()), 'none')"], migratorEnv, 'verify migrator login database, server, authenticated role, and TLS before ledger grant', { steps }).trim();
+    const [migratorDatabase, serverVersionNum, migratorSessionUser, migratorCurrentUser, migratorTls] = parseCandidateInspectorIdentityContext(migratorLoginContext, 5) ?? [];
     summary.migratorSession = migratorDatabase === undefined
       ? { contextStatus: 'unparseable' }
-      : { database: migratorDatabase, serverVersionNum, sessionUser: migratorSessionUser, currentUser: migratorCurrentUser };
+      : { database: migratorDatabase, serverVersionNum, sessionUser: migratorSessionUser, currentUser: migratorCurrentUser, tls: migratorTls };
     assert.equal(migratorDatabase, database);
     assert.match(serverVersionNum ?? '', /^\d{6}$/);
     assert.equal(migratorSessionUser, 'scrolith_kyc_acceptance_migrator_login');
     assert.equal(migratorCurrentUser, 'scrolith_kyc_acceptance_migrator_login');
     assert.match(serverVersionNum, /^17\d{4}$/);
-    const migratorGroupContext = runPsql(psqlPath, migratorRoleArgs(['-c', "SELECT current_database() || '|' || session_user || '|' || current_user"]), migratorEnv, 'verify psql role transition on the same authenticated session', { steps }).trim();
-    const [roleDatabase, roleSessionUser, roleCurrentUser] = parseCandidateInspectorIdentityContext(migratorGroupContext, 3) ?? [];
+    assert.equal(migratorTls, 'true');
+    const migratorGroupContext = runPsql(psqlPath, migratorRoleArgs(['-c', "SELECT current_database() || '|' || session_user || '|' || current_user || '|' || COALESCE((SELECT ssl::text FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()), 'none')"]), migratorEnv, 'verify psql role transition on the same authenticated session', { steps }).trim();
+    const [roleDatabase, roleSessionUser, roleCurrentUser, roleTls] = parseCandidateInspectorIdentityContext(migratorGroupContext, 4) ?? [];
     summary.migratorRoleTransition = roleDatabase === undefined
       ? { contextStatus: 'unparseable' }
-      : { database: roleDatabase, sessionUser: roleSessionUser, currentUser: roleCurrentUser };
+      : { database: roleDatabase, sessionUser: roleSessionUser, currentUser: roleCurrentUser, tls: roleTls };
     assert.equal(roleDatabase, database);
     assert.equal(roleSessionUser, 'scrolith_kyc_acceptance_migrator_login');
     assert.equal(roleCurrentUser, 'scrolith_kyc_acceptance_migrator');

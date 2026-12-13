@@ -113,17 +113,19 @@ test('ledger grant and rollback validate the dedicated login then activate the N
     assert.ok(sql.indexOf('DO $login_identity$') < sql.indexOf('SET ROLE scrolith_kyc_acceptance_migrator;'));
     assert.ok(sql.indexOf('SET ROLE scrolith_kyc_acceptance_migrator;') < sql.indexOf('BEGIN;'),
       `${name} must activate the group before its mutation transaction`);
+    assert.ok(sql.indexOf('pg_stat_ssl') < sql.indexOf('SET ROLE scrolith_kyc_acceptance_migrator;'),
+      `${name} must verify TLS as the authenticated login before changing current_user`);
   }
   assert.match(harness, /function migratorRoleArgs\(extra\)[\s\S]*?return \['-c', 'SET ROLE scrolith_kyc_acceptance_migrator', \.\.\.extra\]/);
-  assert.match(harness, /parseCandidateInspectorIdentityContext\(migratorLoginContext, 4\)[\s\S]*summary\.migratorSession = migratorDatabase === undefined[\s\S]*assert\.equal\(migratorDatabase, database\)/,
-    'the sanitized live connection identity must be retained in failure evidence before target assertions run');
+  assert.match(harness, /parseCandidateInspectorIdentityContext\(migratorLoginContext, 5\)[\s\S]*summary\.migratorSession = migratorDatabase === undefined[\s\S]*assert\.equal\(migratorDatabase, database\)[\s\S]*assert\.equal\(migratorTls, 'true'\)/,
+    'the sanitized live database, login, and TLS state must be retained before target assertions run');
   assert.doesNotMatch(harness, /PGOPTIONS:\s*['"]-c role=scrolith_kyc_acceptance_migrator/,
     'the startup option must not be used to select the group role');
   const migratorCalls = harness.split(/\r?\n/).filter((line) => line.includes('runPsql(psqlPath,') && line.includes('migratorEnv'));
   assert.ok(migratorCalls.length > 0);
   assert.ok(migratorCalls.every((line) => (
     line.includes('migratorRoleArgs([') ||
-    line.includes('verify migrator login database, server, and authenticated role before ledger grant') ||
+    line.includes('verify migrator login database, server, authenticated role, and TLS before ledger grant') ||
     line.includes("['-f', resolve(inspectorRoot, 'grant-ledger.sql')") ||
     line.includes("['-f', resolve(inspectorRoot, 'rollback-ledger.sql')")
   )),
@@ -167,9 +169,9 @@ test('candidate PG17 diagnostics expose only fixed allowlisted SQL guard categor
 
 test('candidate PG17 harness verifies the exact migrator target and both role identities before grant SQL', async () => {
   const harness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
-  assert.match(harness, /verify migrator login database, server, and authenticated role before ledger grant/);
+  assert.match(harness, /verify migrator login database, server, authenticated role, and TLS before ledger grant/);
   assert.match(harness, /verify psql role transition on the same authenticated session/);
-  assert.match(harness, /parseCandidateInspectorIdentityContext\(migratorGroupContext, 3\)[\s\S]*summary\.migratorRoleTransition = roleDatabase === undefined[\s\S]*assert\.equal\(roleDatabase, database\)[\s\S]*assert\.equal\(roleSessionUser, 'scrolith_kyc_acceptance_migrator_login'\)[\s\S]*assert\.equal\(roleCurrentUser, 'scrolith_kyc_acceptance_migrator'\)/,
+  assert.match(harness, /parseCandidateInspectorIdentityContext\(migratorGroupContext, 4\)[\s\S]*summary\.migratorRoleTransition = roleDatabase === undefined[\s\S]*assert\.equal\(roleDatabase, database\)[\s\S]*assert\.equal\(roleSessionUser, 'scrolith_kyc_acceptance_migrator_login'\)[\s\S]*assert\.equal\(roleCurrentUser, 'scrolith_kyc_acceptance_migrator'\)/,
     'the verified same-session group transition must be summarized before its assertions can fail');
   assert.match(harness, /sqlGuard, connectionFailure/);
 });

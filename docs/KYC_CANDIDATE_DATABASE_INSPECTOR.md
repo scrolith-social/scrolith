@@ -114,8 +114,8 @@ security review. Do not run these scripts against Azure as part of this PR.
    executed as the separate migrator group.
 3. After migrations finish, run `inspector/grant-ledger.sql` as
    `scrolith_kyc_acceptance_migrator_login`. The script verifies the
-   authenticated login, activates only its `SET`-permitted NOLOGIN migrator
-   group, then verifies the database, PostgreSQL 17, TLS, ledger owner,
+   authenticated login and TLS state, activates only its `SET`-permitted
+   NOLOGIN migrator group, then verifies the database, PostgreSQL 17, ledger owner,
    inspector state, and exact pre-grant ACL before granting the three ledger
    columns. Do not supply a startup `role` option; the script performs and
    guards the role transition itself.
@@ -139,8 +139,8 @@ security review. Do not run these scripts against Azure as part of this PR.
    The job has no ingress, one replica, no retries, a 120-second timeout, and
    only 0.25 vCPU/0.5 GiB. It sets libpq `sslmode=verify-full`, the canonical
    PostgreSQL hostname, and the system CA bundle. The client verifies the
-   server certificate and hostname; the SQL-side `pg_stat_ssl` assertion only
-   verifies encryption.
+   server certificate and hostname; the SQL-side `pg_stat_ssl` assertion checks
+   encryption while the authenticated login is active, before `SET ROLE`.
 7. Immediately after the report, run `inspector/disable-login.sql`. It sets
    `NOLOGIN` and reports remaining sessions; it does not terminate sessions.
    Wait for the job to exit and require the session count to reach zero before

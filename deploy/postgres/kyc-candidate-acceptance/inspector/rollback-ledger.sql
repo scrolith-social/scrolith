@@ -6,6 +6,12 @@ BEGIN
   IF session_user <> 'scrolith_kyc_acceptance_migrator_login' THEN
     RAISE EXCEPTION 'candidate ledger rollback requires the dedicated migrator login';
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_stat_ssl
+    WHERE pid = pg_catalog.pg_backend_pid() AND ssl
+  ) THEN
+    RAISE EXCEPTION 'candidate ledger rollback requires TLS';
+  END IF;
 END
 $login_identity$;
 
@@ -28,12 +34,6 @@ BEGIN
      OR session_user <> 'scrolith_kyc_acceptance_migrator_login'
      OR current_user <> 'scrolith_kyc_acceptance_migrator' THEN
     RAISE EXCEPTION 'candidate ledger rollback requires the named PostgreSQL 17 database and migrator group';
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_stat_ssl
-    WHERE pid = pg_catalog.pg_backend_pid() AND ssl
-  ) THEN
-    RAISE EXCEPTION 'candidate ledger rollback requires TLS';
   END IF;
   IF ledger_oid IS NULL OR inspector_oid IS NULL THEN
     RAISE EXCEPTION 'candidate migration ledger or inspector role is missing';
