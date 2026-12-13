@@ -53,10 +53,17 @@ function safeSqlContextLine(stderr) {
   return match ? Number(match[1]) : null;
 }
 
-function failureSuffix(sqlState, contextLine) {
+function safeUndefinedFunction(stderr, sqlState) {
+  if (sqlState !== '42883') return null;
+  const match = String(stderr ?? '').match(/ERROR:\s+42883:\s+function ((?:pg_catalog\.)?[A-Za-z_][A-Za-z0-9_.]*)\s*\(/);
+  return match ? match[1] : null;
+}
+
+function failureSuffix(sqlState, contextLine, undefinedFunction) {
   const state = sqlState ? ` (SQLSTATE ${sqlState}` : ' (diagnostic output withheld';
   const context = contextLine === null ? '' : `, SQL RAISE line ${contextLine}`;
-  return `${state}${context})`;
+  const functionName = undefinedFunction === null ? '' : `, undefined function ${undefinedFunction}`;
+  return `${state}${context}${functionName})`;
 }
 
 function pgpassEscape(value) {
@@ -80,8 +87,9 @@ async function setScramPassword(psqlPath, roleName, user, db, passfile, adminEnv
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
   const sqlContext = safeSqlContextLine(result.stderr);
-  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext });
-  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext)}`);
+  const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
+  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext, undefinedFunction });
+  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext, undefinedFunction)}`);
   await writeFile(passfile, `${pgpassEscape('localhost')}:${process.env.PGPORT}:${pgpassEscape(db)}:${pgpassEscape(user)}:${password}\n`, { encoding: 'utf8', mode: 0o600 });
   await chmod(passfile, 0o600);
 }
@@ -95,9 +103,10 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
   const sqlContext = safeSqlContextLine(result.stderr);
-  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext });
+  const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
+  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext, undefinedFunction });
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
-  else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext)}`);
+  else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction)}`);
   return result.stdout ?? '';
 }
 
