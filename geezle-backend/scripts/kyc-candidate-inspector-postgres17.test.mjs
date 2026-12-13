@@ -243,9 +243,11 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject inspector connection while login is NOLOGIN', { expectFailure: true, steps });
     assert.equal(steps.at(-1).connectionFailure, 'role_login_disabled');
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement without a bounded validity parameter', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, 'P0001');
     assert.equal(steps.at(-1).exitCode, 3);
     const excessiveValidity = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
     runPsql(psqlPath, ['-v', `inspector_valid_until=${excessiveValidity}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement beyond the two-hour bound', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, 'P0001');
     assert.equal(steps.at(-1).exitCode, 3);
     const stillDisabledAfterValidityFailures = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify invalid validity requests leave inspector disabled', { steps }).trim();
     assert.equal(stillDisabledAfterValidityFailures, 'true');

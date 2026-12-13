@@ -2,7 +2,11 @@
 \if :{?inspector_valid_until}
 \else
   \echo ERROR: inspector_valid_until is required and must be between five minutes and two hours from now
-  \quit 3
+  DO $missing_parameter$
+  BEGIN
+    RAISE EXCEPTION 'inspector_valid_until is required and must be between five minutes and two hours from now';
+  END
+  $missing_parameter$;
 \endif
 BEGIN;
 SET LOCAL statement_timeout = '30s';
@@ -150,7 +154,11 @@ SELECT CASE WHEN :'inspector_valid_until'::timestamptz >= clock_timestamp() + in
 \else
   \echo ERROR: inspector_valid_until is outside the approved five-minute to two-hour window
   ROLLBACK;
-  \quit 3
+  DO $invalid_validity$
+  BEGIN
+    RAISE EXCEPTION 'inspector_valid_until is outside the approved five-minute to two-hour window';
+  END
+  $invalid_validity$;
 \endif
 
 -- The password or identity credential must already be provisioned through a

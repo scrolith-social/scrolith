@@ -33,7 +33,11 @@ SELECT COALESCE((
 \if :kyc_tls_active
 \else
   \echo ERROR: candidate inspection requires a TLS connection
-  \quit 3
+  DO $tls_required$
+  BEGIN
+    RAISE EXCEPTION 'candidate inspection requires a TLS connection';
+  END
+  $tls_required$;
 \endif
 SELECT current_database() AS database_name,
        session_user AS authenticated_login,

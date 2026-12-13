@@ -30,6 +30,8 @@ test('candidate inspector scripts pin database, PostgreSQL 17, and TLS without u
   assert.match(inspect, /SET LOCAL statement_timeout = '30s'/);
   assert.match(inspect, /SET LOCAL lock_timeout = '5s'/);
   assert.match(inspect, /\nCOMMIT;\s*$/);
+  assert.match(inspect, /\\if :kyc_tls_active[\s\S]*?DO \$tls_required\$[\s\S]*?RAISE EXCEPTION 'candidate inspection requires a TLS connection'/);
+  assert.doesNotMatch(inspect, /\\quit\s+\d/);
   assert.doesNotMatch(inspect, /SET ROLE scrolith_kyc_acceptance_migrator/);
   assert.doesNotMatch(inspect, /SELECT\s+[^;]*\s+FROM\s+public\."(?:User|KYCDocument)"/is);
   assert.match(inspect, /count\(migration_name\)/);
@@ -107,8 +109,11 @@ test('credential enablement is separate and disablement does not terminate sessi
   ]);
   assert.match(enable, /ALTER ROLE scrolith_kyc_acceptance_inspector_login LOGIN/);
   assert.match(enable, /inspector_valid_until is required/);
+  assert.match(enable, /\\if :\{\?inspector_valid_until\}[\s\S]*?DO \$missing_parameter\$[\s\S]*?RAISE EXCEPTION 'inspector_valid_until is required/);
   assert.match(enable, /interval '5 minutes'/);
   assert.match(enable, /interval '2 hours'/);
+  assert.match(enable, /DO \$invalid_validity\$[\s\S]*?RAISE EXCEPTION 'inspector_valid_until is outside/);
+  assert.doesNotMatch(enable, /\\quit\s+\d/);
   assert.match(enable, /LOGIN CONNECTION LIMIT 1 VALID UNTIL :'inspector_valid_until'/);
   assert.match(enable, /rolvaliduntil/);
   assert.match(enable, /ledger_columns <> ARRAY\['finished_at', 'migration_name', 'rolled_back_at'\]/);
