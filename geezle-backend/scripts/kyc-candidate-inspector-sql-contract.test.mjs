@@ -123,13 +123,17 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(cleanup, /DROP ROLE scrolith_kyc_acceptance_inspector_login/);
   assert.doesNotMatch(enable + disable + cleanup, /PASSWORD\s*['"]|DROP OWNED/i);
   const loginHarness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
-  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState, sqlContextLine: sqlContext\?\.line \?\? null, sqlContextOperation: sqlContext\?\.operation \?\? null, undefinedFunction, sqlPhase \}\)/,
+  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState, sqlContextLine: sqlContext\?\.line \?\? null, sqlContextOperation: sqlContext\?\.operation \?\? null, undefinedFunction, sqlPhase, connectionFailure \}\)/,
     'the disposable PostgreSQL harness must record the declared expected-failure option without referencing an undefined variable');
   assert.match(loginHarness, /function safeSqlContext\(stderr\)[\s\S]*?return match \? \{ line: Number\(match\[1\]\), operation: match\[2\] \} : null/,
     'the harness may retain only an allowlisted PL/pgSQL operation and numeric line for a safe SQL failure location');
   assert.match(loginHarness, /RAISE\|IF\|SQL statement\|assignment\|PERFORM\|EXECUTE\|RETURN/);
   assert.match(loginHarness, /function safeSqlPhase\(stdout\)[\s\S]*?SCROLITH_INSPECTOR_PHASE preflight[\s\S]*?privilege-assertions/,
     'the harness may retain only a fixed allowlisted setup phase marker');
+  assert.match(loginHarness, /function safeConnectionFailure\(stderr\)[\s\S]*?role_login_disabled[\s\S]*?: null/,
+    'connection diagnostics must be reduced to a fixed safe classification');
+  assert.equal((loginHarness.match(/connectionFailure, 'role_login_disabled'/g) || []).length, 2,
+    'both NOLOGIN connection checks must verify the expected PostgreSQL rejection');
   for (const phase of ['preflight', 'role-creation', 'base-grants', 'privilege-assertions']) {
     assert.ok(setup.includes(`\\echo SCROLITH_INSPECTOR_PHASE ${phase}`), `setup must emit the fixed ${phase} diagnostic marker`);
   }

@@ -71,6 +71,16 @@ function safeSqlPhase(stdout) {
   return phase;
 }
 
+function safeConnectionFailure(stderr) {
+  // libpq's psql diagnostic for a NOLOGIN role does not expose the SQLSTATE
+  // in its normal connection-error text. Reduce it to a fixed enum so the
+  // integration test can distinguish the expected policy denial from a
+  // network or password failure without retaining the diagnostic itself.
+  return /FATAL:\s*role\s+"[^"\r\n]+"\s+is not permitted to log in\b/i.test(String(stderr ?? ''))
+    ? 'role_login_disabled'
+    : null;
+}
+
 function safeUndefinedFunction(stderr, sqlState) {
   if (sqlState !== '42883') return null;
   const match = String(stderr ?? '').match(/ERROR:\s+42883:\s+function ((?:pg_catalog\.)?[A-Za-z_][A-Za-z0-9_.]*)\s*\(/);
@@ -125,7 +135,8 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
   const sqlContext = safeSqlContext(result.stderr);
   const sqlPhase = safeSqlPhase(result.stdout);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
-  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase });
+  const connectionFailure = safeConnectionFailure(result.stderr);
+  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase, connectionFailure });
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
   else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase)}`);
   return result.stdout ?? '';
@@ -148,6 +159,14 @@ test('safe PostgreSQL context parsing accepts multiline locations without retain
   assert.equal(safeSqlContext('ERROR: synthetic error without context'), null);
   assert.equal(safeSqlPhase('SCROLITH_INSPECTOR_PHASE preflight\nSCROLITH_INSPECTOR_PHASE role-creation'), 'role-creation');
   assert.equal(safeSqlPhase('untrusted output SCROLITH_INSPECTOR_PHASE role-creation'), null);
+});
+
+test('safe PostgreSQL connection diagnostics distinguish NOLOGIN without retaining server text', () => {
+  const noLogin = safeConnectionFailure('psql: error: connection failed: FATAL: role "synthetic_inspector" is not permitted to log in');
+  assert.equal(noLogin, 'role_login_disabled');
+  assert.doesNotMatch(JSON.stringify(noLogin), /synthetic_inspector|FATAL|connection/);
+  assert.equal(safeConnectionFailure('FATAL: password authentication failed for user "synthetic_inspector"'), null);
+  assert.equal(safeConnectionFailure('connection to server failed: Connection refused'), null);
 });
 
 test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls back on disposable TLS PostgreSQL 17', {
@@ -222,7 +241,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     const inspectorEnv = safeEnv('scrolith_kyc_acceptance_inspector_login', database, passfile);
     const validUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject inspector connection while login is NOLOGIN', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).sqlState, '28000');
+    assert.equal(steps.at(-1).connectionFailure, 'role_login_disabled');
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement without a bounded validity parameter', { expectFailure: true, steps });
     assert.equal(steps.at(-1).exitCode, 3);
     const excessiveValidity = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
@@ -325,7 +344,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     assert.equal(activeExitCode, 0);
     await waitForInspectorSession(psqlPath, postgresDb, steps, 0);
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject the inspector login after NOLOGIN restoration', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).sqlState, '28000');
+    assert.equal(steps.at(-1).connectionFailure, 'role_login_disabled');
     const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1 AND rolvaliduntil <= timestamptz '1970-01-01 00:00:01+00')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login is disabled, expired, and connection limited', { steps }).trim();
     assert.equal(loginDisabled, 'true');
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC ACL drift before inspector grant rollback', { steps });
