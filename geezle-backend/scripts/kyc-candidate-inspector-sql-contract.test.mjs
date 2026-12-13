@@ -101,8 +101,14 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(cleanup, /DROP ROLE scrolith_kyc_acceptance_inspector_login/);
   assert.doesNotMatch(enable + disable + cleanup, /PASSWORD\s*['"]|DROP OWNED/i);
   const loginHarness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
-  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState \}\)/,
+  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState, sqlContextLine: sqlContext \}\)/,
     'the disposable PostgreSQL harness must record the declared expected-failure option without referencing an undefined variable');
+  assert.match(loginHarness, /function safeSqlContextLine\(stderr\)[\s\S]*?return match \? Number\(match\[1\]\) : null/,
+    'the harness may retain only the numeric PL/pgSQL RAISE line for a safe SQL failure location');
+  assert.match(loginHarness, /VERBOSITY=verbose/);
+  assert.match(loginHarness, /SQL RAISE line \$\{contextLine\}/);
+  assert.doesNotMatch(loginHarness, /stderr\s*:\s*result\.stderr|console\.(?:log|error)\([^\n]*stderr/,
+    'server diagnostics must not be copied to test evidence or console output');
   assert.match(loginHarness, /set ephemeral SCRAM password/);
   assert.match(loginHarness, /reject an incorrect synthetic SCRAM password/);
   assert.match(loginHarness, /reject an expired synthetic SCRAM password/);
