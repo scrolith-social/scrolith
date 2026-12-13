@@ -191,6 +191,11 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(enable, /DO \$invalid_validity\$[\s\S]*?RAISE EXCEPTION 'inspector_valid_until is outside/);
   assert.doesNotMatch(enable, /\\quit\s+\d/);
   assert.match(enable, /LOGIN CONNECTION LIMIT 1 VALID UNTIL :'inspector_valid_until'/);
+  assert.match(enable, /IF \(SELECT rolcanlogin OR rolsuper[\s\S]*?FROM pg_catalog\.pg_roles WHERE oid = group_oid\)[\s\S]*?candidate inspector group has unexpected role attributes/);
+  assert.match(enable, /IF \(SELECT rolcanlogin OR rolconnlimit <> 1 OR rolsuper[\s\S]*?FROM pg_catalog\.pg_roles WHERE oid = login_oid\)[\s\S]*?candidate inspector login has unexpected attributes or connection limit/);
+  assert.doesNotMatch(enable, /rolconnlimit <> 1[^;]*FROM pg_catalog\.pg_roles WHERE oid = group_oid/,
+    'the one-connection limit belongs to the LOGIN principal; the NOLOGIN group has no connection to constrain');
+  assert.match(setup, /CREATE ROLE scrolith_kyc_acceptance_inspector_login NOLOGIN INHERIT CONNECTION LIMIT 1/);
   assert.match(enable, /rolvaliduntil/);
   assert.match(enable, /ledger_columns <> ARRAY\['finished_at', 'migration_name', 'rolled_back_at'\]/);
   assert.match(enable, /has_column_privilege\(login_oid, c\.oid, a\.attnum/);
@@ -232,6 +237,9 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(loginHarness, /reject an expired synthetic SCRAM password/);
   assert.match(loginHarness, /sqlState, '28P01'/);
   assert.match(loginHarness, /enforce one-connection limit while an inspector session is active/);
+  assert.match(loginHarness, /verify only the inspector LOGIN role has the one-connection limit/);
+  assert.match(loginHarness, /reject login enablement when the LOGIN role exceeds one connection/);
+  assert.match(loginHarness, /enable_login_role_attributes/);
   assert.match(loginHarness, /sqlState, '53300'/);
   assert.match(loginHarness, /existing bounded inspector session exits without forced termination/);
   assert.match(loginHarness, /await waitForInspectorSession\(psqlPath, postgresDb, steps, 0\)/);

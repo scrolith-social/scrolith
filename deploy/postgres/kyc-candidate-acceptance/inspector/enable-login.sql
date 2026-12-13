@@ -43,11 +43,13 @@ BEGIN
   IF group_oid IS NULL OR login_oid IS NULL OR ledger_oid IS NULL THEN
     RAISE EXCEPTION 'candidate inspector roles or migration ledger are missing';
   END IF;
-  IF (SELECT rolcanlogin OR rolconnlimit <> 1 OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit
-      FROM pg_catalog.pg_roles WHERE oid = group_oid)
-     OR (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
-         FROM pg_catalog.pg_roles WHERE oid = login_oid) THEN
-    RAISE EXCEPTION 'candidate inspector roles are not in the expected disabled state';
+  IF (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit
+      FROM pg_catalog.pg_roles WHERE oid = group_oid) THEN
+    RAISE EXCEPTION 'candidate inspector group has unexpected role attributes';
+  END IF;
+  IF (SELECT rolcanlogin OR rolconnlimit <> 1 OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
+      FROM pg_catalog.pg_roles WHERE oid = login_oid) THEN
+    RAISE EXCEPTION 'candidate inspector login has unexpected attributes or connection limit';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_auth_members
       WHERE roleid IN (group_oid, login_oid) OR member IN (group_oid, login_oid)) <> 3

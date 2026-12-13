@@ -22,6 +22,14 @@ test('known candidate inspector guard errors reduce to stable safe categories', 
     classifyCandidateInspectorGuard('ERROR: P0001: candidate inspector ledger ACL is partial or unexpected; no rollback was applied'),
     'rollback_acl_state_rejected'
   );
+  assert.equal(
+    classifyCandidateInspectorGuard('ERROR: P0001: candidate inspector group has unexpected role attributes'),
+    'enable_group_role_attributes'
+  );
+  assert.equal(
+    classifyCandidateInspectorGuard('psql:enable-login.sql:51: ERROR:  P0001: candidate inspector login has unexpected attributes or connection limit'),
+    'enable_login_role_attributes'
+  );
 });
 
 test('unknown and non-guard diagnostics never escape as raw database text', () => {

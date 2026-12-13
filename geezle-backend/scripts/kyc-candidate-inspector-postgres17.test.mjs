@@ -251,6 +251,8 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'setup.sql')], adminDb, 'create disabled candidate inspector login/group', { steps });
     const disabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolinherit)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector'"], adminMaintenance, 'assert inspector group remains NOLOGIN', { steps }).trim();
     assert.equal(disabled, 'true');
+    const initialConnectionLimits = runPsql(psqlPath, ['-c', "SELECT g.rolconnlimit::text || '|' || l.rolcanlogin::text || '|' || l.rolconnlimit::text || '|' || l.rolinherit::text FROM pg_catalog.pg_roles AS g CROSS JOIN pg_catalog.pg_roles AS l WHERE g.rolname='scrolith_kyc_acceptance_inspector' AND l.rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify only the inspector LOGIN role has the one-connection limit', { steps }).trim();
+    assert.equal(initialConnectionLimits, '-1|false|1|true');
     await setScramPassword(psqlPath, 'scrolith_kyc_acceptance_inspector_login', 'scrolith_kyc_acceptance_inspector_login', database, passfile, adminDb, steps);
     const inspectorEnv = safeEnv('scrolith_kyc_acceptance_inspector_login', database, passfile);
     const validUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
@@ -306,6 +308,13 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     const stillNoLogin = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify rejected enablement kept inspector NOLOGIN', { steps }).trim();
     assert.equal(stillNoLogin, 'true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC-column ACL drift', { steps });
+    runPsql(psqlPath, ['-c', 'ALTER ROLE scrolith_kyc_acceptance_inspector_login CONNECTION LIMIT 2'], adminDb, 'introduce synthetic inspector login connection-limit drift', { steps });
+    runPsql(psqlPath, ['-v', `inspector_valid_until=${validUntil}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement when the LOGIN role exceeds one connection', { expectFailure: true, steps });
+    assert.equal(steps.at(-1).sqlState, 'P0001');
+    assert.equal(steps.at(-1).sqlGuard, 'enable_login_role_attributes');
+    const connectionLimitDriftPreservedNoLogin = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=2)::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'assert rejected connection-limit drift leaves inspector disabled', { steps }).trim();
+    assert.equal(connectionLimitDriftPreservedNoLogin, 'true');
+    runPsql(psqlPath, ['-c', 'ALTER ROLE scrolith_kyc_acceptance_inspector_login CONNECTION LIMIT 1'], adminDb, 'restore the reviewed one-connection login limit', { steps });
     runPsql(psqlPath, ['-v', `inspector_valid_until=${validUntil}`, '-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'enable the inspector login only after the grant is verified with a bounded expiry', { steps });
     const boundedLogin = runPsql(psqlPath, ['-c', "SELECT rolconnlimit::text || '|' || (rolvaliduntil > now() AND rolvaliduntil <= now() + interval '2 hours')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login connection and authentication limits', { steps }).trim();
     assert.equal(boundedLogin, '1|true');

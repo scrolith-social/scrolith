@@ -179,8 +179,8 @@ DECLARE
 BEGIN
   IF (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit
       FROM pg_catalog.pg_roles WHERE oid = inspector_oid)
-     OR (SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
-         FROM pg_catalog.pg_roles WHERE oid = login_oid) THEN
+      OR (SELECT rolcanlogin OR rolconnlimit <> 1 OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolinherit
+          FROM pg_catalog.pg_roles WHERE oid = login_oid) THEN
     RAISE EXCEPTION 'candidate inspector roles have unexpected role attributes';
   END IF;
   SELECT count(*) INTO membership_rows

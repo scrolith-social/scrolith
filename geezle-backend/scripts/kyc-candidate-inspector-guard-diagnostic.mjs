@@ -18,7 +18,9 @@ const guardClasses = new Map([
   ['candidate ledger rollback requires TLS', 'rollback_tls_required'],
   ['candidate migration ledger or inspector role is missing', 'rollback_required_object_missing'],
   ['candidate inspector ledger ACL is partial or unexpected; no rollback was applied', 'rollback_acl_state_rejected'],
-  ['candidate inspector ledger SELECT remains after rollback', 'rollback_postcondition_failed']
+  ['candidate inspector ledger SELECT remains after rollback', 'rollback_postcondition_failed'],
+  ['candidate inspector group has unexpected role attributes', 'enable_group_role_attributes'],
+  ['candidate inspector login has unexpected attributes or connection limit', 'enable_login_role_attributes']
 ]);
 
 /** Return a fixed, allowlisted class for a known P0001 guard; never return DB text. */
