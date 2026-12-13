@@ -107,7 +107,7 @@ BEGIN
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     CROSS JOIN LATERAL pg_catalog.aclexplode(
       COALESCE(c.relacl, pg_catalog.acldefault(
-        CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END, c.relowner
+        CASE WHEN c.relkind = 'S' THEN 'S'::"char" ELSE 'r'::"char" END, c.relowner
       ))
     ) AS acl
     WHERE n.nspname = 'public'
