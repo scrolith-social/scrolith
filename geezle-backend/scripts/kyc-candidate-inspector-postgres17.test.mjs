@@ -49,7 +49,10 @@ function args(extra) {
 }
 
 function safeSqlContext(stderr) {
-  const match = String(stderr ?? '').match(/CONTEXT:\s+PL\/pgSQL function (?:inline_code_block|[A-Za-z0-9_.]+) line ([0-9]+) at (RAISE|IF|SQL statement|assignment|PERFORM|EXECUTE|RETURN)/);
+  // PostgreSQL may put a multi-line SQL statement in CONTEXT before emitting
+  // the PL/pgSQL location on its own line. Match only that fixed location
+  // line; never retain query text or other server diagnostics.
+  const match = String(stderr ?? '').match(/(?:^|\r?\n)(?:CONTEXT:\s+)?PL\/pgSQL function (?:inline_code_block|[A-Za-z0-9_.]+) line ([0-9]+) at (RAISE|IF|SQL statement|assignment|PERFORM|EXECUTE|RETURN)(?:\r?\n|$)/m);
   return match ? { line: Number(match[1]), operation: match[2] } : null;
 }
 
@@ -118,6 +121,14 @@ async function waitForInspectorSession(psqlPath, adminEnv, steps, expectedCount)
   }
   assert.fail(`expected ${expectedCount} active synthetic inspector session(s)`);
 }
+
+test('safe PostgreSQL context parsing accepts multiline locations without retaining statement text', () => {
+  const stderr = `ERROR: 42809: synthetic error\nCONTEXT: SQL statement "SELECT 'SYNTHETIC_PRIVATE_SENTINEL'\n  FROM public."User""\nPL/pgSQL function inline_code_block line 84 at IF`;
+  const context = safeSqlContext(stderr);
+  assert.deepEqual(context, { line: 84, operation: 'IF' });
+  assert.doesNotMatch(JSON.stringify(context), /SYNTHETIC_PRIVATE_SENTINEL|public|SELECT/);
+  assert.equal(safeSqlContext('ERROR: synthetic error without context'), null);
+});
 
 test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls back on disposable TLS PostgreSQL 17', {
   skip: enabled ? false : 'set SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17=1 for the task-owned loopback PostgreSQL 17 TLS cluster'
