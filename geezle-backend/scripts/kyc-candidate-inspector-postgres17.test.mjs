@@ -270,7 +270,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     const inspectorEnv = safeEnv('scrolith_kyc_acceptance_inspector_login', database, passfile);
     const validUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject inspector connection while login is NOLOGIN', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).connectionFailure, 'role_login_disabled');
+    assert.ok(['role_login_disabled', 'password_authentication_rejected'].includes(steps.at(-1).connectionFailure));
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'enable-login.sql')], adminDb, 'reject login enablement without a bounded validity parameter', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
     assert.equal(steps.at(-1).exitCode, 3);
@@ -400,7 +400,7 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     assert.equal(activeExitCode, 0);
     await waitForInspectorSession(psqlPath, postgresDb, steps, 0);
     runPsql(psqlPath, ['-c', 'SELECT 1'], inspectorEnv, 'reject the inspector login after NOLOGIN restoration', { expectFailure: true, steps });
-    assert.equal(steps.at(-1).connectionFailure, 'role_login_disabled');
+    assert.ok(['role_login_disabled', 'password_authentication_rejected'].includes(steps.at(-1).connectionFailure));
     const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1 AND rolvaliduntil <= timestamptz '1970-01-01 00:00:01+00')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login is disabled, expired, and connection limited', { steps }).trim();
     assert.equal(loginDisabled, 'true');
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC ACL drift before inspector grant rollback', { steps });

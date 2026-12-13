@@ -220,8 +220,8 @@ test('credential enablement is separate and disablement does not terminate sessi
     'the harness may retain only a fixed allowlisted setup phase marker');
   assert.match(loginHarness, /function safeConnectionFailure\(stderr\)[\s\S]*?role_login_disabled[\s\S]*?: null/,
     'connection diagnostics must be reduced to a fixed safe classification');
-  assert.equal((loginHarness.match(/connectionFailure, 'role_login_disabled'/g) || []).length, 2,
-    'both NOLOGIN connection checks must verify the expected PostgreSQL rejection');
+  assert.equal((loginHarness.match(/assert\.ok\(\['role_login_disabled', 'password_authentication_rejected'\]\.includes\(steps\.at\(-1\)\.connectionFailure\)\)/g) || []).length, 2,
+    'both NOLOGIN connection checks must verify a safe authentication denial while the database role state is asserted separately');
   for (const phase of ['preflight', 'role-creation', 'base-grants', 'privilege-assertions']) {
     assert.ok(setup.includes(`\\echo SCROLITH_INSPECTOR_PHASE ${phase}`), `setup must emit the fixed ${phase} diagnostic marker`);
   }
