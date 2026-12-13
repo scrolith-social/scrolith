@@ -234,6 +234,7 @@ probe_topology() {
     printf '%s_network_create=1\n' "$mode" >> "$evidence_dir/probes.txt"
     return 1
   fi
+  printf '%s_network_create=0\n' "$mode" >> "$evidence_dir/probes.txt"
   if ! docker run --detach --name "$container" --label com.scrolith.task=kyc-candidate-inspector-network-diagnostic \
       --label "com.scrolith.workflow-run=$run_id" --label "com.scrolith.workflow-attempt=$attempt" \
       --network "$network" --publish "127.0.0.1:${port}:5432" \
@@ -243,6 +244,7 @@ probe_topology() {
     printf '%s_container_create=1\n' "$mode" >> "$evidence_dir/probes.txt"
     return 1
   fi
+  printf '%s_container_create=0\n' "$mode" >> "$evidence_dir/probes.txt"
   data_mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}|{{.Name}}{{"\n"}}{{end}}{{end}}' "$container" 2>/dev/null)
   mapfile -t data_mounts <<< "$data_mount"
   if [[ ${#data_mounts[@]} -ne 1 ]]; then
@@ -254,6 +256,7 @@ probe_topology() {
     printf '%s_data_volume_identity=1\n' "$mode" >> "$evidence_dir/probes.txt"
     return 1
   fi
+  printf '%s_data_volume_identity=0\n' "$mode" >> "$evidence_dir/probes.txt"
   printf '%s\n' "${data_mounts[0]}" > "$private_tmp/${container}.data-volume"
   for i in $(seq 1 60); do
     status=$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || true)

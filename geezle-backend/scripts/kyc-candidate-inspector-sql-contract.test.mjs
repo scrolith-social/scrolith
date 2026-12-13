@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { classifyCandidateInspectorGuard } from './kyc-candidate-inspector-guard-diagnostic.mjs';
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(backendRoot, '..');
@@ -100,27 +101,77 @@ test('ledger grant and rollback are exact, guarded, and transactional', async ()
   assert.doesNotMatch(rollback, /^\s*(?:DROP TABLE|DELETE FROM|TRUNCATE)\b/im);
 });
 
-test('migrator login activates its NOLOGIN group explicitly in the same psql session', async () => {
+test('ledger grant and rollback validate the dedicated login then activate the NOLOGIN group', async () => {
   const [grant, rollback, harness] = await Promise.all([
     read(resolve(inspectorRoot, 'grant-ledger.sql')),
     read(resolve(inspectorRoot, 'rollback-ledger.sql')),
     read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'))
   ]);
-  assert.match(grant, /Connect as the dedicated migrator login, issue SET ROLE to its NOLOGIN group/i);
-  assert.match(grant, /in the same psql session/i);
+  for (const [name, sql] of [['grant', grant], ['rollback', rollback]]) {
+    assert.match(sql, /DO \$login_identity\$[\s\S]*?session_user <> 'scrolith_kyc_acceptance_migrator_login'[\s\S]*?\$login_identity\$;/,
+      `${name} must reject sessions not authenticated as the dedicated migrator login`);
+    assert.ok(sql.indexOf('DO $login_identity$') < sql.indexOf('SET ROLE scrolith_kyc_acceptance_migrator;'));
+    assert.ok(sql.indexOf('SET ROLE scrolith_kyc_acceptance_migrator;') < sql.indexOf('BEGIN;'),
+      `${name} must activate the group before its mutation transaction`);
+  }
   assert.match(harness, /function migratorRoleArgs\(extra\)[\s\S]*?return \['-c', 'SET ROLE scrolith_kyc_acceptance_migrator', \.\.\.extra\]/);
+  assert.match(harness, /parseCandidateInspectorIdentityContext\(migratorLoginContext, 4\)[\s\S]*summary\.migratorSession = migratorDatabase === undefined[\s\S]*assert\.equal\(migratorDatabase, database\)/,
+    'the sanitized live connection identity must be retained in failure evidence before target assertions run');
   assert.doesNotMatch(harness, /PGOPTIONS:\s*['"]-c role=scrolith_kyc_acceptance_migrator/,
     'the startup option must not be used to select the group role');
   const migratorCalls = harness.split(/\r?\n/).filter((line) => line.includes('runPsql(psqlPath,') && line.includes('migratorEnv'));
   assert.ok(migratorCalls.length > 0);
-  assert.ok(migratorCalls.every((line) => line.includes('migratorRoleArgs([')),
-    'all guarded grant, rollback, and synthetic ACL operations must activate the migrator group first');
+  assert.ok(migratorCalls.every((line) => (
+    line.includes('migratorRoleArgs([') ||
+    line.includes('verify migrator login database, server, and authenticated role before ledger grant') ||
+    line.includes("['-f', resolve(inspectorRoot, 'grant-ledger.sql')") ||
+    line.includes("['-f', resolve(inspectorRoot, 'rollback-ledger.sql')")
+  )),
+    'standalone migrator operations activate the group and guarded scripts self-activate after login verification');
   for (const sqlFile of ['grant-ledger.sql', 'rollback-ledger.sql']) {
-    assert.match(harness, new RegExp(`migratorRoleArgs\\(\\['-f', resolve\\(inspectorRoot, '${sqlFile}'\\)\\]\\)`),
-      `${sqlFile} must execute after the explicit SET ROLE command`);
+    assert.match(harness, new RegExp(`\\['-f', resolve\\(inspectorRoot, '${sqlFile}'\\)\\]`),
+      `${sqlFile} must be executed by the dedicated migrator login`);
   }
   assert.match(rollback, /current_user <> 'scrolith_kyc_acceptance_migrator'/,
     'rollback must retain its current-role guard');
+});
+
+test('candidate inspector uses an inherit-only NOLOGIN group without SET ROLE capability', async () => {
+  const [setup, harness] = await Promise.all([
+    read(resolve(inspectorRoot, 'setup.sql')),
+    read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'))
+  ]);
+  assert.match(setup, /CREATE ROLE scrolith_kyc_acceptance_inspector NOLOGIN NOINHERIT/);
+  assert.match(setup, /GRANT scrolith_kyc_acceptance_inspector TO scrolith_kyc_acceptance_inspector_login\s+WITH INHERIT TRUE, SET FALSE, ADMIN FALSE/);
+  assert.match(setup, /candidate inspector login must not be a runtime member/);
+  assert.match(setup, /candidate inspector login must not be a migrator member/);
+  assert.match(harness, /deny assumption of runtime role/);
+  assert.match(harness, /deny assumption of migrator role/);
+  assert.match(harness, /deny assumption of Azure administrator role/);
+  assert.match(harness, /assert\.match\(reportOutput, \/transaction_read_only\\\|on\//);
+});
+
+test('candidate PG17 diagnostics expose only fixed allowlisted SQL guard categories', () => {
+  assert.equal(
+    classifyCandidateInspectorGuard('ERROR: P0001: candidate ledger grant requires the named PostgreSQL 17 database'),
+    'grant_database_or_server_version'
+  );
+  assert.equal(
+    classifyCandidateInspectorGuard('ERROR: P0001: candidate inspector has unexpected relation privileges before the ledger grant'),
+    'grant_inspector_privilege_drift'
+  );
+  const marker = 'PRIVATE_SQL_ERROR_TEXT_MUST_NOT_ESCAPE';
+  assert.equal(classifyCandidateInspectorGuard(`ERROR: P0001: ${marker}`), null);
+  assert.equal(JSON.stringify(classifyCandidateInspectorGuard(`ERROR: P0001: ${marker}`)).includes(marker), false);
+});
+
+test('candidate PG17 harness verifies the exact migrator target and both role identities before grant SQL', async () => {
+  const harness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
+  assert.match(harness, /verify migrator login database, server, and authenticated role before ledger grant/);
+  assert.match(harness, /verify psql role transition on the same authenticated session/);
+  assert.match(harness, /parseCandidateInspectorIdentityContext\(migratorGroupContext, 3\)[\s\S]*summary\.migratorRoleTransition = roleDatabase === undefined[\s\S]*assert\.equal\(roleDatabase, database\)[\s\S]*assert\.equal\(roleSessionUser, 'scrolith_kyc_acceptance_migrator_login'\)[\s\S]*assert\.equal\(roleCurrentUser, 'scrolith_kyc_acceptance_migrator'\)/,
+    'the verified same-session group transition must be summarized before its assertions can fail');
+  assert.match(harness, /sqlGuard, connectionFailure/);
 });
 
 test('credential enablement is separate and disablement does not terminate sessions', async () => {
@@ -151,7 +202,7 @@ test('credential enablement is separate and disablement does not terminate sessi
   assert.match(cleanup, /DROP ROLE scrolith_kyc_acceptance_inspector_login/);
   assert.doesNotMatch(enable + disable + cleanup, /PASSWORD\s*['"]|DROP OWNED/i);
   const loginHarness = await read(resolve(backendRoot, 'scripts/kyc-candidate-inspector-postgres17.test.mjs'));
-  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState, sqlContextLine: sqlContext\?\.line \?\? null, sqlContextOperation: sqlContext\?\.operation \?\? null, undefinedFunction, sqlPhase, connectionFailure \}\)/,
+  assert.match(loginHarness, /steps\?\.push\(\{ label, exitCode, expectedFailure: Boolean\(expectFailure\), sqlState, sqlContextLine: sqlContext\?\.line \?\? null, sqlContextOperation: sqlContext\?\.operation \?\? null, undefinedFunction, sqlPhase, sqlGuard, connectionFailure \}\)/,
     'the disposable PostgreSQL harness must record the declared expected-failure option without referencing an undefined variable');
   assert.match(loginHarness, /function safeSqlContext\(stderr\)[\s\S]*?return match \? \{ line: Number\(match\[1\]\), operation: match\[2\] \} : null/,
     'the harness may retain only an allowlisted PL/pgSQL operation and numeric line for a safe SQL failure location');
@@ -322,6 +373,8 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.match(topologyBody, /local mode=\$1 port=\$2 network container[\s\S]*network="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"\n\s*container="scrolith-pg-netdiag-\$\{mode\}-\$\{run_id\}-\$\{attempt\}"/,
     'variables must be assigned before dependent expansions under set -u');
   assert.match(networkDiagnostic, /\[\[ "\$mode" == internal \]\] && extra\+=\(--internal\)/);
+  assert.match(networkDiagnostic, /printf '%s_network_create=0\\n' "\$mode"[\s\S]*printf '%s_container_create=0\\n' "\$mode"[\s\S]*printf '%s_data_volume_identity=0\\n' "\$mode"/,
+    'successful setup layers must be recorded so first-failure diagnostics identify the actual failing connection layer');
   assert.match(networkDiagnostic, /--publish "127\.0\.0\.1:\$\{port\}:5432"/);
   assert.doesNotMatch(networkDiagnostic, /--tmpfs \/var\/lib\/postgresql\/data/);
   assert.match(networkDiagnostic, /data_mount=.*Destination "\/var\/lib\/postgresql\/data"[\s\S]*data-volume/);

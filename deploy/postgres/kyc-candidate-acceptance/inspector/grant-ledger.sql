@@ -1,12 +1,22 @@
 \set ON_ERROR_STOP on
 
+-- Grant only the three ledger columns read by the candidate inspection report.
+-- Connect as the dedicated migrator login. The script validates session_user
+-- and switches to its NOLOGIN group before beginning the grant transaction.
+-- This transaction never reads application rows.
+DO $login_identity$
+BEGIN
+  IF session_user <> 'scrolith_kyc_acceptance_migrator_login' THEN
+    RAISE EXCEPTION 'candidate ledger grant requires the dedicated migrator login';
+  END IF;
+END
+$login_identity$;
+
+SET ROLE scrolith_kyc_acceptance_migrator;
+
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
--- Grant only the three ledger columns read by the candidate inspection report.
--- Connect as the dedicated migrator login, issue SET ROLE to its NOLOGIN group
--- in the same psql session, then run this file. This transaction never reads
--- application rows.
 DO $guard$
 DECLARE
   ledger_oid oid := pg_catalog.to_regclass('public."_prisma_migrations"');

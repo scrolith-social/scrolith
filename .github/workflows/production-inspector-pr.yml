@@ -71,6 +71,8 @@ jobs:
           node --check geezle-backend/scripts/production-language-preferences-operator.test.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-postgres17.test.mjs
+          node --check geezle-backend/scripts/kyc-candidate-inspector-guard-diagnostic.mjs
+          node --check geezle-backend/scripts/kyc-candidate-inspector-guard-diagnostic.test.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.mjs
           node --check geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs
           node --check geezle-backend/scripts/sanitize-trivy-report.mjs
@@ -81,6 +83,7 @@ jobs:
             geezle-backend/scripts/production-inspector-release-workflow.test.mjs \
             geezle-backend/scripts/production-language-preferences-operator.test.mjs \
             geezle-backend/scripts/kyc-candidate-inspector-sql-contract.test.mjs \
+            geezle-backend/scripts/kyc-candidate-inspector-guard-diagnostic.test.mjs \
             geezle-backend/scripts/kyc-candidate-inspector-startup-diagnostic.test.mjs \
             geezle-backend/scripts/sanitize-trivy-report.test.mjs
           python3 deploy/postgres/test_extract_inspector_oci_layout.py -v

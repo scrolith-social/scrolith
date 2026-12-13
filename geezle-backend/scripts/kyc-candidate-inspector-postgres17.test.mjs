@@ -7,6 +7,10 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import {
+  classifyCandidateInspectorGuard,
+  parseCandidateInspectorIdentityContext
+} from './kyc-candidate-inspector-guard-diagnostic.mjs';
 
 const enabled = process.env.SCROLITH_RUN_KYC_CANDIDATE_INSPECTOR_PG17 === '1';
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -94,12 +98,13 @@ function safeUndefinedFunction(stderr, sqlState) {
   return match ? match[1] : null;
 }
 
-function failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase) {
+function failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase, sqlGuard) {
   const state = sqlState ? ` (SQLSTATE ${sqlState}` : ' (diagnostic output withheld';
   const context = sqlContext === null ? '' : `, PL/pgSQL ${sqlContext.operation} line ${sqlContext.line}`;
   const functionName = undefinedFunction === null ? '' : `, undefined function ${undefinedFunction}`;
   const phase = sqlPhase === null ? '' : `, setup phase ${sqlPhase}`;
-  return `${state}${context}${functionName}${phase})`;
+  const guard = sqlGuard === null ? '' : `, safe guard ${sqlGuard}`;
+  return `${state}${context}${functionName}${phase}${guard})`;
 }
 
 function pgpassEscape(value) {
@@ -125,8 +130,9 @@ async function setScramPassword(psqlPath, roleName, user, db, passfile, adminEnv
   const sqlContext = safeSqlContext(result.stderr);
   const sqlPhase = safeSqlPhase(result.stdout);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
-  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase });
-  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase)}`);
+  const sqlGuard = classifyCandidateInspectorGuard(result.stderr);
+  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase, sqlGuard });
+  assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase, sqlGuard)}`);
   await writeFile(passfile, `${pgpassEscape('localhost')}:${process.env.PGPORT}:${pgpassEscape(db)}:${pgpassEscape(user)}:${password}\n`, { encoding: 'utf8', mode: 0o600 });
   await chmod(passfile, 0o600);
 }
@@ -142,10 +148,11 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
   const sqlContext = safeSqlContext(result.stderr);
   const sqlPhase = safeSqlPhase(result.stdout);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
+  const sqlGuard = classifyCandidateInspectorGuard(result.stderr);
   const connectionFailure = safeConnectionFailure(result.stderr);
-  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase, connectionFailure });
+  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction, sqlPhase, sqlGuard, connectionFailure });
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
-  else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase)}`);
+  else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction, sqlPhase, sqlGuard)}`);
   return result.stdout ?? '';
 }
 
@@ -260,15 +267,34 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     assert.equal(stillDisabledAfterValidityFailures, 'true');
 
     const migratorEnv = safeEnv('scrolith_kyc_acceptance_migrator_login', database, passfile);
+    const migratorLoginContext = runPsql(psqlPath, ['-c', "SELECT current_database() || '|' || current_setting('server_version_num') || '|' || session_user || '|' || current_user"], migratorEnv, 'verify migrator login database, server, and authenticated role before ledger grant', { steps }).trim();
+    const [migratorDatabase, serverVersionNum, migratorSessionUser, migratorCurrentUser] = parseCandidateInspectorIdentityContext(migratorLoginContext, 4) ?? [];
+    summary.migratorSession = migratorDatabase === undefined
+      ? { contextStatus: 'unparseable' }
+      : { database: migratorDatabase, serverVersionNum, sessionUser: migratorSessionUser, currentUser: migratorCurrentUser };
+    assert.equal(migratorDatabase, database);
+    assert.match(serverVersionNum ?? '', /^\d{6}$/);
+    assert.equal(migratorSessionUser, 'scrolith_kyc_acceptance_migrator_login');
+    assert.equal(migratorCurrentUser, 'scrolith_kyc_acceptance_migrator_login');
+    assert.match(serverVersionNum, /^17\d{4}$/);
+    const migratorGroupContext = runPsql(psqlPath, migratorRoleArgs(['-c', "SELECT current_database() || '|' || session_user || '|' || current_user"]), migratorEnv, 'verify psql role transition on the same authenticated session', { steps }).trim();
+    const [roleDatabase, roleSessionUser, roleCurrentUser] = parseCandidateInspectorIdentityContext(migratorGroupContext, 3) ?? [];
+    summary.migratorRoleTransition = roleDatabase === undefined
+      ? { contextStatus: 'unparseable' }
+      : { database: roleDatabase, sessionUser: roleSessionUser, currentUser: roleCurrentUser };
+    assert.equal(roleDatabase, database);
+    assert.equal(roleSessionUser, 'scrolith_kyc_acceptance_migrator_login');
+    assert.equal(roleCurrentUser, 'scrolith_kyc_acceptance_migrator');
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_note) ON public."User" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce synthetic direct application-column ACL drift', { steps });
-    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'grant-ledger.sql')]), migratorEnv, 'reject direct application-column ACL before ledger grant', { expectFailure: true, steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'grant-ledger.sql')], migratorEnv, 'reject direct application-column ACL before ledger grant', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
+    assert.equal(steps.at(-1).sqlGuard, 'grant_inspector_privilege_drift');
     const noPartialLedger = runPsql(psqlPath, ['-c', "SELECT (NOT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT'))::text"], adminDb, 'assert rejected grant did not create ledger access', { steps }).trim();
     assert.equal(noPartialLedger, 'true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_note) ON public."User" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic direct application-column ACL drift', { steps });
-    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'grant-ledger.sql')]), migratorEnv, 'apply exact three-column ledger grant as migrator group', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'grant-ledger.sql')], migratorEnv, 'apply exact three-column ledger grant as migrator group', { steps });
     runPsql(psqlPath, migratorRoleArgs(['-c', 'REVOKE SELECT (finished_at) ON TABLE public."_prisma_migrations" FROM scrolith_kyc_acceptance_inspector']), migratorEnv, 'introduce synthetic partial ACL state', { steps });
-    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'rollback-ledger.sql')]), migratorEnv, 'reject partial rollback state', { expectFailure: true, steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject partial rollback state', { expectFailure: true, steps });
     const partialUnchanged = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify failed rollback made no additional ACL changes', { steps }).trim();
     assert.equal(partialUnchanged, 'true|false|true');
     runPsql(psqlPath, migratorRoleArgs(['-c', 'GRANT SELECT (finished_at) ON TABLE public."_prisma_migrations" TO scrolith_kyc_acceptance_inspector']), migratorEnv, 'restore only synthetic partial ACL', { steps });
@@ -355,12 +381,13 @@ test('candidate KYC inspector SQL applies, reports, rejects ACL drift, and rolls
     const loginDisabled = runPsql(psqlPath, ['-c', "SELECT (NOT rolcanlogin AND rolconnlimit=1 AND rolvaliduntil <= timestamptz '1970-01-01 00:00:01+00')::text FROM pg_catalog.pg_roles WHERE rolname='scrolith_kyc_acceptance_inspector_login'"], adminMaintenance, 'verify inspector login is disabled, expired, and connection limited', { steps }).trim();
     assert.equal(loginDisabled, 'true');
     runPsql(psqlPath, ['-c', 'GRANT SELECT (private_document_bytes) ON public."KYCDocument" TO scrolith_kyc_acceptance_inspector_login'], postgresDb, 'introduce direct KYC ACL drift before inspector grant rollback', { steps });
-    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'rollback-ledger.sql')]), migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'reject ledger rollback while inspector login retains direct KYC access', { expectFailure: true, steps });
     assert.equal(steps.at(-1).sqlState, 'P0001');
+    assert.equal(steps.at(-1).sqlGuard, 'rollback_acl_state_rejected');
     const grantStillIntact = runPsql(psqlPath, ['-c', "SELECT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','finished_at','SELECT')::text || '|' || pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','rolled_back_at','SELECT')::text"], adminDb, 'verify rejected rollback preserved all intended ledger grants', { steps }).trim();
     assert.equal(grantStillIntact, 'true|true|true');
     runPsql(psqlPath, ['-c', 'REVOKE SELECT (private_document_bytes) ON public."KYCDocument" FROM scrolith_kyc_acceptance_inspector_login'], postgresDb, 'remove synthetic KYC ACL drift before rollback', { steps });
-    runPsql(psqlPath, migratorRoleArgs(['-f', resolve(inspectorRoot, 'rollback-ledger.sql')]), migratorEnv, 'revoke only the exact three ledger-column grants', { steps });
+    runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'rollback-ledger.sql')], migratorEnv, 'revoke only the exact three ledger-column grants', { steps });
     const noLedgerAccess = runPsql(psqlPath, ['-c', "SELECT (NOT pg_catalog.has_table_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','SELECT') AND NOT pg_catalog.has_column_privilege('scrolith_kyc_acceptance_inspector','public.\"_prisma_migrations\"','migration_name','SELECT'))::text"], adminDb, 'assert ledger select removed after rollback', { steps }).trim();
     assert.equal(noLedgerAccess, 'true');
     runPsql(psqlPath, ['-f', resolve(inspectorRoot, 'cleanup-roles.sql')], adminDb, 'remove only test inspector roles after grants and sessions are clear', { steps });

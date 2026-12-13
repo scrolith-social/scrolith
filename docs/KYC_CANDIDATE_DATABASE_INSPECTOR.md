@@ -66,6 +66,22 @@ The report intentionally does not assume a fixed migration count. It counts
 It does not read migration error logs, application rows, document metadata, or
 secret data.
 
+### Inspector group membership model
+
+The candidate inspector deliberately uses a NOLOGIN, NOINHERIT permission
+group and a separate login that inherits that group with `INHERIT TRUE,
+SET FALSE, ADMIN FALSE`. The login therefore receives only the group's
+allowlisted read capabilities while `current_user` remains the login; it cannot
+switch into the inspector group, runtime, migrator, or Azure administrator
+roles. The setup and grant guards allow only the reviewed membership edges,
+and the PG17 harness attempts the prohibited role switches. A non-inheriting
+login with `SET ROLE` would expose the same group capabilities after the role
+switch and add session-state/cleanup complexity; it does not reduce the
+effective authority of a successful inspection. The inherit-only model is
+therefore retained for this single-purpose login. This is separate from the
+migrator login, which is NOINHERIT and has an explicit, guarded `SET ROLE`
+transition in the grant and rollback scripts.
+
 This job uses [`inspector/inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspector/inspect.sql).
 The existing parent-level
 [`inspect.sql`](../deploy/postgres/kyc-candidate-acceptance/inspect.sql) remains
@@ -96,11 +112,13 @@ security review. Do not run these scripts against Azure as part of this PR.
    require that same operator to enable and clean up the pair. The ledger-grant
    step validates that the original operator edges are exactly present but is
    executed as the separate migrator group.
-3. After migrations finish, run `inspector/grant-ledger.sql` only as
-   `scrolith_kyc_acceptance_migrator_login` with the startup option
-   `options=-c role=scrolith_kyc_acceptance_migrator`. The script verifies the
-   database, PostgreSQL 17, TLS, ledger owner, inspector state, and exact
-   pre-grant ACL before granting the three ledger columns.
+3. After migrations finish, run `inspector/grant-ledger.sql` as
+   `scrolith_kyc_acceptance_migrator_login`. The script verifies the
+   authenticated login, activates only its `SET`-permitted NOLOGIN migrator
+   group, then verifies the database, PostgreSQL 17, TLS, ledger owner,
+   inspector state, and exact pre-grant ACL before granting the three ledger
+   columns. Do not supply a startup `role` option; the script performs and
+   guards the role transition itself.
 4. A dedicated secret/authentication operator must provision the inspector
    login credential through an approved secure channel and store a new,
    versioned secret at the exact candidate vault and secret name. Do not put a
@@ -129,8 +147,9 @@ security review. Do not run these scripts against Azure as part of this PR.
    cleanup. If a session remains, block cleanup and have the database owner
    resolve it under the approved session procedure.
 8. The migrator login runs `inspector/rollback-ledger.sql` to revoke exactly
-   the three ledger column grants. Target/ACL guards and the revoke are in one
-   transaction; it rejects partial grants or any additional effective
+   the three ledger column grants. The script validates the login and activates
+   its NOLOGIN group before the rollback transaction. Target/ACL guards and
+   the revoke are in one transaction; it rejects partial grants or any additional effective
    application, table, column, sequence, function, database, or schema access
    before mutation. After confirming no sessions/privileges remain, the
    database administrator may run `inspector/cleanup-roles.sql`. The script
@@ -194,8 +213,10 @@ For disposable tests, the PostgreSQL 17 harness requires localhost-only
 an evidence path outside the worktree. It refuses pre-existing fixed test
 database/role names and drops only the database and roles it created. CI's
 PostgreSQL container is ephemeral, has no bind or named-volume mounts, binds
-only `127.0.0.1:55432`, and is attached to a dedicated task-owned internal
-Docker network with external routing disabled. The container and network carry
+only `127.0.0.1:55432`, and is attached to a dedicated task-owned user-defined
+bridge. The bridge has Docker's normal bridge routing; host access to the
+published database port is restricted to loopback by the explicit host binding.
+Do not describe this as an egress-disabled network. The container and network carry
 task/run/attempt labels. The workflow
 records their IDs, labels, port bindings, mount types/names, network metadata
 and health state before cleanup; it removes only the resources with labels
@@ -204,6 +225,33 @@ logs remain in the ephemeral runner's private temporary directory and are not
 uploaded. If PostgreSQL fails during startup or TLS restart, the workflow
 uploads only a sanitized summary containing allowlisted diagnostic categories
 and a count; it never copies raw startup logs into the evidence directory.
+
+### CI network comparison and current inspector result
+
+In workflow run `49063595413` on source `090973592da551b3d1277b8ab9498fe223ed6d79`,
+the controlled PostgreSQL 17 comparison used the same pinned image and TLS
+configuration on two task-owned bridge networks. The `--internal` network
+passed container health, Unix socket, and container-internal TCP probes, but
+host TCP to its loopback-published port failed before TLS and remained
+unreachable after TLS was configured. The ordinary bridge network with the
+port bound only to `127.0.0.1` passed host TCP, PostgreSQL readiness, and the
+TLS `verify-full` SQL query before/after the TLS restart. This isolates the
+host-connection failure to Docker's internal-network path, before TLS; the
+workflow's selected loopback-bound bridge topology passes the tested path.
+These results concern ephemeral CI containers only and do not establish or
+change Azure candidate networking.
+
+The same run's production inspector PostgreSQL 17 permission harness passed
+and cleaned up its database, roles, container, and anonymous volume. The KYC
+candidate inspector harness failed at its guarded ledger grant with SQLSTATE
+`P0001`; the retained report identified only a safe PL/pgSQL location, which
+was insufficient to distinguish a target/server-version guard from another
+failure at that line. A follow-up adds actual database/server/login/current-role
+probes immediately before the grant and a fixed allowlist of guard categories.
+The new exact-head PostgreSQL run must pass before this candidate grant flow is
+considered validated. The candidate inspector OCI image and its unsuppressed
+scan passed in that earlier run; this does not validate the failed database
+grant harness or authorize image publication.
 
 ## Review checklist
 

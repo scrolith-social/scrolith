@@ -1,4 +1,16 @@
 \set ON_ERROR_STOP on
+-- Connect as the dedicated migrator login. The script validates session_user
+-- and switches to its NOLOGIN group before beginning the rollback transaction.
+DO $login_identity$
+BEGIN
+  IF session_user <> 'scrolith_kyc_acceptance_migrator_login' THEN
+    RAISE EXCEPTION 'candidate ledger rollback requires the dedicated migrator login';
+  END IF;
+END
+$login_identity$;
+
+SET ROLE scrolith_kyc_acceptance_migrator;
+
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
