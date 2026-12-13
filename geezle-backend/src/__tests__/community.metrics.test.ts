@@ -31,6 +31,43 @@ describe('Community metrics endpoints', () => {
     expect(res.body).toHaveProperty('success', true);
   });
 
+  test('view metrics count active comments from the comment relation', async () => {
+    const emit = jest.fn();
+    const previousCommunityIo = app.get('communityIo');
+    // The test auth bypass uses a stable actor id, and view events are
+    // idempotent per actor/post/day. Mock only that event insert/read so the
+    // HTTP path always reaches the metrics helper, regardless of test order.
+    const earningCreate = jest.spyOn(prisma.gcoinEarningEvent, 'createMany').mockResolvedValue({ count: 1 } as never);
+    const earningRead = jest.spyOn(prisma.gcoinEarningEvent, 'findUnique').mockResolvedValue({
+      id: 'synthetic-community-metrics-event',
+      eventKey: 'synthetic-community-metrics-event'
+    } as never);
+    const earningCount = jest.spyOn(prisma.gcoinEarningEvent, 'count').mockResolvedValue(0 as never);
+    const commentCount = jest.spyOn(prisma.communityPostComment, 'count').mockResolvedValue(7 as never);
+    app.set('communityIo', { emit });
+
+    try {
+      const res = await request(app)
+        .post(`/api/community/posts/${postId}/view`)
+        .set('x-dev-role', 'freelancer')
+        .send({ sessionHash: `metrics-comment-count-${Date.now()}-${Math.random()}` });
+
+      expect(res.statusCode).toBe(200);
+      expect(commentCount).toHaveBeenCalledWith({ where: { postId, status: 'active' } });
+      expect(emit).toHaveBeenCalledWith('community:post_metrics_updated', expect.objectContaining({
+        postId,
+        metric: 'view',
+        interactions: expect.objectContaining({ comments: 7 })
+      }));
+    } finally {
+      commentCount.mockRestore();
+      earningCount.mockRestore();
+      earningRead.mockRestore();
+      earningCreate.mockRestore();
+      app.set('communityIo', previousCommunityIo);
+    }
+  });
+
   test('POST /api/community/posts/:id/like requires auth', async () => {
     const res = await request(app)
       .post(`/api/community/posts/${postId}/like`)

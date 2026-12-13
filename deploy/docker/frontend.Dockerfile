@@ -5,6 +5,8 @@ FROM node:22.23.2-alpine3.24@sha256:b64da1de5a51067ab8e75f0bc8dbd0905d8894baa222
 WORKDIR /workspace/geezle
 
 COPY geezle/package*.json ./
+COPY geezle/scripts/applyDependencyPatches.cjs ./scripts/
+COPY geezle/patches/temp+0.9.4.patch ./patches/
 ENV NPM_CONFIG_REGISTRY=https://registry.npmjs.org
 ENV NPM_CONFIG_REPLACE_REGISTRY_HOST=always
 ENV CYPRESS_INSTALL_BINARY=0

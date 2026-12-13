@@ -4,11 +4,26 @@ targetScope = 'subscription'
 // resource group. Operators cannot accidentally deploy the module into prod.
 param deployWorkloads bool = false
 
-@description('Separate explicit acknowledgment for the candidate ACR role assignment in its external resource group. Leave empty for infrastructure-only review.')
-param externalAcrScopeApproval string = ''
-
 @description('Required acknowledgment string for workload deployment. This is a safety confirmation, not a credential.')
 param workloadApproval string = ''
+
+@description('Exact acknowledgment to deploy using the already-verified pull identity and its existing AcrPull grant on the separate workload ACR. This does not create or change ACR roles.')
+param workloadAcrPullAccessApproval string = ''
+
+@description('Exact non-secret acknowledgment that both protected database URLs use sslmode=verify-full with sslrootcert pointing to the mounted candidate CA bundle.')
+param postgresTlsVerificationApproval string = ''
+
+@description('Verified default domain of the existing internal candidate ACA environment.')
+@allowed([
+  'greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
+])
+param candidateEnvironmentDomain string = 'greenstone-a48e47cf.southeastasia.azurecontainerapps.io'
+
+@description('Update the existing candidate ACR Reader/Writer ABAC conditions for the six KYC candidate repositories. Requires a separate exact acknowledgment and owner review.')
+param configureCandidateAcrRepositoryAccess bool = false
+
+@description('Exact acknowledgment for the candidate-only six-repository ABAC condition update.')
+param acrRepositoryAccessApproval string = ''
 
 @description('Globally unique candidate API Key Vault name. Created only in the KYC candidate resource group.')
 @minLength(3)
@@ -41,6 +56,13 @@ param frontendImageDigestHex string = ''
   '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e'
 ])
 param frontendSourceCommit string = ''
+
+@description('Exact reviewed candidate root commit used for API, migrator, ClamAV, and bridge images.')
+@allowed([
+  ''
+  'c45ae40c8f054abd35c8698f838056be9122663d'
+])
+param rootSourceCommit string = ''
 
 @description('Reviewed ClamAV image digest hex; required only when deployWorkloads is true.')
 param clamAvImageDigestHex string = ''
@@ -81,7 +103,7 @@ param scannerClientAuthoritySecretUri string = ''
 @description('Versioned Key Vault secret URI for the candidate migrator DATABASE_URL.')
 param migratorDatabaseUrlSecretUri string = ''
 
-@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the migrator job.')
+@description('Versioned Key Vault secret URI for the raw PEM Azure PostgreSQL CA bundle mounted into the migrator container.')
 param migratorPostgresCaBundleSecretUri string = ''
 
 var candidateResourceGroupName = 'rg-scrolith-kyc-pr179-candidate-20261127'
@@ -91,8 +113,12 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
   scope: resourceGroup(candidateResourceGroupName)
   params: {
     deployWorkloads: deployWorkloads
-    externalAcrScopeApproval: externalAcrScopeApproval
     workloadApproval: workloadApproval
+    workloadAcrPullAccessApproval: workloadAcrPullAccessApproval
+    postgresTlsVerificationApproval: postgresTlsVerificationApproval
+    candidateEnvironmentDomain: candidateEnvironmentDomain
+    configureCandidateAcrRepositoryAccess: configureCandidateAcrRepositoryAccess
+    acrRepositoryAccessApproval: acrRepositoryAccessApproval
     apiVaultName: apiVaultName
     scannerVaultName: scannerVaultName
     migratorVaultName: migratorVaultName
@@ -100,6 +126,7 @@ module candidateResources 'kyc-candidate-acceptance-resources.bicep' = {
     migratorImageDigestHex: migratorImageDigestHex
     frontendImageDigestHex: frontendImageDigestHex
     frontendSourceCommit: frontendSourceCommit
+    rootSourceCommit: rootSourceCommit
     clamAvImageDigestHex: clamAvImageDigestHex
     scannerBridgeImageDigestHex: scannerBridgeImageDigestHex
     redisImageDigestHex: redisImageDigestHex
@@ -127,5 +154,5 @@ output scannerTlsServerName string = candidateResources.outputs.scannerTlsServer
 output apiIdentityClientId string = candidateResources.outputs.apiIdentityClientId
 output scannerIdentityClientId string = candidateResources.outputs.scannerIdentityClientId
 output migratorIdentityClientId string = candidateResources.outputs.migratorIdentityClientId
-output acrPullIdentityClientId string = candidateResources.outputs.acrPullIdentityClientId
+output acrReaderIdentityClientId string = candidateResources.outputs.acrReaderIdentityClientId
 output workloadDeploymentEnabled bool = candidateResources.outputs.workloadDeploymentEnabled
