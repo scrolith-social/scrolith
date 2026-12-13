@@ -48,9 +48,9 @@ function args(extra) {
   return ['-X', '-w', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-A', '-t', '-q', ...extra];
 }
 
-function safeSqlContextLine(stderr) {
-  const match = String(stderr ?? '').match(/CONTEXT:\s+PL\/pgSQL function (?:inline_code_block|[A-Za-z0-9_.]+) line ([0-9]+) at RAISE/);
-  return match ? Number(match[1]) : null;
+function safeSqlContext(stderr) {
+  const match = String(stderr ?? '').match(/CONTEXT:\s+PL\/pgSQL function (?:inline_code_block|[A-Za-z0-9_.]+) line ([0-9]+) at (RAISE|IF|SQL statement|assignment|PERFORM|EXECUTE|RETURN)/);
+  return match ? { line: Number(match[1]), operation: match[2] } : null;
 }
 
 function safeUndefinedFunction(stderr, sqlState) {
@@ -59,9 +59,9 @@ function safeUndefinedFunction(stderr, sqlState) {
   return match ? match[1] : null;
 }
 
-function failureSuffix(sqlState, contextLine, undefinedFunction) {
+function failureSuffix(sqlState, sqlContext, undefinedFunction) {
   const state = sqlState ? ` (SQLSTATE ${sqlState}` : ' (diagnostic output withheld';
-  const context = contextLine === null ? '' : `, SQL RAISE line ${contextLine}`;
+  const context = sqlContext === null ? '' : `, PL/pgSQL ${sqlContext.operation} line ${sqlContext.line}`;
   const functionName = undefinedFunction === null ? '' : `, undefined function ${undefinedFunction}`;
   return `${state}${context}${functionName})`;
 }
@@ -86,9 +86,9 @@ async function setScramPassword(psqlPath, roleName, user, db, passfile, adminEnv
   const sqlState = (result.stderr ?? '').split(/\r?\n/)
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
-  const sqlContext = safeSqlContextLine(result.stderr);
+  const sqlContext = safeSqlContext(result.stderr);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
-  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext, undefinedFunction });
+  steps.push({ label: `set ephemeral SCRAM password for ${roleName}`, exitCode, expectedFailure: false, sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction });
   assert.equal(exitCode, 0, `setting the ephemeral SCRAM password failed${failureSuffix(sqlState, sqlContext, undefinedFunction)}`);
   await writeFile(passfile, `${pgpassEscape('localhost')}:${process.env.PGPORT}:${pgpassEscape(db)}:${pgpassEscape(user)}:${password}\n`, { encoding: 'utf8', mode: 0o600 });
   await chmod(passfile, 0o600);
@@ -102,9 +102,9 @@ function runPsql(psqlPath, extra, env, label, { expectFailure = false, steps, cw
   const sqlState = (result.stderr ?? '').split(/\r?\n/)
     .map((line) => line.match(/ERROR:\s+([0-9A-Z]{5})/))
     .find(Boolean)?.[1] ?? null;
-  const sqlContext = safeSqlContextLine(result.stderr);
+  const sqlContext = safeSqlContext(result.stderr);
   const undefinedFunction = safeUndefinedFunction(result.stderr, sqlState);
-  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext, undefinedFunction });
+  steps?.push({ label, exitCode, expectedFailure: Boolean(expectFailure), sqlState, sqlContextLine: sqlContext?.line ?? null, sqlContextOperation: sqlContext?.operation ?? null, undefinedFunction });
   if (expectFailure) assert.notEqual(exitCode, 0, `${label} unexpectedly succeeded`);
   else assert.equal(exitCode, 0, `${label} failed${failureSuffix(sqlState, sqlContext, undefinedFunction)}`);
   return result.stdout ?? '';
