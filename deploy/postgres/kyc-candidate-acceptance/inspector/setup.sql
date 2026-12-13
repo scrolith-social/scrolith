@@ -264,13 +264,21 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc AS p
     JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      COALESCE(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))
+    ) AS acl
     WHERE n.nspname = 'public' AND p.prosecdef
-      AND pg_catalog.has_function_privilege(inspector_oid, p.oid, 'EXECUTE')
+      AND acl.grantee IN (inspector_oid, login_oid)
+      AND acl.privilege_type = 'EXECUTE'
   ) OR EXISTS (
     SELECT 1 FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      COALESCE(c.relacl, pg_catalog.acldefault('s'::"char", c.relowner))
+    ) AS acl
     WHERE n.nspname = 'public' AND c.relkind = 'S'
-      AND pg_catalog.has_sequence_privilege(inspector_oid, c.oid, 'USAGE,SELECT,UPDATE')
+      AND acl.grantee IN (inspector_oid, login_oid)
+      AND acl.privilege_type IN ('USAGE', 'SELECT', 'UPDATE')
   ) THEN
     RAISE EXCEPTION 'candidate inspector has an unapproved SECURITY DEFINER or sequence privilege';
   END IF;

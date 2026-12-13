@@ -62,6 +62,15 @@ test('candidate setup creates only disabled, non-login catalog-inspector roles a
   assert.match(setup, /acl\.privilege_type = 'CREATE'/);
   assert.match(setup, /CASE WHEN c\.relkind = 'S' THEN 'S'::"char" ELSE 'r'::"char" END/,
     'the PostgreSQL acldefault catalog kind must have its required one-byte type');
+  assert.ok(setup.includes(`COALESCE(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))`));
+  assert.match(setup, /acl\.grantee IN \(inspector_oid, login_oid\)/);
+  assert.match(setup, /acl\.privilege_type = 'EXECUTE'/,
+    'security-definer access is checked through its ACL without applying a function-only helper to generic catalog rows');
+  assert.ok(setup.includes(`COALESCE(c.relacl, pg_catalog.acldefault('s'::"char", c.relowner))`));
+  assert.match(setup, /c\.relkind = 'S'/,
+    'sequence access is checked from sequence ACLs with the catalog object-kind code');
+  assert.doesNotMatch(setup, /has_function_privilege|has_sequence_privilege/,
+    'type-specific privilege helpers must not be evaluated while scanning mixed catalog objects');
   assert.equal((setup.match(/IF pg_catalog\.pg_has_role\((?:login_oid|inspector_oid), '(?:scrolith_kyc_acceptance_runtime|scrolith_kyc_acceptance_migrator|azure_pg_admin)', 'MEMBER'\) THEN/g) ?? []).length, 6,
     'each forbidden runtime, migrator, and Azure administrator membership path must remain a separate fail-closed assertion');
   assert.doesNotMatch(setup, /PASSWORD\s*['"]|GRANT\s+ALL|GRANT\s+SELECT\s+ON\s+ALL/i);
