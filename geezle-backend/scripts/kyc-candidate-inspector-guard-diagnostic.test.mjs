@@ -15,6 +15,10 @@ test('known candidate inspector guard errors reduce to stable safe categories', 
     'grant_inspector_privilege_drift'
   );
   assert.equal(
+    classifyCandidateInspectorGuard('psql:grant-ledger.sql:23: ERROR:  P0001: candidate inspector has unexpected relation privileges before the ledger grant'),
+    'grant_inspector_privilege_drift'
+  );
+  assert.equal(
     classifyCandidateInspectorGuard('ERROR: P0001: candidate inspector ledger ACL is partial or unexpected; no rollback was applied'),
     'rollback_acl_state_rejected'
   );

@@ -23,7 +23,7 @@ const guardClasses = new Map([
 
 /** Return a fixed, allowlisted class for a known P0001 guard; never return DB text. */
 export function classifyCandidateInspectorGuard(stderr) {
-  const match = String(stderr ?? '').match(/(?:^|\r?\n)ERROR:\s+P0001:\s+([^\r\n]+)/i);
+  const match = String(stderr ?? '').match(/(?:^|\r?\n)(?:psql:[^\r\n]*:\d+:\s*)?ERROR:\s+P0001:\s+([^\r\n]+)/i);
   if (!match) return null;
   return guardClasses.get(match[1].trim()) ?? null;
 }
