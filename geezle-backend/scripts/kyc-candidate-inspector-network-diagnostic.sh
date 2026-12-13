@@ -272,9 +272,9 @@ probe_topology() {
   record_expected "${mode}_network_internal_before_tls" "$internal_expected" docker network inspect --format '{{.Internal}}' "$network"
   record_expected "${mode}_container_network_before_tls" "$network" docker inspect --format '{{range $name, $item := .NetworkSettings.Networks}}{{$name}}{{end}}' "$container"
   record_expected "${mode}_loopback_host_binding_requested_before_tls" "127.0.0.1:$port" docker inspect --format '{{with index .HostConfig.PortBindings "5432/tcp"}}{{(index . 0).HostIp}}:{{(index . 0).HostPort}}{{end}}' "$container"
+  record_expected "${mode}_docker_port_before_tls" "127.0.0.1:$port" docker port "$container" 5432/tcp
   record_probe "${mode}_host_tcp_before_tls" bash -c "exec 3<>/dev/tcp/127.0.0.1/$port"
   record_probe "${mode}_host_protocol_before_tls" pg_isready -h 127.0.0.1 -p "$port" -U postgres -d postgres -t 3
-  record_expected "${mode}_docker_port_before_tls" "127.0.0.1:$port" docker port "$container" 5432/tcp
   record_expected "${mode}_data_volume_type_before_tls" volume docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}}' "$container"
   record_expected "${mode}_data_volume_id_before_tls" "$data_volume_name" docker volume inspect --format '{{.Name}}' "$data_volume_name"
   record_server_settings "$mode" before-tls "$container" off
@@ -393,8 +393,8 @@ for mode in internal bridge; do
     "${mode}_container_healthy" "${mode}_container_running_before_tls" "${mode}_postgres_process_before_tls" \
     "${mode}_postgres_unix_socket_before_tls" "${mode}_postgres_internal_ipv4_before_tls" \
     "${mode}_network_driver_before_tls" "${mode}_network_internal_before_tls" "${mode}_container_network_before_tls" \
-    "${mode}_loopback_host_port_binding_requested_before_tls" "${mode}_host_tcp_before_tls" \
-    "${mode}_host_protocol_before_tls" "${mode}_docker_port_before_tls" \
+    "${mode}_loopback_host_binding_requested_before_tls" "${mode}_docker_port_before_tls" \
+    "${mode}_host_tcp_before_tls" "${mode}_host_protocol_before_tls" \
     "${mode}_data_volume_type_before_tls" "${mode}_data_volume_id_before_tls" "${mode}_server_settings_before-tls" \
     "${mode}_certificate_hostname" "${mode}_certificate_ip" "${mode}_certificate_trust")
   post_tls_first=$(first_failed_probe \

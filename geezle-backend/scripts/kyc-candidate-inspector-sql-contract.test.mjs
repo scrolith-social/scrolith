@@ -449,6 +449,24 @@ test('PR validation executes candidate inspector checks only on credential-free 
   assert.ok(networkDiagnostic.includes('bridge_docker_port_after_tls'));
   assert.match(networkDiagnostic, /first_failed_probe\(\)/);
   assert.match(networkDiagnostic, /first_failed_layer_before_tls=%s\\n%s_first_failed_layer_after_tls=%s/);
+  const preTlsSummary = networkDiagnostic.slice(
+    networkDiagnostic.indexOf('pre_tls_first=$(first_failed_probe'),
+    networkDiagnostic.indexOf('post_tls_first=$(first_failed_probe')
+  );
+  const bindingLabel = preTlsSummary.indexOf('"${mode}_loopback_host_binding_requested_before_tls"');
+  const publishedPortLabel = preTlsSummary.indexOf('"${mode}_docker_port_before_tls"');
+  const hostTcpLabel = preTlsSummary.indexOf('"${mode}_host_tcp_before_tls"');
+  assert.ok(bindingLabel >= 0 && publishedPortLabel > bindingLabel && hostTcpLabel > publishedPortLabel,
+    'the first-failure summary must use emitted probe labels and test requested binding, published port, then host TCP');
+  assert.doesNotMatch(preTlsSummary, /loopback_host_port_binding_requested_before_tls/,
+    'a misspelled label must not hide the first failing network layer');
+  const networkProbeOrder = networkDiagnostic.slice(
+    networkDiagnostic.indexOf('record_expected "${mode}_docker_port_before_tls"'),
+    networkDiagnostic.indexOf('record_server_settings "$mode" before-tls')
+  );
+  assert.ok(networkProbeOrder.indexOf('docker port "$container" 5432/tcp')
+    < networkProbeOrder.indexOf('record_probe "${mode}_host_tcp_before_tls"'),
+  'actual Docker publication must be recorded before the dependent host TCP probe');
   assert.match(networkDiagnostic, /run_safe_command\(\)[\s\S]*classify_safe_command_failure[\s\S]*rm -f -- "\$error_file"[\s\S]*_class=%s/);
   assert.match(networkDiagnostic, /run_safe_command "\$mode" pg_hba_tls_rule docker exec --user root/);
   assert.match(networkDiagnostic, /run_safe_command "\$mode" set_ssl docker exec --user postgres[\s\S]*-c "ALTER SYSTEM SET ssl='on'"/);
