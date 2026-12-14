@@ -27,9 +27,9 @@ ARG VITE_INSTANT_GRAPH_ENABLED=false
 RUN npm run build -- --base=/
 
 # Official Alpine 3.24.4 linux/amd64 manifest digest, verified in Docker
-# Library's repo-info. Nginx 1.30.8-r0 is installed from signed Alpine
-# v3.24/main x86_64 APKs below; its package source commit is
-# fef45c5886183b25b05b2eb14885d6d62040bb29. APK signatures and SHA-512 hashes
+# Library's repo-info. Nginx 1.30.9-r0 is installed from the official signed
+# Alpine v3.24/main x86_64 APK; its package source commit is
+# 1a45e9aff2d0943d97aebcd7238727c87626622b. APK signatures and SHA-512 hashes
 # are verified during the build. This avoids inheriting unrelated upstream
 # Dockerfile history from the official Nginx image.
 # Provenance: https://github.com/docker-library/repo-info/blob/master/repos/alpine/tag-details.md
@@ -54,7 +54,7 @@ RUN set -eux; \
     return 1; \
   }; \
   test "$(apk --print-arch)" = "x86_64"; \
-  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/nginx-1.30.8-r0.apk /tmp/nginx-1.30.8-r0.apk; \
+  fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/nginx-1.30.9-r0.apk /tmp/nginx-1.30.9-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/pcre2-10.49-r0.apk /tmp/pcre2-10.49-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zlib-1.4-r0.apk /tmp/zlib-1.4-r0.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxslt-1.1.43-r4.apk /tmp/libxslt-1.1.43-r4.apk; \
@@ -66,7 +66,7 @@ RUN set -eux; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r32.apk /tmp/busybox-1.37.0-r32.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r32.apk /tmp/busybox-binsh-1.37.0-r32.apk; \
   fetch_apk https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ssl_client-1.37.0-r32.apk /tmp/ssl_client-1.37.0-r32.apk; \
-  echo '2C32E7A8771D468DBB05738779E5DCB992CB46C655F8DB459B509A08DAE9A9FCE942E6321EFE7635E0A43CA1CE9E92C67068E6123C798E8C552F937726DF4949  /tmp/nginx-1.30.8-r0.apk' | sha512sum -c -; \
+  echo '632064E280C9998C065DF08C5EA5D608674B16068BC40AEE64668325B08B254AEF6A66755CDB5F1501988D999332987CB2C5FF57E983A525748D48EE43E38AB0  /tmp/nginx-1.30.9-r0.apk' | sha512sum -c -; \
   echo 'F62D0F11946845D5D1D43FF9A14D1ED69CE5601742CD65783D060ACEBF55999A2813A701C794C47FC25FFA0E03B39481302FD2A20EDB22340E672A9F80795C5A  /tmp/pcre2-10.49-r0.apk' | sha512sum -c -; \
   echo '34F0FEE4793044C61680139BDAF635D425E25FF3A363FD3B516FE43882A35AC2361C881257748870CE9DF08B5A1352932106C73295DE097D830C6DD0A45D7F59  /tmp/zlib-1.4-r0.apk' | sha512sum -c -; \
   echo '682BAF3D62F2CA2DD28C09DE72627E3967BBE9AD13D87CE3B0AF1940BF400F2BF43039B78D422A389C31E497E24C59F71E2B020FC6811D8FAAB7A8D9695C6145  /tmp/libxslt-1.1.43-r4.apk' | sha512sum -c -; \
@@ -79,14 +79,14 @@ RUN set -eux; \
   echo '2B01D3E21109D73AC5DDB718CA6CBB7A1C92F82128E09DB711B63CA076CA374CEBDD2DD38881198D61BA13BCE7612F4ECBD25E050BBEFFE5FD9005465A18E6F6  /tmp/busybox-binsh-1.37.0-r32.apk' | sha512sum -c -; \
   echo '00BC11C55E69C16C7BCF2738AC3D69B6F0C65FF70B898E8CE2BCDC6AAD0705DFE5342290729D66E896295D55A4BFC0CFB31BD5ECC979A9A23654B95EFA5A941F  /tmp/ssl_client-1.37.0-r32.apk' | sha512sum -c -; \
   apk --repositories-file /dev/null add --no-cache \
-    /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
+    /tmp/nginx-1.30.9-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
     /tmp/libexpat-2.11.0-r0.apk /tmp/xz-libs-5.8.4-r0.apk \
     /tmp/libssl3-3.5.10-r0.apk /tmp/libcrypto3-3.5.10-r0.apk \
     /tmp/busybox-1.37.0-r32.apk /tmp/busybox-binsh-1.37.0-r32.apk \
     /tmp/ssl_client-1.37.0-r32.apk; \
   apk list -I | grep -F 'zlib-1.4-r0 '; \
-  apk list -I | grep -F 'nginx-1.30.8-r0 '; \
+  apk list -I | grep -F 'nginx-1.30.9-r0 '; \
   apk list -I | grep -F 'pcre2-10.49-r0 '; \
   apk list -I | grep -F 'libxslt-1.1.43-r4 '; \
   apk list -I | grep -F 'libxml2-2.13.9-r5 '; \
@@ -97,7 +97,7 @@ RUN set -eux; \
   apk list -I | grep -F 'busybox-1.37.0-r32 '; \
   apk list -I | grep -F 'busybox-binsh-1.37.0-r32 '; \
   apk list -I | grep -F 'ssl_client-1.37.0-r32 '; \
-  rm -f /tmp/nginx-1.30.8-r0.apk /tmp/pcre2-10.49-r0.apk \
+  rm -f /tmp/nginx-1.30.9-r0.apk /tmp/pcre2-10.49-r0.apk \
     /tmp/zlib-1.4-r0.apk /tmp/libxslt-1.1.43-r4.apk /tmp/libxml2-2.13.9-r5.apk \
     /tmp/libexpat-2.11.0-r0.apk /tmp/xz-libs-5.8.4-r0.apk \
     /tmp/libssl3-3.5.10-r0.apk /tmp/libcrypto3-3.5.10-r0.apk \

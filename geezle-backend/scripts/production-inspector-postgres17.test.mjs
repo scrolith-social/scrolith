@@ -78,6 +78,7 @@ function onlySafeEnvironment(user, database, passfile) {
     if (process.env[key]) env[key] = process.env[key];
   }
   env.PGHOST = process.env.PGHOST;
+  env.PGHOSTADDR = process.env.PGHOSTADDR;
   env.PGPORT = process.env.PGPORT;
   env.PGUSER = user;
   env.PGDATABASE = database;
@@ -117,6 +118,7 @@ test('production inspector role and report on disposable TLS PostgreSQL 17', {
   skip: enabled ? false : 'set SCROLITH_RUN_PRODUCTION_INSPECTOR_PG17=1 for a loopback-only disposable PG17 cluster'
 }, async () => {
   assert.equal(process.env.PGHOST, 'localhost', 'the harness accepts only the dedicated localhost TLS endpoint');
+  assert.equal(process.env.PGHOSTADDR, '127.0.0.1', 'pin network routing to the IPv4-only loopback port while retaining localhost for TLS identity');
   const port = Number(process.env.PGPORT);
   assert.ok(Number.isInteger(port) && port > 1024 && port !== 5432, 'use the task-owned nonstandard local PostgreSQL port');
   assert.equal(process.env.PGDATABASE, 'postgres', 'start only from the disposable cluster maintenance database');
