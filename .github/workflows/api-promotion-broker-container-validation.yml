@@ -116,7 +116,7 @@ jobs:
           if [[ "$identity_rc" -ne 0 ]]; then
             failure_type="$(sed -n 's/^OCI verification failed: \([A-Za-z0-9_]*\)$/\1/p' "$RUNNER_TEMP/oci-identity-private.log" | head -n 1)"
             printf 'oci_identity=failed\nidentity_failure_class=%s\nidentity_exit_code=%s\n' \
-              "\${failure_type:-unclassified}" "$identity_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+              "${failure_type:-unclassified}" "$identity_rc" >> "$EVIDENCE_DIR/build-summary.txt"
             exit "$identity_rc"
           fi
           printf 'oci_identity=verified\n' >> "$EVIDENCE_DIR/build-summary.txt"

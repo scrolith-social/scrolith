@@ -52,6 +52,8 @@ test('Trivy scans all severities without suppression files and only sanitized ev
   assert.match(workflow, /TRIVY_CHECKSUMS_SHA256: 8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a/);
   assert.match(workflow, /trivy-db-metadata\.json/);
   assert.match(workflow, /scan_status=failed_no_report/);
+  assert.match(workflow, /"\$\{failure_type:-unclassified\}"/);
+  assert.doesNotMatch(workflow, /\\\$\{failure_type:-unclassified\}/);
   assert.match(workflow, /summarize_trivy\.py/);
   assert.match(workflow, /"\$SOURCE_SHA" "\$TRIVY_VERSION" "\$scan_rc" "\$EVIDENCE_DIR\/image-identity\.json"/);
   assert.match(summarizer, /"ociIndexDigest": identity\["ociIndexDigest"\]/);
