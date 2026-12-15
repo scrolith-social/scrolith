@@ -312,8 +312,36 @@ class ContainerOciTests(unittest.TestCase):
             self.assertNotIn("DO-NOT-LEAK-THIS-SECRET", serialized)
             self.assertNotIn("raw", serialized)
             self.assertEqual(summary["findingCount"], 1)
-            self.assertEqual(summary["scanStatus"], "completed-with-findings-or-error")
+            self.assertEqual(summary["scanStatus"], "completed-with-findings")
             self.assertEqual(summary["ociIndexDigest"], "sha256:" + "a" * 64)
+
+    def test_trivy_summary_normalizes_host_paths_and_classifies_empty_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / "trivy.json"
+            report.write_text(json.dumps({"SchemaVersion": 2, "Results": [{
+                "Target": "/home/runner/work/private/repository/_temp/image (debian 12.15)",
+                "Vulnerabilities": [{"VulnerabilityID": "TEST-CVE", "PkgName": "libx",
+                    "InstalledVersion": "1.0", "FixedVersion": "1.1", "Severity": "HIGH"}],
+            }]}))
+            identity = root / "identity.json"
+            identity.write_text(json.dumps({
+                "sourceCommit": SOURCE,
+                "platform": "linux/amd64",
+                "ociIndexDigest": "sha256:" + "a" * 64,
+                "platformManifestDigest": "sha256:" + "b" * 64,
+                "ociArchiveSha256": "c" * 64,
+            }))
+            summary = SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 1, identity)
+            serialized = json.dumps(summary)
+            self.assertIn('"target": "image filesystem"', serialized)
+            self.assertNotIn("/home/runner", serialized)
+            self.assertNotIn("private/repository", serialized)
+            self.assertEqual(summary["scanStatus"], "completed-with-findings")
+
+            report.write_text(json.dumps({"SchemaVersion": 2, "Results": [{"Target": "Node.js"}]}))
+            summary = SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 1, identity)
+            self.assertEqual(summary["scanStatus"], "completed-with-error")
 
     def test_trivy_summary_rejects_identity_for_another_source(self):
         with tempfile.TemporaryDirectory() as directory:

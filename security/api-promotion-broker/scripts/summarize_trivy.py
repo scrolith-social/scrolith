@@ -14,6 +14,21 @@ SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
 
+def safe_target(value: object) -> str:
+    """Keep useful scanner labels but never export runner or filesystem paths."""
+    if not isinstance(value, str) or not value:
+        return "unknown"
+    if value == "Node.js":
+        return value
+    if value.startswith(("/", "\\\\")) or re.match(r"^[A-Za-z]:[\\/]", value):
+        return "image filesystem"
+    if "/" in value or "\\" in value:
+        return "image component"
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}", value):
+        return value
+    return "image component"
+
+
 def summarize(report_path: Path, source_sha: str, version: str, exit_code: int,
               identity_path: Path) -> dict:
     if not SHA_RE.fullmatch(source_sha):
@@ -35,7 +50,7 @@ def summarize(report_path: Path, source_sha: str, version: str, exit_code: int,
     counts = Counter()
     safe_findings = []
     for result in results:
-        target = result.get("Target") if isinstance(result.get("Target"), str) else "unknown"
+        target = safe_target(result.get("Target"))
         for item in result.get("Vulnerabilities") or []:
             if not isinstance(item, dict):
                 raise ValueError("Trivy vulnerability result is malformed")
@@ -61,6 +76,12 @@ def summarize(report_path: Path, source_sha: str, version: str, exit_code: int,
                 "id": item.get("RuleID"), "category": item.get("Category"),
                 "startLine": item.get("StartLine"), "severity": severity})
     metadata = report.get("Metadata") or {}
+    if safe_findings:
+        scan_status = "completed-with-findings"
+    elif int(exit_code) == 0:
+        scan_status = "completed-no-findings"
+    else:
+        scan_status = "completed-with-error"
     summary = {
         "sourceCommit": source_sha,
         "ociIndexDigest": identity["ociIndexDigest"],
@@ -76,7 +97,7 @@ def summarize(report_path: Path, source_sha: str, version: str, exit_code: int,
             for kind in ("vulnerability", "misconfiguration", "secret")
         },
         "findingCount": len(safe_findings),
-        "scanStatus": "completed-no-findings" if int(exit_code) == 0 and not safe_findings else "completed-with-findings-or-error",
+        "scanStatus": scan_status,
         "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "findings": safe_findings,
     }
