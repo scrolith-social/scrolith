@@ -44,6 +44,7 @@ test('Trivy scans all severities without suppression files and only sanitized ev
   const workflow = await read('.github/workflows/api-promotion-broker-container-validation.yml');
   const summarizer = await read('security/api-promotion-broker/scripts/summarize_trivy.py');
   const verifier = await read('security/api-promotion-broker/scripts/verify_container_oci.py');
+  const failureClassifier = await read('security/api-promotion-broker/scripts/classify_trivy_failure.py');
   assert.match(workflow, /--input "\$OCI_ARCHIVE" --platform linux\/amd64/);
   assert.match(workflow, /--config= --ignorefile= --secret-config=/);
   assert.match(workflow, /--scanners vuln,misconfig,secret/);
@@ -53,6 +54,11 @@ test('Trivy scans all severities without suppression files and only sanitized ev
   assert.match(workflow, /TRIVY_CHECKSUMS_SHA256: 8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a/);
   assert.match(workflow, /trivy-db-metadata\.json/);
   assert.match(workflow, /scan_status=failed_no_report/);
+  assert.match(workflow, /classify_trivy_failure\.py/);
+  assert.match(workflow, /scan_failure_class=%s/);
+  assert.match(workflow, /sbom_failure_class=%s/);
+  assert.match(failureClassifier, /unclassified_scanner_failure/);
+  assert.doesNotMatch(workflow, /cat\s+"?\$RUNNER_TEMP\/trivy-scan-private\.log|cat\s+"?\$RUNNER_TEMP\/trivy-sbom-private\.log/);
   assert.match(workflow, /"\$\{failure_type:-unclassified\}"/);
   assert.doesNotMatch(workflow, /\\\$\{failure_type:-unclassified\}/);
   assert.match(workflow, /summarize_trivy\.py/);

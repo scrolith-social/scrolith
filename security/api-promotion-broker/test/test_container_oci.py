@@ -24,6 +24,13 @@ SUMMARY_MODULE = importlib.util.module_from_spec(SUMMARY_SPEC)
 sys.modules[SUMMARY_SPEC.name] = SUMMARY_MODULE
 SUMMARY_SPEC.loader.exec_module(SUMMARY_MODULE)
 
+CLASSIFIER_SCRIPT = Path(__file__).parents[1] / "scripts" / "classify_trivy_failure.py"
+CLASSIFIER_SPEC = importlib.util.spec_from_file_location("classify_trivy_failure", CLASSIFIER_SCRIPT)
+assert CLASSIFIER_SPEC and CLASSIFIER_SPEC.loader
+CLASSIFIER_MODULE = importlib.util.module_from_spec(CLASSIFIER_SPEC)
+sys.modules[CLASSIFIER_SPEC.name] = CLASSIFIER_MODULE
+CLASSIFIER_SPEC.loader.exec_module(CLASSIFIER_MODULE)
+
 SOURCE = "1234567890abcdef1234567890abcdef12345678"
 
 
@@ -119,6 +126,21 @@ def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = 
 
 
 class ContainerOciTests(unittest.TestCase):
+    def test_trivy_failure_classifier_emits_only_fixed_categories(self):
+        cases = {
+            "FATAL failed to download vulnerability DB from https://host/private?token=secret":
+                "vulnerability_database_download_failed",
+            "failed to extract image from /private/path": "image_archive_processing_failed",
+            "context deadline exceeded for https://host/?credential=secret": "scanner_timeout",
+            "opaque secret-bearing failure text": "unclassified_scanner_failure",
+        }
+        for message, expected in cases.items():
+            with self.subTest(expected=expected):
+                result = CLASSIFIER_MODULE.classify(message)
+                self.assertEqual(result, expected)
+                self.assertNotIn("secret", result)
+                self.assertNotIn("private", result)
+
     def test_safe_failure_code_classifies_known_errors_without_returning_exception_text(self):
         known = ValueError("Buildx metadata and OCI archive index differ: secret-like-detail")
         unknown = ValueError("DO-NOT-LEAK-THIS-SECRET")

@@ -182,7 +182,13 @@ jobs:
           set -e
           printf 'scan_execution=completed\nscan_exit_code=%s\n' "$scan_rc" > "$EVIDENCE_DIR/scan-status.txt"
           if [[ ! -s "$RUNNER_TEMP/trivy-raw.json" ]]; then
-            printf 'scan_status=failed_no_report\n' >> "$EVIDENCE_DIR/scan-status.txt"
+            scan_failure_class="$(python3 security/api-promotion-broker/scripts/classify_trivy_failure.py "$RUNNER_TEMP/trivy-scan-private.log")"
+            report_bytes=0
+            [[ ! -e "$RUNNER_TEMP/trivy-raw.json" ]] || report_bytes="$(wc -c < "$RUNNER_TEMP/trivy-raw.json" | tr -d ' ')"
+            printf 'scan_status=failed_no_report\nscan_failure_class=%s\nreport_bytes=%s\n' \
+              "$scan_failure_class" "$report_bytes" >> "$EVIDENCE_DIR/scan-status.txt"
+            printf 'Trivy produced no JSON report: class=%s; exit_code=%s; report_bytes=%s\n' \
+              "$scan_failure_class" "$scan_rc" "$report_bytes"
             exit 1
           fi
           python3 security/api-promotion-broker/scripts/summarize_trivy.py \
@@ -200,11 +206,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set +e
           "$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy" image \
             --config= --ignorefile= --secret-config= \
             --cache-dir "$TRIVY_CACHE" --input "$OCI_ARCHIVE" --platform linux/amd64 \
             --scanners vuln --format cyclonedx --output "$EVIDENCE_DIR/image-sbom.cdx.json" \
             > "$RUNNER_TEMP/trivy-sbom-private.log" 2>&1
+          sbom_rc=$?
+          set -e
+          if [[ "$sbom_rc" -ne 0 || ! -s "$EVIDENCE_DIR/image-sbom.cdx.json" ]]; then
+            sbom_failure_class="$(python3 security/api-promotion-broker/scripts/classify_trivy_failure.py "$RUNNER_TEMP/trivy-sbom-private.log")"
+            printf 'sbom_status=failed\nsbom_failure_class=%s\nsbom_exit_code=%s\n' \
+              "$sbom_failure_class" "$sbom_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+            printf 'CycloneDX generation failed: class=%s; exit_code=%s\n' "$sbom_failure_class" "$sbom_rc"
+            exit 1
+          fi
           test -s "$EVIDENCE_DIR/image-sbom.cdx.json"
 
       - name: Upload safe build and scan evidence
