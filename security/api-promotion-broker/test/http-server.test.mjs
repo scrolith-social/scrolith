@@ -23,6 +23,25 @@ test('health/readiness are generic and failed readiness returns 503', async () =
   });
 });
 
+test('all privileged routes fail closed before authentication, replay, parsing, or service work when dependencies are not ready', async () => {
+  let oidcCalls = 0;
+  let serviceCalls = 0;
+  await withServer({
+    service: { async status() { serviceCalls++; }, async prepare() { serviceCalls++; }, async execute() { serviceCalls++; } },
+    oidcVerifier: async () => { oidcCalls++; return {}; },
+    readiness: async () => false,
+  }, async base => {
+    const prepare = await fetch(base + '/v1/prepare', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const status = await fetch(base + '/v1/status/4a1e66d5-8d41-46f3-9564-438e19a862a1');
+    assert.equal(prepare.status, 503);
+    assert.equal(status.status, 503);
+    assert.deepEqual(await prepare.json(), { error: 'SERVICE_UNAVAILABLE' });
+    assert.deepEqual(await status.json(), { error: 'SERVICE_UNAVAILABLE' });
+    assert.equal(oidcCalls, 0);
+    assert.equal(serviceCalls, 0);
+  });
+});
+
 test('failure response and structured log contain no token, URL, or exception text', async () => {
   const logs = [];
   await withServer({

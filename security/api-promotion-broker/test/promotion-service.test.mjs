@@ -212,7 +212,7 @@ test('unarmed preparation and execution messages remain available for retry', as
 test('approved flow changes only the API image and completes readiness without a second patch', async () => {
   const system = setup();
   const { accepted, prepared } = await prepareToApproval(system);
-  const result = await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  const result = await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   assert.equal(result.state, 'EXECUTION_QUEUED');
   assert.equal((await system.service.runExecution({ requestId: accepted.requestId })).outcome, 'complete');
   assert.equal(system.calls.patches, 1);
@@ -232,7 +232,7 @@ test('health details supplied by an adapter never enter durable status or audit'
     ready: true, healthy: true, imageRef, summary: 'secret-token-do-not-persist',
   });
   const { accepted, prepared } = await prepareToApproval(system);
-  await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   assert.equal((await system.service.runExecution({ requestId: accepted.requestId })).outcome, 'complete');
   const record = await system.repository.getOperation(accepted.requestId);
   assert.equal(JSON.stringify(record).includes('secret-token-do-not-persist'), false);
@@ -242,7 +242,7 @@ test('health details supplied by an adapter never enter durable status or audit'
 test('duplicate queue delivery cannot submit a second PATCH', async () => {
   const system = setup();
   const { accepted, prepared } = await prepareToApproval(system);
-  await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   await system.service.runExecution({ requestId: accepted.requestId });
   assert.equal((await system.service.runExecution({ requestId: accepted.requestId })).outcome, 'duplicate-or-not-armed');
   assert.equal(system.calls.patches, 1);
@@ -251,7 +251,7 @@ test('duplicate queue delivery cannot submit a second PATCH', async () => {
 test('lost PATCH response is fenced into reconciliation and is never retried', async () => {
   const system = setup({ patchFailure: true });
   const { accepted, prepared } = await prepareToApproval(system);
-  await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   const result = await system.service.runExecution({ requestId: accepted.requestId });
   assert.equal(result.outcome, 'reconciliation-required');
   assert.equal((await system.repository.getOperation(accepted.requestId)).state, 'RECONCILIATION_REQUIRED');
@@ -263,7 +263,7 @@ test('lost PATCH response is fenced into reconciliation and is never retried', a
 test('worker pre-PATCH failure is terminal-safe and does not submit a PATCH', async () => {
   const system = setup();
   const { accepted, prepared } = await prepareToApproval(system);
-  await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   system.failWorkerPreflight(true);
   assert.equal((await system.service.runExecution({ requestId: accepted.requestId })).outcome, 'failed-safe');
   assert.equal(system.calls.patches, 0);
@@ -275,7 +275,7 @@ test('out-of-band app writer drift after PATCH is detected and requires reconcil
     app.properties.template.containers.find(container => container.name === 'api').env.push({ name: 'OUT_OF_BAND_CHANGE', value: 'synthetic' });
   } });
   const { accepted, prepared } = await prepareToApproval(system);
-  await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   assert.equal((await system.service.runExecution({ requestId: accepted.requestId })).outcome, 'reconciliation-required');
   assert.equal(system.calls.patches, 1);
   assert.equal((await system.repository.getOperation(accepted.requestId)).state, 'RECONCILIATION_REQUIRED');
@@ -284,7 +284,7 @@ test('out-of-band app writer drift after PATCH is detected and requires reconcil
 test('health failure after an accepted PATCH requires read-only reconciliation', async () => {
   const system = setup({ healthReady: false });
   const { accepted, prepared } = await prepareToApproval(system);
-  await system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
+  await system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 });
   assert.equal((await system.service.runExecution({ requestId: accepted.requestId })).outcome, 'reconciliation-required');
   assert.equal((await system.repository.getOperation(accepted.requestId)).state, 'RECONCILIATION_REQUIRED');
   assert.equal(system.calls.patches, 1);
@@ -293,7 +293,7 @@ test('health failure after an accepted PATCH requires read-only reconciliation',
 test('baseline drift before PATCH fails safely without mutation', async () => {
   const system = setup({ drift: true });
   const { accepted, prepared } = await prepareToApproval(system);
-  await assert.rejects(system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 }), /configuration drift/);
+  await assert.rejects(system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 }), /configuration drift/);
   assert.equal(system.calls.patches, 0);
 });
 
@@ -301,7 +301,7 @@ test('execution rejects absent or mismatched approval before reservation', async
   const system = setup();
   const { accepted, prepared } = await prepareToApproval(system);
   system.service.approvalVerifier = async () => { throw new Error('approval unavailable'); };
-  await assert.rejects(system.service.execute(makeContext('execute'), { requestId: accepted.requestId, requestSha256: prepared.requestSha256 }), /approval unavailable/);
+  await assert.rejects(system.service.execute(makeContext('execute'), { approvalAttestation: { payload: {}, signature: "A".repeat(86) }, requestId: accepted.requestId, requestSha256: prepared.requestSha256 }), /approval unavailable/);
   assert.equal((await system.repository.getOperation(accepted.requestId)).state, 'AWAITING_APPROVAL');
   assert.equal(system.calls.patches, 0);
 });

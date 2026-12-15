@@ -29,6 +29,7 @@ param imagePullPrincipalId string = 'UNVERIFIED'
 param storageAccountName string = 'UNVERIFIED'
 param brokerKeyVaultName string = 'UNVERIFIED'
 param githubAppCredentialSecretName string = 'UNVERIFIED'
+param requestApprovalVerificationKeySecretName string = 'UNVERIFIED'
 param operationsTableName string = 'operations'
 param replayTableName string = 'replay'
 param preparationQueueName string = 'preparation'
@@ -135,7 +136,7 @@ var acrTargetMatches = acrName != 'UNVERIFIED' && expectedAcrResourceId != 'UNVE
 var registryReaderVerified = brokerImageRepository != 'UNVERIFIED' && acrRepositoryReaderRoleDefinitionId != 'UNVERIFIED'
 var principalIdsVerified = controlPrincipalId != 'UNVERIFIED' && preparationPrincipalId != 'UNVERIFIED' && executionPrincipalId != 'UNVERIFIED' && imagePullPrincipalId != 'UNVERIFIED'
 var identityNamesVerified = controlIdentityName != 'UNVERIFIED' && preparationIdentityName != 'UNVERIFIED' && executionIdentityName != 'UNVERIFIED' && imagePullIdentityName != 'UNVERIFIED'
-var credentialScopeInputsVerified = brokerKeyVaultName != 'UNVERIFIED' && githubAppCredentialSecretName != 'UNVERIFIED'
+var credentialScopeInputsVerified = brokerKeyVaultName != 'UNVERIFIED' && githubAppCredentialSecretName != 'UNVERIFIED' && requestApprovalVerificationKeySecretName != 'UNVERIFIED'
 var deployEnabled = deploymentGateOpen && brokerSubscriptionMatches && resourceGroupsVerified && apiTargetMatches && acrTargetMatches && registryReaderVerified && principalIdsVerified && identityNamesVerified && credentialScopeInputsVerified
 
 module brokerAssignments './modules/api-promotion-broker-broker-rg-assignments.bicep' = if (deployEnabled) {
@@ -145,6 +146,7 @@ module brokerAssignments './modules/api-promotion-broker-broker-rg-assignments.b
     storageAccountName: storageAccountName
     keyVaultName: brokerKeyVaultName
     githubAppCredentialSecretName: githubAppCredentialSecretName
+    requestApprovalVerificationKeySecretName: requestApprovalVerificationKeySecretName
     operationsTableName: operationsTableName
     replayTableName: replayTableName
     preparationQueueName: preparationQueueName
