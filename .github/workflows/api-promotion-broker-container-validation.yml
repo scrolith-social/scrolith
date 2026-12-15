@@ -29,6 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           evidence_dir="$RUNNER_TEMP/api-promotion-broker-evidence"
           oci_archive="$RUNNER_TEMP/api-promotion-broker.oci.tar"
@@ -76,6 +77,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           source="https://github.com/scrolith-social/scrolith.git?ref=${SOURCE_SHA}&checksum=${SOURCE_SHA}&subdir=security/api-promotion-broker"
           set +e
           docker buildx build \
@@ -106,6 +108,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           set +e
           python3 security/api-promotion-broker/scripts/verify_container_oci.py \
             "$OCI_ARCHIVE" "$EVIDENCE_DIR/build-metadata.json" "$SOURCE_SHA" \
@@ -128,6 +131,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
           mkdir -m 700 -p "$trivy_root"
           curl --fail --silent --show-error --location \
@@ -159,36 +163,52 @@ jobs:
           destination.write_text(json.dumps(safe, indent=2) + "\n", encoding="utf-8")
           PY
 
-      - name: Scan the exact verified OCI archive without suppressions
+      - name: Scan the verified OCI layout extracted from the exact archive
         id: scan
         env:
           EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
-          OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          OCI_LAYOUT: ${{ steps.paths.outputs.oci_layout }}
           TRIVY_CACHE: ${{ steps.paths.outputs.trivy_cache }}
         shell: bash
         run: |
           set -euo pipefail
           trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          umask 077
+          scan_started=$SECONDS
           set +e
           "$trivy_bin" image \
             --config= --ignorefile= --secret-config= \
             --cache-dir "$TRIVY_CACHE" \
-            --input "$OCI_ARCHIVE" --platform linux/amd64 \
+            --input "$OCI_LAYOUT" --platform linux/amd64 \
             --scanners vuln,misconfig,secret \
             --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
             --format json --output "$RUNNER_TEMP/trivy-raw.json" --exit-code 1 \
             > "$RUNNER_TEMP/trivy-scan-private.log" 2>&1
           scan_rc=$?
           set -e
-          printf 'scan_execution=completed\nscan_exit_code=%s\n' "$scan_rc" > "$EVIDENCE_DIR/scan-status.txt"
+          scan_duration=$((SECONDS - scan_started))
+          report_present=false
+          report_bytes=0
+          if [[ -s "$RUNNER_TEMP/trivy-raw.json" ]]; then
+            report_present=true
+            report_bytes="$(wc -c < "$RUNNER_TEMP/trivy-raw.json" | tr -d ' ')"
+          fi
+          printf 'scan_execution=completed\nscan_tool=Trivy\nscan_tool_version=%s\nscan_exit_code=%s\nscan_duration_seconds=%s\nscan_report_present=%s\nscan_report_bytes=%s\n' \
+            "$TRIVY_VERSION" "$scan_rc" "$scan_duration" "$report_present" "$report_bytes" > "$EVIDENCE_DIR/scan-status.txt"
           if [[ ! -s "$RUNNER_TEMP/trivy-raw.json" ]]; then
-            scan_failure_class="$(python3 security/api-promotion-broker/scripts/classify_trivy_failure.py "$RUNNER_TEMP/trivy-scan-private.log")"
-            report_bytes=0
-            [[ ! -e "$RUNNER_TEMP/trivy-raw.json" ]] || report_bytes="$(wc -c < "$RUNNER_TEMP/trivy-raw.json" | tr -d ' ')"
-            printf 'scan_status=failed_no_report\nscan_failure_class=%s\nreport_bytes=%s\n' \
-              "$scan_failure_class" "$report_bytes" >> "$EVIDENCE_DIR/scan-status.txt"
-            printf 'Trivy produced no JSON report: class=%s; exit_code=%s; report_bytes=%s\n' \
-              "$scan_failure_class" "$scan_rc" "$report_bytes"
+            diagnostic_rc=0
+            python3 security/api-promotion-broker/scripts/classify_trivy_failure.py \
+              "$RUNNER_TEMP/trivy-scan-private.log" "$EVIDENCE_DIR/trivy-scan-diagnostic.json" \
+              > /dev/null || diagnostic_rc=$?
+            if [[ "$diagnostic_rc" -ne 0 ]]; then
+              printf '%s\n' '{"failureClass":"diagnostic_formatter_failed","diagnosticCode":"diagnostic_formatter_failed","safeSummary":"The diagnostic formatter failed; the scan remains failed."}' \
+                > "$EVIDENCE_DIR/trivy-scan-diagnostic.json"
+            fi
+            scan_failure_class="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["failureClass"])' "$EVIDENCE_DIR/trivy-scan-diagnostic.json" 2>/dev/null || printf 'diagnostic_formatter_failed')"
+            printf 'scan_status=failed_no_report\nscan_failure_class=%s\nscan_diagnostic=trivy-scan-diagnostic.json\n' \
+              "$scan_failure_class" >> "$EVIDENCE_DIR/scan-status.txt"
+            printf 'Trivy produced no JSON report: class=%s; exit_code=%s; duration_seconds=%s\n' \
+              "$scan_failure_class" "$scan_rc" "$scan_duration"
             exit 1
           fi
           python3 security/api-promotion-broker/scripts/summarize_trivy.py \
@@ -197,31 +217,68 @@ jobs:
           printf 'trivy_exit_code=%s\n' "$scan_rc" >> "$EVIDENCE_DIR/build-summary.txt"
           exit "$scan_rc"
 
-      - name: Generate CycloneDX SBOM from the exact verified OCI archive
+      - name: Generate CycloneDX SBOM from the verified OCI layout
         if: always() && steps.identity.outcome == 'success'
         env:
           EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
-          OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          OCI_LAYOUT: ${{ steps.paths.outputs.oci_layout }}
           TRIVY_CACHE: ${{ steps.paths.outputs.trivy_cache }}
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
+          sbom_started=$SECONDS
           set +e
           "$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy" image \
             --config= --ignorefile= --secret-config= \
-            --cache-dir "$TRIVY_CACHE" --input "$OCI_ARCHIVE" --platform linux/amd64 \
+            --cache-dir "$TRIVY_CACHE" --input "$OCI_LAYOUT" --platform linux/amd64 \
             --scanners vuln --format cyclonedx --output "$EVIDENCE_DIR/image-sbom.cdx.json" \
             > "$RUNNER_TEMP/trivy-sbom-private.log" 2>&1
           sbom_rc=$?
           set -e
+          sbom_duration=$((SECONDS - sbom_started))
+          sbom_present=false
+          sbom_bytes=0
+          if [[ -s "$EVIDENCE_DIR/image-sbom.cdx.json" ]]; then
+            sbom_present=true
+            sbom_bytes="$(wc -c < "$EVIDENCE_DIR/image-sbom.cdx.json" | tr -d ' ')"
+          fi
+          printf 'sbom_execution=completed\nsbom_tool=Trivy\nsbom_tool_version=%s\nsbom_exit_code=%s\nsbom_duration_seconds=%s\nsbom_report_present=%s\nsbom_report_bytes=%s\n' \
+            "$TRIVY_VERSION" "$sbom_rc" "$sbom_duration" "$sbom_present" "$sbom_bytes" > "$EVIDENCE_DIR/sbom-status.txt"
           if [[ "$sbom_rc" -ne 0 || ! -s "$EVIDENCE_DIR/image-sbom.cdx.json" ]]; then
-            sbom_failure_class="$(python3 security/api-promotion-broker/scripts/classify_trivy_failure.py "$RUNNER_TEMP/trivy-sbom-private.log")"
-            printf 'sbom_status=failed\nsbom_failure_class=%s\nsbom_exit_code=%s\n' \
-              "$sbom_failure_class" "$sbom_rc" >> "$EVIDENCE_DIR/build-summary.txt"
-            printf 'CycloneDX generation failed: class=%s; exit_code=%s\n' "$sbom_failure_class" "$sbom_rc"
+            diagnostic_rc=0
+            python3 security/api-promotion-broker/scripts/classify_trivy_failure.py \
+              "$RUNNER_TEMP/trivy-sbom-private.log" "$EVIDENCE_DIR/trivy-sbom-diagnostic.json" \
+              > /dev/null || diagnostic_rc=$?
+            if [[ "$diagnostic_rc" -ne 0 ]]; then
+              printf '%s\n' '{"failureClass":"diagnostic_formatter_failed","diagnosticCode":"diagnostic_formatter_failed","safeSummary":"The diagnostic formatter failed; the SBOM step remains failed."}' \
+                > "$EVIDENCE_DIR/trivy-sbom-diagnostic.json"
+            fi
+            sbom_failure_class="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["failureClass"])' "$EVIDENCE_DIR/trivy-sbom-diagnostic.json" 2>/dev/null || printf 'diagnostic_formatter_failed')"
+            printf 'sbom_status=failed\nsbom_failure_class=%s\nsbom_diagnostic=trivy-sbom-diagnostic.json\n' \
+              "$sbom_failure_class" >> "$EVIDENCE_DIR/sbom-status.txt"
+            printf 'CycloneDX generation failed: class=%s; exit_code=%s; duration_seconds=%s\n' \
+              "$sbom_failure_class" "$sbom_rc" "$sbom_duration"
             exit 1
           fi
-          test -s "$EVIDENCE_DIR/image-sbom.cdx.json"
+          validation_started=$SECONDS
+          set +e
+          python3 security/api-promotion-broker/scripts/validate_cyclonedx.py \
+            "$EVIDENCE_DIR/image-sbom.cdx.json" "$EVIDENCE_DIR/image-identity.json" \
+            "$SOURCE_SHA" "$TRIVY_VERSION" "$EVIDENCE_DIR/sbom-validation.json" \
+            > "$RUNNER_TEMP/cyclonedx-validation-private.log" 2>&1
+          validation_rc=$?
+          set -e
+          validation_duration=$((SECONDS - validation_started))
+          if [[ "$validation_rc" -ne 0 ]]; then
+            printf 'sbom_status=validation_failed\nsbom_validation_exit_code=%s\nsbom_validation_duration_seconds=%s\n' \
+              "$validation_rc" "$validation_duration" >> "$EVIDENCE_DIR/sbom-status.txt"
+            printf 'CycloneDX structure/source validation failed; exit_code=%s; duration_seconds=%s\n' \
+              "$validation_rc" "$validation_duration"
+            exit 1
+          fi
+          printf 'sbom_status=validated\nsbom_validation_exit_code=0\nsbom_validation_duration_seconds=%s\n' \
+            "$validation_duration" >> "$EVIDENCE_DIR/sbom-status.txt"
 
       - name: Upload safe build and scan evidence
         if: always()

@@ -31,6 +31,13 @@ CLASSIFIER_MODULE = importlib.util.module_from_spec(CLASSIFIER_SPEC)
 sys.modules[CLASSIFIER_SPEC.name] = CLASSIFIER_MODULE
 CLASSIFIER_SPEC.loader.exec_module(CLASSIFIER_MODULE)
 
+SBOM_SCRIPT = Path(__file__).parents[1] / "scripts" / "validate_cyclonedx.py"
+SBOM_SPEC = importlib.util.spec_from_file_location("validate_cyclonedx", SBOM_SCRIPT)
+assert SBOM_SPEC and SBOM_SPEC.loader
+SBOM_MODULE = importlib.util.module_from_spec(SBOM_SPEC)
+sys.modules[SBOM_SPEC.name] = SBOM_MODULE
+SBOM_SPEC.loader.exec_module(SBOM_MODULE)
+
 SOURCE = "1234567890abcdef1234567890abcdef12345678"
 
 
@@ -132,6 +139,10 @@ class ContainerOciTests(unittest.TestCase):
                 "vulnerability_database_download_failed",
             "failed to extract image from /private/path": "image_archive_processing_failed",
             "context deadline exceeded for https://host/?credential=secret": "scanner_timeout",
+            "unable to open /tmp/private.oci.tar as an OCI Image: stat /tmp/private.oci.tar/index.json: not a directory":
+                "oci_archive_input_not_layout_directory",
+            "fatal error: runtime error: out of memory near private/host/path":
+                "scanner_resource_exhausted",
             "opaque secret-bearing failure text": "unclassified_scanner_failure",
         }
         for message, expected in cases.items():
@@ -140,6 +151,72 @@ class ContainerOciTests(unittest.TestCase):
                 self.assertEqual(result, expected)
                 self.assertNotIn("secret", result)
                 self.assertNotIn("private", result)
+
+    def test_trivy_diagnostic_reads_a_bounded_tail_and_emits_only_allowlisted_text(self):
+        malicious = ("Bearer SECRET_TOKEN private-host.example /home/agent/private\n" * 2000 +
+                     "unable to open /private/archive.tar as an OCI Image: "
+                     "stat /private/archive.tar/index.json: not a directory\n" +
+                     "password=hunter2\n")
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "private.log"
+            log.write_text(malicious, encoding="utf-8")
+            result = CLASSIFIER_MODULE.classify_private_log(log)
+        serialized = json.dumps(result)
+        self.assertLessEqual(CLASSIFIER_MODULE.MAX_LOG_BYTES, 64 * 1024)
+        self.assertEqual(result["failureClass"], "oci_archive_input_not_layout_directory")
+        self.assertEqual(result["diagnosticCode"], "oci_archive_passed_where_layout_directory_required")
+        for forbidden in ("SECRET_TOKEN", "private-host", "/home/agent", "hunter2", "archive.tar"):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_trivy_diagnostic_formatter_fails_closed_when_log_is_missing(self):
+        result = CLASSIFIER_MODULE.classify_private_log(Path("/missing/private/trivy.log"))
+        self.assertEqual(result["failureClass"], "scanner_log_unavailable")
+        self.assertNotIn("/missing", json.dumps(result))
+
+    def test_cyclonedx_sbom_is_validated_and_bound_to_verified_oci_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sbom = root / "image.cdx.json"
+            identity = root / "identity.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "metadata": {"timestamp": "2026-12-16T00:00:00Z"},
+                "components": [{"type": "library", "name": "synthetic", "version": "1.0.0"}],
+                "dependencies": [{"ref": "synthetic@1.0.0", "dependsOn": []}],
+            }), encoding="utf-8")
+            identity.write_text(json.dumps({
+                "sourceCommit": SOURCE, "platform": "linux/amd64",
+                "ociIndexDigest": "sha256:" + "a" * 64,
+                "platformManifestDigest": "sha256:" + "b" * 64,
+                "ociArchiveSha256": "c" * 64,
+            }), encoding="utf-8")
+            result = SBOM_MODULE.validate(sbom, identity, SOURCE, "0.77.0")
+            self.assertEqual(result["bomFormat"], "CycloneDX")
+            self.assertEqual(result["sourceCommit"], SOURCE)
+            self.assertEqual(result["componentCount"], 1)
+            self.assertRegex(result["sbomSha256"], r"^[a-f0-9]{64}$")
+
+            sbom.write_text(json.dumps({"bomFormat": "SPDX", "components": []}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not CycloneDX"):
+                SBOM_MODULE.validate(sbom, identity, SOURCE, "0.77.0")
+
+    def test_cyclonedx_sbom_rejects_identity_from_another_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sbom = root / "image.cdx.json"
+            identity = root / "identity.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "components": [{"type": "library", "name": "synthetic"}],
+            }), encoding="utf-8")
+            identity.write_text(json.dumps({
+                "sourceCommit": "f" * 40, "platform": "linux/amd64",
+                "ociIndexDigest": "sha256:" + "a" * 64,
+                "platformManifestDigest": "sha256:" + "b" * 64,
+                "ociArchiveSha256": "c" * 64,
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "identity is incomplete"):
+                SBOM_MODULE.validate(sbom, identity, SOURCE, "0.77.0")
 
     def test_safe_failure_code_classifies_known_errors_without_returning_exception_text(self):
         known = ValueError("Buildx metadata and OCI archive index differ: secret-like-detail")
