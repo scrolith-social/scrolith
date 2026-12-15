@@ -43,6 +43,7 @@ test('container build pins the exact source, architecture, builder, OCI output, 
 test('Trivy scans all severities without suppression files and only sanitized evidence is retained', async () => {
   const workflow = await read('.github/workflows/api-promotion-broker-container-validation.yml');
   const summarizer = await read('security/api-promotion-broker/scripts/summarize_trivy.py');
+  const verifier = await read('security/api-promotion-broker/scripts/verify_container_oci.py');
   assert.match(workflow, /--input "\$OCI_ARCHIVE" --platform linux\/amd64/);
   assert.match(workflow, /--config= --ignorefile= --secret-config=/);
   assert.match(workflow, /--scanners vuln,misconfig,secret/);
@@ -64,6 +65,7 @@ test('Trivy scans all severities without suppression files and only sanitized ev
   assert.match(workflow, /retention-days: 14/);
   assert.match(workflow, /failure_class=buildx_nonzero_exit/);
   assert.match(workflow, /identity_failure_class=%s/);
+  assert.match(verifier, /OCI verification failed: \{safe_failure_code\(error\)\}/);
   assert.doesNotMatch(summarizer, /"Match"|get\("Code"\)|matchContent/);
 });
 

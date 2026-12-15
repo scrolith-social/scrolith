@@ -119,6 +119,14 @@ def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = 
 
 
 class ContainerOciTests(unittest.TestCase):
+    def test_safe_failure_code_classifies_known_errors_without_returning_exception_text(self):
+        known = ValueError("Buildx metadata and OCI archive index differ: secret-like-detail")
+        unknown = ValueError("DO-NOT-LEAK-THIS-SECRET")
+
+        self.assertEqual(MODULE.safe_failure_code(known), "buildx_metadata_index_mismatch")
+        self.assertEqual(MODULE.safe_failure_code(unknown), "unclassified_valueerror")
+        self.assertNotIn("DO-NOT-LEAK-THIS-SECRET", MODULE.safe_failure_code(unknown))
+
     def test_valid_oci_digest_source_nonroot_platform_sbom_and_provenance_are_bound(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

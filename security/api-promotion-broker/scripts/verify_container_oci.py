@@ -27,6 +27,48 @@ MAX_JSON_BYTES = 16 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 4 * 1024 * 1024 * 1024
 MAX_MEMBERS = 20_000
 
+
+def safe_failure_code(error: Exception) -> str:
+    """Return a fixed diagnostic category without exposing exception text."""
+    message = str(error)
+    categories = (
+        ("Buildx metadata does not identify", "buildx_metadata_not_immutable_index"),
+        ("Buildx metadata and OCI archive index differ", "buildx_metadata_index_mismatch"),
+        ("Buildx metadata descriptor size", "buildx_descriptor_size_mismatch"),
+        ("Buildx metadata has no", "buildx_metadata_digest_missing"),
+        ("Buildx descriptor digest", "buildx_descriptor_digest_mismatch"),
+        ("Buildx output is not", "buildx_output_media_type_mismatch"),
+        ("Expected exactly one linux/amd64 image manifest", "runtime_platform_manifest_count_mismatch"),
+        ("Expected one linux/amd64 image and one Buildx attestation", "oci_index_descriptor_count_mismatch"),
+        ("Image config", "image_config_contract_mismatch"),
+        ("BuildKit provenance", "buildkit_provenance_invalid"),
+        ("BuildKit predicate", "buildkit_predicate_invalid"),
+        ("Buildx attestation", "buildx_attestation_invalid"),
+        ("Unknown-platform", "unknown_platform_descriptor_invalid"),
+        ("OCI archive member", "oci_archive_member_invalid"),
+        ("OCI archive contains", "oci_archive_invalid"),
+        ("OCI archive is missing", "oci_archive_member_missing"),
+        ("OCI archive exceeds", "oci_archive_size_limit"),
+        ("OCI index", "oci_index_invalid"),
+        ("OCI descriptor", "oci_descriptor_invalid"),
+        ("OCI image manifest", "oci_image_manifest_invalid"),
+        ("OCI image contains", "oci_runtime_platform_invalid"),
+        ("OCI layout", "oci_layout_invalid"),
+        ("Platform manifest", "platform_manifest_invalid"),
+        ("Image layer", "image_layer_invalid"),
+        ("Buildx image index", "buildx_image_index_invalid"),
+        ("Buildx attestation is missing", "buildx_attestation_evidence_missing"),
+        ("Source commit", "source_commit_invalid"),
+        ("source SHA", "source_commit_invalid"),
+        ("Frontend gitlink", "frontend_gitlink_invalid"),
+        ("the shared OCI metadata verifier", "shared_oci_metadata_verifier_unavailable"),
+    )
+    for prefix, code in categories:
+        if message.startswith(prefix):
+            return code
+    error_type = re.sub(r"[^A-Za-z0-9]", "", type(error).__name__).lower() or "error"
+    return f"unclassified_{error_type}"
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 OCI_METADATA_HELPER = REPOSITORY_ROOT / "scripts" / "backend_api_oci_metadata.py"
 OCI_METADATA_SPEC = importlib.util.spec_from_file_location("backend_api_oci_metadata", OCI_METADATA_HELPER)
@@ -312,7 +354,7 @@ def main() -> None:
         args.evidence.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print("OCI identity, provenance, SBOM, platform, and runtime-user checks passed")
     except Exception as error:
-        print(f"OCI verification failed: {type(error).__name__}")
+        print(f"OCI verification failed: {safe_failure_code(error)}")
         raise SystemExit(1) from None
 
 
