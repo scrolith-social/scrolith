@@ -7,16 +7,19 @@ import test from 'node:test';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path) => readFile(resolve(root, path), 'utf8');
 
-test('runtime image is pinned, non-root, locked, and contains only runtime source', async () => {
+test('runtime image is pinned, non-root, locked, and records its source revision', async () => {
   const dockerfile = await read('Dockerfile');
   assert.match(dockerfile, /^FROM node:26\.15\.0-bookworm-slim@sha256:da84d761a68a1237f1305159c7230fb84b9b8f9c1ad14b59be8042c853902a40$/m);
   assert.match(dockerfile, /npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https:\/\/registry\.npmjs\.org/);
   assert.match(dockerfile, /npm cache clean --force/);
   assert.match(dockerfile, /^USER node$/m);
+  assert.match(dockerfile, /^ARG VCS_REF$/m);
+  assert.match(dockerfile, /LABEL org\.opencontainers\.image\.source="https:\/\/github\.com\/scrolith-social\/scrolith"/);
+  assert.match(dockerfile, /org\.opencontainers\.image\.revision="\$VCS_REF"/);
   assert.match(dockerfile, /^COPY --chown=node:node src \.\/src$/m);
   assert.match(dockerfile, /^ENTRYPOINT \["node", "src\/runtime-composition\.mjs"\]$/m);
   assert.match(dockerfile, /^EXPOSE 8080$/m);
-  assert.doesNotMatch(dockerfile, /^ARG\s+/m);
+  assert.deepEqual(dockerfile.split(/\r?\n/).filter(line => /^ARG\s/.test(line)), ['ARG VCS_REF']);
   assert.doesNotMatch(dockerfile, /(?:GITHUB_APP_PRIVATE_KEY|DATABASE_URL|AZURE_CLIENT_SECRET|BEGIN [A-Z ]+ PRIVATE KEY)/i);
   const copies = dockerfile.split(/\r?\n/).filter(line => /^COPY\s/.test(line));
   assert.deepEqual(copies, [

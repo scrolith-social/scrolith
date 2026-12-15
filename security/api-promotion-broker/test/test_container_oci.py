@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).parents[1] / "scripts" / "verify_container_oci.py"
+SPEC = importlib.util.spec_from_file_location("verify_container_oci", SCRIPT)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+SUMMARY_SCRIPT = Path(__file__).parents[1] / "scripts" / "summarize_trivy.py"
+SUMMARY_SPEC = importlib.util.spec_from_file_location("summarize_trivy", SUMMARY_SCRIPT)
+assert SUMMARY_SPEC and SUMMARY_SPEC.loader
+SUMMARY_MODULE = importlib.util.module_from_spec(SUMMARY_SPEC)
+sys.modules[SUMMARY_SPEC.name] = SUMMARY_MODULE
+SUMMARY_SPEC.loader.exec_module(SUMMARY_MODULE)
+
+SOURCE = "1234567890abcdef1234567890abcdef12345678"
+
+
+def digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def json_bytes(value: dict) -> bytes:
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def add_blob(blobs: dict[str, bytes], data: bytes) -> dict:
+    blob_digest = digest(data)
+    blobs[blob_digest] = data
+    return {"digest": blob_digest, "size": len(data)}
+
+
+def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = SOURCE,
+                  label_sha: str = SOURCE, user: str = "node", include_spdx: bool = True,
+                  unsafe_path: bool = False) -> str:
+    blobs: dict[str, bytes] = {}
+    image_config = json_bytes({
+        "architecture": "amd64", "os": "linux",
+        "config": {"User": user, "Labels": {
+            "org.opencontainers.image.source": "https://github.com/scrolith-social/scrolith",
+            "org.opencontainers.image.revision": label_sha,
+        }},
+    })
+    config_descriptor = add_blob(blobs, image_config)
+    layer_data = b"synthetic-rootfs-layer"
+    layer_descriptor = add_blob(blobs, layer_data)
+    image_manifest = json_bytes({
+        "schemaVersion": 2, "mediaType": MODULE.OCI_MANIFEST,
+        "config": {"mediaType": MODULE.OCI_CONFIG, **config_descriptor},
+        "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", **layer_descriptor}],
+    })
+    image_descriptor = {
+        "mediaType": MODULE.OCI_MANIFEST, **add_blob(blobs, image_manifest),
+        "platform": {"os": "linux", "architecture": "amd64"},
+    }
+    predicate_layers = []
+    if include_spdx:
+        spdx = json_bytes({"_type": "https://in-toto.io/Statement/v1", "predicateType": MODULE.SPDX,
+            "subject": [{"name": "broker", "digest": {"sha256": image_descriptor["digest"].removeprefix("sha256:")}}],
+            "predicate": {"spdxVersion": "SPDX-2.3"}})
+        predicate_layers.append({"mediaType": "application/vnd.in-toto+json", **add_blob(blobs, spdx),
+            "annotations": {"in-toto.io/predicate-type": MODULE.SPDX}})
+    provenance = json_bytes({"_type": "https://in-toto.io/Statement/v1", "predicateType": MODULE.PROVENANCE,
+        "subject": [{"name": "broker", "digest": {"sha256": image_descriptor["digest"].removeprefix("sha256:")}}],
+        "predicate": {"buildDefinition": {"externalParameters": {"configSource": {
+            "uri": f"https://github.com/scrolith-social/scrolith.git?ref={source_sha}&checksum={source_sha}",
+            "digest": {"gitCommit": source_sha}}}}, "runDetails": {"metadata": {"buildkit_completeness": {"resolvedDependencies": True}}}}})
+    predicate_layers.append({"mediaType": "application/vnd.in-toto+json", **add_blob(blobs, provenance),
+        "annotations": {"in-toto.io/predicate-type": MODULE.PROVENANCE}})
+    empty_config = json_bytes({})
+    empty_config_descriptor = add_blob(blobs, empty_config)
+    attestation = json_bytes({
+        "schemaVersion": 2, "mediaType": MODULE.OCI_MANIFEST,
+        "artifactType": MODULE.ATTESTATION,
+        "config": {"mediaType": "application/vnd.oci.empty.v1+json", **empty_config_descriptor},
+        "subject": {"mediaType": MODULE.OCI_MANIFEST, "digest": image_descriptor["digest"], "size": image_descriptor["size"]},
+        "layers": predicate_layers,
+    })
+    attestation_descriptor = {
+        "mediaType": MODULE.OCI_MANIFEST, **add_blob(blobs, attestation),
+        "platform": {"os": "unknown", "architecture": "unknown"},
+        "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+            "vnd.docker.reference.digest": image_descriptor["digest"]},
+    }
+    root_index = json_bytes({"schemaVersion": 2, "mediaType": MODULE.OCI_INDEX,
+        "manifests": [image_descriptor, attestation_descriptor]})
+    root_digest = digest(root_index)
+    root_blob = add_blob(blobs, root_index)
+    outer_index = json_bytes({"schemaVersion": 2, "mediaType": MODULE.OCI_INDEX,
+        "manifests": [{"mediaType": MODULE.OCI_INDEX, **root_blob}]})
+    with tarfile.open(archive_path, "w") as archive:
+        members = {"oci-layout": json_bytes({"imageLayoutVersion": "1.0.0"}), "index.json": outer_index}
+        for name, content in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            archive.addfile(info, BytesIO(content))
+        if unsafe_path:
+            info = tarfile.TarInfo("../escape")
+            info.size = 1
+            archive.addfile(info, BytesIO(b"x"))
+        for blob_digest, content in blobs.items():
+            info = tarfile.TarInfo(f"blobs/sha256/{blob_digest.removeprefix('sha256:')}")
+            info.size = len(content)
+            archive.addfile(info, BytesIO(content))
+    metadata_path.write_text(json.dumps({"containerimage.digest": root_digest,
+        "containerimage.descriptor": {"mediaType": MODULE.OCI_INDEX, "digest": root_digest, "size": len(root_index)}}))
+    return root_digest
+
+
+class ContainerOciTests(unittest.TestCase):
+    def test_valid_oci_digest_source_nonroot_platform_sbom_and_provenance_are_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            build_fixture(archive, metadata)
+            evidence = MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
+            self.assertEqual(evidence["sourceCommit"], SOURCE)
+            self.assertEqual(evidence["platform"], "linux/amd64")
+            self.assertEqual(evidence["runtimeUser"], "node")
+            self.assertEqual(evidence["attestations"], [MODULE.PROVENANCE, MODULE.SPDX])
+            self.assertRegex(evidence["ociArchiveSha256"], r"^[a-f0-9]{64}$")
+
+    def test_wrong_provenance_source_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            build_fixture(archive, metadata, source_sha="f" * 40, label_sha=SOURCE)
+            with self.assertRaisesRegex(ValueError, "source commit"):
+                MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
+
+    def test_provenance_source_must_be_exact_repository_ref_and_digest(self):
+        self.assertTrue(MODULE._source_matches({
+            "uri": f"https://github.com/scrolith-social/scrolith.git?ref={SOURCE}&checksum={SOURCE}&subdir=security/api-promotion-broker",
+            "digest": {"gitCommit": SOURCE},
+        }, SOURCE))
+        for uri in (
+            f"https://github.com/scrolith-social/scrolith.git?ref=prefix{SOURCE}&subdir=security/api-promotion-broker",
+            f"https://github.com/scrolith-social/scrolith-malicious.git?ref={SOURCE}",
+            f"https://attacker.example/scrolith-social/scrolith.git?ref={SOURCE}",
+        ):
+            self.assertFalse(MODULE._source_matches({"uri": uri, "digest": {"gitCommit": SOURCE}}, SOURCE))
+        self.assertFalse(MODULE._source_matches({
+            "uri": f"https://github.com/scrolith-social/scrolith.git?ref={SOURCE}",
+            "digest": {},
+        }, SOURCE))
+
+    def test_root_user_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            build_fixture(archive, metadata, user="0")
+            with self.assertRaisesRegex(ValueError, "non-root contract"):
+                MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
+
+    def test_missing_buildkit_sbom_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            build_fixture(archive, metadata, include_spdx=False)
+            with self.assertRaisesRegex(ValueError, "missing its SBOM"):
+                MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
+
+    def test_unsafe_archive_paths_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            build_fixture(archive, metadata, unsafe_path=True)
+            with self.assertRaisesRegex(ValueError, "unsafe path"):
+                MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
+
+    def test_trivy_secret_match_content_never_enters_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / "trivy.json"
+            report.write_text(json.dumps({"SchemaVersion": 2, "Results": [{"Target": "runtime", "Secrets": [{
+                "RuleID": "test-rule", "Category": "private-key", "Severity": "HIGH",
+                "StartLine": 4, "Match": "DO-NOT-LEAK-THIS-SECRET", "Code": {"Lines": ["raw"]},
+            }]}]}))
+            identity = root / "identity.json"
+            identity.write_text(json.dumps({
+                "sourceCommit": SOURCE,
+                "platform": "linux/amd64",
+                "ociIndexDigest": "sha256:" + "a" * 64,
+                "platformManifestDigest": "sha256:" + "b" * 64,
+                "ociArchiveSha256": "c" * 64,
+            }))
+            summary = SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 1, identity)
+            serialized = json.dumps(summary)
+            self.assertNotIn("DO-NOT-LEAK-THIS-SECRET", serialized)
+            self.assertNotIn("raw", serialized)
+            self.assertEqual(summary["findingCount"], 1)
+            self.assertEqual(summary["scanStatus"], "completed-with-findings-or-error")
+            self.assertEqual(summary["ociIndexDigest"], "sha256:" + "a" * 64)
+
+    def test_trivy_summary_rejects_identity_for_another_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / "trivy.json"
+            report.write_text(json.dumps({"SchemaVersion": 2, "Results": [{"Target": "runtime"}]}))
+            identity = root / "identity.json"
+            identity.write_text(json.dumps({
+                "sourceCommit": "f" * 40,
+                "platform": "linux/amd64",
+                "ociIndexDigest": "sha256:" + "a" * 64,
+                "platformManifestDigest": "sha256:" + "b" * 64,
+                "ociArchiveSha256": "c" * 64,
+            }))
+            with self.assertRaisesRegex(ValueError, "does not match the source"):
+                SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 0, identity)
+
+    def test_trivy_summary_rejects_missing_or_empty_scan_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            identity = root / "identity.json"
+            identity.write_text(json.dumps({
+                "sourceCommit": SOURCE,
+                "platform": "linux/amd64",
+                "ociIndexDigest": "sha256:" + "a" * 64,
+                "platformManifestDigest": "sha256:" + "b" * 64,
+                "ociArchiveSha256": "c" * 64,
+            }))
+            report = root / "trivy.json"
+            for content in ({}, {"SchemaVersion": 2, "Results": []}):
+                report.write_text(json.dumps(content))
+                with self.assertRaisesRegex(ValueError, "schema or result set"):
+                    SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 0, identity)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,204 @@
+name: API Promotion Broker Container Validation
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Full pull-request head SHA supplied by the offline validation workflow
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-scan:
+    name: Build and scan broker OCI image (credential-free)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      TRIVY_VERSION: 0.77.0
+      TRIVY_CHECKSUMS_SHA256: 8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      IMAGE_TAG: api-promotion-broker:source-${{ inputs.source_sha }}
+      EVIDENCE_DIR: ${{ runner.temp }}/api-promotion-broker-evidence
+      OCI_ARCHIVE: ${{ runner.temp }}/api-promotion-broker.oci.tar
+      OCI_LAYOUT: ${{ runner.temp }}/api-promotion-broker-oci-layout
+      TRIVY_CACHE: ${{ runner.temp }}/api-promotion-broker-trivy-cache
+    steps:
+      - name: Validate full immutable pull-request source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -m 700 -p "$EVIDENCE_DIR" "$TRIVY_CACHE"
+          printf 'source_commit=%s\n' "$SOURCE_SHA" > "$EVIDENCE_DIR/source.txt"
+
+      - name: Checkout exact source for local evidence verification
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          submodules: false
+
+      - name: Verify checkout matches requested source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+      - name: Set up pinned Buildx on the GitHub-hosted runner
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver: docker-container
+          version: v0.37.1
+
+      - name: Record allowlisted builder versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker version --format 'docker_client={{.Client.Version}} docker_server={{.Server.Version}}' > "$EVIDENCE_DIR/docker-versions.txt"
+          docker buildx version | awk 'NR == 1 {print "buildx=" $0}' > "$EVIDENCE_DIR/buildx-version.txt"
+          docker buildx inspect --bootstrap | awk '/^(Name|Driver|BuildKit version|Platforms):/ {print}' > "$EVIDENCE_DIR/builder.txt"
+
+      - name: Build exact PR source as OCI archive with BuildKit provenance and SBOM
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="https://github.com/scrolith-social/scrolith.git?ref=${SOURCE_SHA}&checksum=${SOURCE_SHA}&subdir=security/api-promotion-broker"
+          set +e
+          docker buildx build \
+            --pull --no-cache \
+            --platform linux/amd64 \
+            --provenance=mode=max \
+            --sbom=true \
+            --build-arg "VCS_REF=${SOURCE_SHA}" \
+            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
+            --tag "$IMAGE_TAG" \
+            --output "type=oci,dest=$OCI_ARCHIVE" \
+            --file Dockerfile \
+            "$source" > "$RUNNER_TEMP/broker-build-private.log" 2>&1
+          build_rc=$?
+          set -e
+          if [[ "$build_rc" -ne 0 ]]; then
+            printf 'build_status=failed\nbuild_failure_class=buildx_nonzero_exit\nbuild_exit_code=%s\n' "$build_rc" > "$EVIDENCE_DIR/build-summary.txt"
+            exit "$build_rc"
+          fi
+          printf 'build_status=success\nbuild_exit_code=0\n' > "$EVIDENCE_DIR/build-summary.txt"
+
+      - name: Verify OCI digest, platform, non-root config, source revision, SBOM, and provenance
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          python3 security/api-promotion-broker/scripts/verify_container_oci.py \
+            "$OCI_ARCHIVE" "$EVIDENCE_DIR/build-metadata.json" "$SOURCE_SHA" \
+            "$OCI_LAYOUT" "$EVIDENCE_DIR/image-identity.json" \
+            > "$RUNNER_TEMP/oci-identity-private.log" 2>&1
+          identity_rc=$?
+          set -e
+          if [[ "$identity_rc" -ne 0 ]]; then
+            failure_type="$(sed -n 's/^OCI verification failed: \([A-Za-z0-9_]*\)$/\1/p' "$RUNNER_TEMP/oci-identity-private.log" | head -n 1)"
+            printf 'oci_identity=failed\nidentity_failure_class=%s\nidentity_exit_code=%s\n' \
+              "\${failure_type:-unclassified}" "$identity_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+            exit "$identity_rc"
+          fi
+          printf 'oci_identity=verified\n' >> "$EVIDENCE_DIR/build-summary.txt"
+
+      - name: Install checksum-verified Trivy and refresh vulnerability data
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy_root="$RUNNER_TEMP/trivy-$TRIVY_VERSION"
+          mkdir -m 700 -p "$trivy_root"
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
+            --output "$trivy_root/checksums.txt"
+          printf '%s  %s\n' "$TRIVY_CHECKSUMS_SHA256" "$trivy_root/checksums.txt" | sha256sum --check --status
+          curl --fail --silent --show-error --location \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output "$trivy_root/trivy.tar.gz"
+          expected_binary_sha="$(awk '$2 == "trivy_'"$TRIVY_VERSION"'_Linux-64bit.tar.gz" { print $1 }' "$trivy_root/checksums.txt")"
+          test "${#expected_binary_sha}" -eq 64
+          printf '%s  %s\n' "$expected_binary_sha" "$trivy_root/trivy.tar.gz" | sha256sum --check --status
+          tar -xzf "$trivy_root/trivy.tar.gz" -C "$trivy_root" trivy
+          "$trivy_root/trivy" --version | awk 'NR <= 4 {print}' > "$EVIDENCE_DIR/trivy-version.txt"
+          "$trivy_root/trivy" image --cache-dir "$TRIVY_CACHE" --download-db-only \
+            > "$RUNNER_TEMP/trivy-db-private.log" 2>&1
+          python3 - "$TRIVY_CACHE/db/metadata.json" "$EVIDENCE_DIR/trivy-db-metadata.json" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          source, destination = map(pathlib.Path, sys.argv[1:])
+          if not source.is_file():
+              raise SystemExit("refreshed Trivy database metadata is missing")
+          metadata = json.loads(source.read_text(encoding="utf-8"))
+          safe = {key: metadata.get(key) for key in ("Version", "UpdatedAt", "NextUpdate", "DownloadedAt")}
+          if not safe.get("UpdatedAt") or not safe.get("Version"):
+              raise SystemExit("refreshed Trivy database metadata is incomplete")
+          destination.write_text(json.dumps(safe, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Scan the exact verified OCI layout without suppressions
+        id: scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          set +e
+          "$trivy_bin" image \
+            --config= --ignorefile= --secret-config= \
+            --cache-dir "$TRIVY_CACHE" \
+            --input "$OCI_ARCHIVE" --platform linux/amd64 \
+            --scanners vuln,misconfig,secret \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --format json --output "$RUNNER_TEMP/trivy-raw.json" --exit-code 1 \
+            > "$RUNNER_TEMP/trivy-scan-private.log" 2>&1
+          scan_rc=$?
+          set -e
+          printf 'scan_execution=completed\nscan_exit_code=%s\n' "$scan_rc" > "$EVIDENCE_DIR/scan-status.txt"
+          if [[ ! -s "$RUNNER_TEMP/trivy-raw.json" ]]; then
+            printf 'scan_status=failed_no_report\n' >> "$EVIDENCE_DIR/scan-status.txt"
+            exit 1
+          fi
+          python3 security/api-promotion-broker/scripts/summarize_trivy.py \
+            "$RUNNER_TEMP/trivy-raw.json" "$EVIDENCE_DIR/trivy-summary.json" \
+            "$SOURCE_SHA" "$TRIVY_VERSION" "$scan_rc" "$EVIDENCE_DIR/image-identity.json"
+          printf 'trivy_exit_code=%s\n' "$scan_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+          exit "$scan_rc"
+
+      - name: Generate CycloneDX SBOM from the exact verified OCI layout
+        if: always() && steps.identity.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy" image \
+            --config= --ignorefile= --secret-config= \
+            --cache-dir "$TRIVY_CACHE" --input "$OCI_ARCHIVE" --platform linux/amd64 \
+            --scanners vuln --format cyclonedx --output "$EVIDENCE_DIR/image-sbom.cdx.json" \
+            > "$RUNNER_TEMP/trivy-sbom-private.log" 2>&1
+          test -s "$EVIDENCE_DIR/image-sbom.cdx.json"
+
+      - name: Upload safe build and scan evidence
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: api-promotion-broker-scan-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/api-promotion-broker-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the exact OCI image only after a successful no-finding scan
+        if: success() && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
+        with:
+          name: api-promotion-broker-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/api-promotion-broker.oci.tar
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

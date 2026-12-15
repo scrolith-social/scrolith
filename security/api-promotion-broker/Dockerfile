@@ -2,6 +2,10 @@
 # pinned by digest. The release build must target linux/amd64.
 FROM node:26.15.0-bookworm-slim@sha256:da84d761a68a1237f1305159c7230fb84b9b8f9c1ad14b59be8042c853902a40
 
+ARG VCS_REF
+LABEL org.opencontainers.image.source="https://github.com/scrolith-social/scrolith" \
+      org.opencontainers.image.revision="$VCS_REF"
+
 ENV NODE_ENV=production \
     PORT=8080
 
