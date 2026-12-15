@@ -20,7 +20,7 @@ test('container validation is called only by credential-free pull request valida
   assert.match(reusable, /uses:\s*actions\/checkout@11bd71901bbe5b1630ceea73d27597364c9af683[\s\S]*?ref:\s*\$\{\{\s*inputs\.source_sha\s*\}\}[\s\S]*?persist-credentials:\s*false[\s\S]*?submodules:\s*false/);
   assert.match(reusable, /git rev-parse HEAD/);
   assert.doesNotMatch(reusable, /id-token:\s*write|azure\/login|az\s+login|docker\/login|secrets\.|secrets:|publish|deploy|--push|--load/i);
-  assert.match(caller, /python3 -m unittest test\/test_container_oci\.py/);
+  assert.match(caller, /working-directory:\s*security\/api-promotion-broker\s*\n\s*run:\s*python3 test\/test_container_oci\.py/);
   assert.match(caller, /permissions:\s*\n\s+contents:\s+read/);
 });
 
