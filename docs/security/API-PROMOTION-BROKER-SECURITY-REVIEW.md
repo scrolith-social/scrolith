@@ -1,5 +1,7 @@
 # API promotion broker — security review package
 
+> **Revision note:** This document records the PR #250 offline-reference review snapshot. The separate runtime follow-up adds a source-only composition root, HTTP/worker hosts, Key Vault/managed-identity adapters, readiness gates, and an image recipe. It remains an unmerged draft and is **not** a deployable or approved broker. For the current implementation and precise remaining gates, see [runtime implementation review](API-PROMOTION-BROKER-RUNTIME-IMPLEMENTATION.md). Statements below that say the package has no runtime describe the PR #250 head only.
+
 **Review state:** PENDING independent security-owner approval. This document is a review package, not an approval or deployment authorization.
 
 **Owner architecture artifact:** The supplied exact-byte handoff includes an owner-provided approval artifact that records ADR-API-PROMOTION-001 rev. 2 as **APPROVED WITH CONDITIONS** for architecture adoption, controlled implementation, and offline validation only. The original ADR SHA-256 matches `9fe3920dbf891e27e5e74d2c1288d26ec27767d4057a174d3c5c3ebaad48525c`. Official register filing remains pending; the handoff does not independently authenticate the approver's identity/authority; the accompanying owner decision sheet is unsigned/pending. This does not constitute independent security approval and does not authorize cloud tests, provisioning, spending, production promotion, or rollback.

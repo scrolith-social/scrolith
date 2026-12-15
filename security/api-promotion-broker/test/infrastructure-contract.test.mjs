@@ -26,7 +26,7 @@ test('authorization template verifies fixed API and exact ACR IDs before its clo
   assert.match(source, /toLower\(brokerAcr\.id\) == toLower\(expectedAcrResourceId\)/);
   assert.match(source, /param expectedBrokerSubscriptionId string = 'UNVERIFIED'/);
   assert.match(source, /subscription\(\)\.subscriptionId == expectedBrokerSubscriptionId/);
-  assert.match(source, /var credentialScopeInputsVerified = brokerKeyVaultName != 'UNVERIFIED' && githubAppCredentialSecretName != 'UNVERIFIED'/);
+  assert.match(source, /var credentialScopeInputsVerified = brokerKeyVaultName != 'UNVERIFIED' && githubAppCredentialSecretName != 'UNVERIFIED' && requestApprovalVerificationKeySecretName != 'UNVERIFIED'/);
   assert.match(source, /identityNamesVerified && credentialScopeInputsVerified/);
   assert.match(source, /var deployEnabled = deploymentGateOpen &&/);
   for (const line of source.split(/\r?\n/).filter((line) => /^\s*(resource|module)\s+/.test(line) && !/\sexisting\s*=/.test(line))) {
@@ -42,7 +42,6 @@ test('broker network and data scaffolds deny public access and shared keys', asy
   assert.match(source, /minimumTlsVersion: 'TLS1_2'/);
   assert.match(source, /external: false/);
   assert.match(source, /brokerImageDigest string = 'UNVERIFIED'/);
-  assert.match(source, /keyVaultUrl: githubAppCredentialVersionUri/);
   assert.match(source, /var credentialUriPartsSafe = length\(credentialUriParts\) == 6 \? credentialUriParts : split\('https:\/\/unverified\$\{environment\(\)\.suffixes\.keyvaultDns\}\/secrets\/unverified\/unverified', '\/'\)/);
   assert.match(source, /toLower\(credentialUriPartsSafe\[2\]\) == toLower\('\$\{keyVaultName\}\$\{environment\(\)\.suffixes\.keyvaultDns\}'\)/);
   assert.match(source, /toLower\(credentialUriPartsSafe\[4\]\) == toLower\(githubAppCredentialSecretName\)/);
@@ -50,6 +49,17 @@ test('broker network and data scaffolds deny public access and shared keys', asy
   assert.match(source, /!contains\(credentialUriPartsSafe\[5\], '\?'/);
   assert.match(source, /!contains\(credentialUriPartsSafe\[5\], '#'/);
   assert.match(source, /githubAppCredentialSecretName string = 'UNVERIFIED'/);
+  assert.match(source, /requestApprovalVerificationKeyVersionUri string = 'UNVERIFIED'/);
+  assert.match(source, /requestApprovalVerificationKeySecretName string = 'UNVERIFIED'/);
+  assert.match(source, /approvalKeyUriMatchesDedicatedSecret/);
+  assert.doesNotMatch(source, /configuration:\s*\{[^}]*secrets:/s);
+  assert.doesNotMatch(source, /GITHUB_APP_PRIVATE_KEY|secretRef:/);
+  assert.match(source, /BROKER_MANAGED_IDENTITY_CLIENT_ID', value: controlIdentity!\.properties\.clientId/);
+  assert.match(source, /BROKER_MANAGED_IDENTITY_CLIENT_ID', value: preparationIdentity!\.properties\.clientId/);
+  assert.match(source, /BROKER_MANAGED_IDENTITY_CLIENT_ID', value: executionIdentity!\.properties\.clientId/);
+  assert.equal((source.match(/type: 'Startup'/g) ?? []).length, 3);
+  assert.equal((source.match(/type: 'Liveness'/g) ?? []).length, 3);
+  assert.equal((source.match(/type: 'Readiness'/g) ?? []).length, 3);
   assert.match(source, /keyVaultSoftDeleteRetentionDays/);
 });
 
@@ -74,9 +84,14 @@ test('authorization modules expose only scoped, non-delete role actions and repo
   assert.match(acrModule, /@Request\[Microsoft\.ContainerRegistry\/registries\/repositories:name\] StringEqualsIgnoreCase/);
   const brokerAssignments = sources[1];
   assert.match(brokerAssignments, /resource githubAppCredential 'Microsoft\.KeyVault\/vaults\/secrets@2023-07-01' existing/);
+  assert.match(brokerAssignments, /resource requestApprovalVerificationKey 'Microsoft\.KeyVault\/vaults\/secrets@2023-07-01' existing/);
   assert.match(brokerAssignments, /scope: githubAppCredential/);
+  assert.match(brokerAssignments, /scope: requestApprovalVerificationKey/);
+  assert.match(brokerAssignments, /name: guid\(requestApprovalVerificationKey\.id, controlPrincipalId, keyVaultSecretsUserRoleId\)/);
   assert.doesNotMatch(brokerAssignments, /scope: vault\s*\r?\n\s*properties: \{ roleDefinitionId: keyVaultSecretsUserRoleId/);
+  assert.doesNotMatch(brokerAssignments, /name: guid\(requestApprovalVerificationKey\.id, preparationPrincipalId/);
   assert.match(source, /githubAppCredentialSecretName: githubAppCredentialSecretName/);
+  assert.match(source, /requestApprovalVerificationKeySecretName: requestApprovalVerificationKeySecretName/);
 });
 
 test('broker validation workflow is PR-only, read-only, and has no cloud credentials or release steps', async () => {

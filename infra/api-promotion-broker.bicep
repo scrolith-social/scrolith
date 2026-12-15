@@ -29,6 +29,10 @@ param brokerRegistryServer string = 'UNVERIFIED'
 param githubAppCredentialVersionUri string = 'UNVERIFIED'
 @description('Name of the single GitHub App credential secret in the dedicated broker vault.')
 param githubAppCredentialSecretName string = 'UNVERIFIED'
+@description('Versioned public-key URI used only to verify request-bound security-owner approvals.')
+param requestApprovalVerificationKeyVersionUri string = 'UNVERIFIED'
+@description('Name of the request-approval verification public-key secret in the dedicated broker vault.')
+param requestApprovalVerificationKeySecretName string = 'UNVERIFIED'
 
 @description('Names and resource sizing require an approved cost worksheet.')
 param storageAccountName string = 'UNVERIFIED'
@@ -66,8 +70,11 @@ var networkInputsVerified = location != 'UNVERIFIED' && managedEnvironmentId != 
 var credentialUriParts = split(githubAppCredentialVersionUri, '/')
 var credentialUriPartsSafe = length(credentialUriParts) == 6 ? credentialUriParts : split('https://unverified${environment().suffixes.keyvaultDns}/secrets/unverified/unverified', '/')
 var credentialUriMatchesDedicatedSecret = keyVaultName != 'UNVERIFIED' && githubAppCredentialSecretName != 'UNVERIFIED' && length(credentialUriParts) == 6 && toLower(credentialUriPartsSafe[0]) == 'https:' && credentialUriPartsSafe[1] == '' && toLower(credentialUriPartsSafe[2]) == toLower('${keyVaultName}${environment().suffixes.keyvaultDns}') && credentialUriPartsSafe[3] == 'secrets' && toLower(credentialUriPartsSafe[4]) == toLower(githubAppCredentialSecretName) && credentialUriPartsSafe[5] != '' && !contains(credentialUriPartsSafe[5], '?') && !contains(credentialUriPartsSafe[5], '#')
-var imageAndSecretInputsVerified = brokerImageDigest != 'UNVERIFIED' && brokerRegistryServer != 'UNVERIFIED' && githubAppCredentialVersionUri != 'UNVERIFIED' && credentialUriMatchesDedicatedSecret
-var resourceNamesVerified = storageAccountName != 'UNVERIFIED' && keyVaultName != 'UNVERIFIED' && controlIdentityName != 'UNVERIFIED' && preparationIdentityName != 'UNVERIFIED' && executionIdentityName != 'UNVERIFIED' && imagePullIdentityName != 'UNVERIFIED' && controlAppName != 'UNVERIFIED'
+var approvalKeyUriParts = split(requestApprovalVerificationKeyVersionUri, '/')
+var approvalKeyUriPartsSafe = length(approvalKeyUriParts) == 6 ? approvalKeyUriParts : split('https://unverified${environment().suffixes.keyvaultDns}/secrets/unverified/unverified', '/')
+var approvalKeyUriMatchesDedicatedSecret = keyVaultName != 'UNVERIFIED' && requestApprovalVerificationKeySecretName != 'UNVERIFIED' && requestApprovalVerificationKeySecretName != githubAppCredentialSecretName && length(approvalKeyUriParts) == 6 && toLower(approvalKeyUriPartsSafe[0]) == 'https:' && approvalKeyUriPartsSafe[1] == '' && toLower(approvalKeyUriPartsSafe[2]) == toLower('${keyVaultName}${environment().suffixes.keyvaultDns}') && approvalKeyUriPartsSafe[3] == 'secrets' && toLower(approvalKeyUriPartsSafe[4]) == toLower(requestApprovalVerificationKeySecretName) && approvalKeyUriPartsSafe[5] != '' && !contains(approvalKeyUriPartsSafe[5], '?') && !contains(approvalKeyUriPartsSafe[5], '#')
+var imageAndSecretInputsVerified = brokerImageDigest != 'UNVERIFIED' && brokerRegistryServer != 'UNVERIFIED' && githubAppCredentialVersionUri != 'UNVERIFIED' && credentialUriMatchesDedicatedSecret && requestApprovalVerificationKeyVersionUri != 'UNVERIFIED' && approvalKeyUriMatchesDedicatedSecret
+var resourceNamesVerified = storageAccountName != 'UNVERIFIED' && keyVaultName != 'UNVERIFIED' && controlIdentityName != 'UNVERIFIED' && preparationIdentityName != 'UNVERIFIED' && executionIdentityName != 'UNVERIFIED' && imagePullIdentityName != 'UNVERIFIED' && controlAppName != 'UNVERIFIED' && githubAppCredentialSecretName != 'UNVERIFIED' && requestApprovalVerificationKeySecretName != 'UNVERIFIED'
 var sizingInputsValid = controlMemory != 'UNVERIFIED' && workerMemory != 'UNVERIFIED' && controlMinReplicas <= controlMaxReplicas && workerMinReplicas <= workerMaxReplicas
 var deployEnabled = deploymentGateOpen && targetGroupMatches && networkInputsVerified && imageAndSecretInputsVerified && resourceNamesVerified && sizingInputsValid
 
@@ -294,18 +301,23 @@ resource controlApp 'Microsoft.App/containerApps@2025-07-01' = if (deployEnabled
         server: brokerRegistryServer
         identity: imagePullIdentity.id
       }]
-      secrets: [{
-        name: 'github-app-credential'
-        keyVaultUrl: githubAppCredentialVersionUri
-        identity: controlIdentity.id
-      }]
     }
     template: {
       containers: [{
         name: 'broker-control'
         image: brokerImageDigest
         resources: { cpu: json(controlCpu), memory: controlMemory }
-        env: [{ name: 'GITHUB_APP_PRIVATE_KEY', secretRef: 'github-app-credential' }]
+        env: [
+          { name: 'NODE_ENV', value: 'production' }
+          { name: 'BROKER_COMPONENT', value: 'control-api' }
+          { name: 'BROKER_MANAGED_IDENTITY_CLIENT_ID', value: controlIdentity!.properties.clientId }
+          { name: 'PORT', value: '8080' }
+        ]
+        probes: [
+          { type: 'Startup', httpGet: { path: '/healthz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 30 }
+          { type: 'Liveness', httpGet: { path: '/healthz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
+          { type: 'Readiness', httpGet: { path: '/readyz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
+        ]
       }]
       scale: { minReplicas: controlMinReplicas, maxReplicas: controlMaxReplicas }
     }
@@ -327,14 +339,23 @@ resource preparationWorker 'Microsoft.App/containerApps@2025-07-01' = if (deploy
     configuration: {
       activeRevisionsMode: 'Single'
       registries: [{ server: brokerRegistryServer, identity: imagePullIdentity.id }]
-      secrets: [{ name: 'github-app-credential', keyVaultUrl: githubAppCredentialVersionUri, identity: preparationIdentity.id }]
     }
     template: {
       containers: [{
         name: 'broker-preparation-worker'
         image: brokerImageDigest
         resources: { cpu: json(workerCpu), memory: workerMemory }
-        env: [{ name: 'GITHUB_APP_PRIVATE_KEY', secretRef: 'github-app-credential' }]
+        env: [
+          { name: 'NODE_ENV', value: 'production' }
+          { name: 'BROKER_COMPONENT', value: 'preparation-worker' }
+          { name: 'BROKER_MANAGED_IDENTITY_CLIENT_ID', value: preparationIdentity!.properties.clientId }
+          { name: 'PORT', value: '8080' }
+        ]
+        probes: [
+          { type: 'Startup', httpGet: { path: '/healthz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 30 }
+          { type: 'Liveness', httpGet: { path: '/healthz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
+          { type: 'Readiness', httpGet: { path: '/readyz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
+        ]
       }]
       scale: { minReplicas: workerMinReplicas, maxReplicas: workerMaxReplicas }
     }
@@ -362,6 +383,17 @@ resource executionWorker 'Microsoft.App/containerApps@2025-07-01' = if (deployEn
         name: 'broker-execution-worker'
         image: brokerImageDigest
         resources: { cpu: json(workerCpu), memory: workerMemory }
+        env: [
+          { name: 'NODE_ENV', value: 'production' }
+          { name: 'BROKER_COMPONENT', value: 'execution-worker' }
+          { name: 'BROKER_MANAGED_IDENTITY_CLIENT_ID', value: executionIdentity!.properties.clientId }
+          { name: 'PORT', value: '8080' }
+        ]
+        probes: [
+          { type: 'Startup', httpGet: { path: '/healthz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 30 }
+          { type: 'Liveness', httpGet: { path: '/healthz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
+          { type: 'Readiness', httpGet: { path: '/readyz', port: 8080, scheme: 'HTTP' }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
+        ]
       }]
       scale: { minReplicas: workerMinReplicas, maxReplicas: workerMaxReplicas }
     }

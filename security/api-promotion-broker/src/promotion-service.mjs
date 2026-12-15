@@ -4,7 +4,7 @@ import { appBaseline, assertImageOnlyBaselineTransition, assertImageOnlyMutation
 import { publicOperationStatus, transition } from './state-machine.mjs';
 
 const ALLOWED_PREPARE_INPUT = ['publicationRunAttempt', 'publicationRunId'];
-const ALLOWED_EXECUTE_INPUT = ['requestId', 'requestSha256'];
+const ALLOWED_EXECUTE_INPUT = ['approvalAttestation', 'requestId', 'requestSha256'];
 const WORKFLOW_REF = 'scrolith-social/scrolith/.github/workflows/api-promotion.yml@refs/heads/main';
 
 function exactKeys(value, expected) {
@@ -258,10 +258,14 @@ export class PromotionService {
     const approval = await this.approvalVerifier({
       context,
       request: record,
+      approvalAttestation: input.approvalAttestation,
       expectedWorkflowPath: '.github/workflows/api-promotion.yml',
       expectedWorkflowSha: this.policy.expectedPromotionWorkflowSha,
       expectedEnvironmentId: this.policy.expectedPromotionEnvironmentId,
       allowedReviewerIds: this.policy.allowedReviewerIds,
+      attestationPublicKeyPem: this.policy.requestApprovalVerificationPublicKey,
+      attestationKeyId: this.policy.requestApprovalVerificationKeyId,
+      now: this.clock(),
       github: this.policy.github,
     });
     if (!exactApproval(approval, { context, requestSha256: record.requestSha256, policy: this.policy })) {

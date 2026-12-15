@@ -3,6 +3,7 @@ targetScope = 'resourceGroup'
 param storageAccountName string
 param keyVaultName string
 param githubAppCredentialSecretName string
+param requestApprovalVerificationKeySecretName string
 param operationsTableName string
 param replayTableName string
 param preparationQueueName string
@@ -56,6 +57,10 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
 resource githubAppCredential 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: vault
   name: githubAppCredentialSecretName
+}
+resource requestApprovalVerificationKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
+  parent: vault
+  name: requestApprovalVerificationKeySecretName
 }
 
 var queueSenderRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'c6a89b2d-59bc-44d0-9896-0f6e12d7b80a')
@@ -115,6 +120,11 @@ resource executionAudit 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 resource controlVaultRead 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(githubAppCredential.id, controlPrincipalId, keyVaultSecretsUserRoleId)
   scope: githubAppCredential
+  properties: { roleDefinitionId: keyVaultSecretsUserRoleId, principalId: controlPrincipalId, principalType: 'ServicePrincipal' }
+}
+resource controlApprovalKeyRead 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(requestApprovalVerificationKey.id, controlPrincipalId, keyVaultSecretsUserRoleId)
+  scope: requestApprovalVerificationKey
   properties: { roleDefinitionId: keyVaultSecretsUserRoleId, principalId: controlPrincipalId, principalType: 'ServicePrincipal' }
 }
 resource preparationVaultRead 'Microsoft.Authorization/roleAssignments@2022-04-01' = {

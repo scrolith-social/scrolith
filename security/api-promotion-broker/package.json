@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22 <23"
+    "node": ">=24 <25 || >=26 <27"
   },
   "scripts": {
     "test": "node --test --test-reporter=spec test/*.test.mjs",

@@ -63,6 +63,12 @@ export function createBrokerHttpServer({ service, oidcVerifier, readiness = asyn
       else return send(response, 404, { error: 'NOT_FOUND' });
       routeLabel = route === 'status' ? '/v1/status/:id' : '/v1/' + route;
 
+      // A dependency outage blocks privileged route work before OIDC replay
+      // consumption, request parsing, durable reservation, or queue submission.
+      let ready = false;
+      try { ready = await readiness(); } catch { ready = false; }
+      if (!ready) return send(response, 503, { error: 'SERVICE_UNAVAILABLE' });
+
       if (route !== 'status' && request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
         return send(response, 415, { error: 'UNSUPPORTED_MEDIA_TYPE' });
       }

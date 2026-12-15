@@ -1,10 +1,12 @@
 # API image promotion broker — operator runbook draft
 
-**Status:** REVIEW ONLY. No broker infrastructure exists from this change. Production release, provisioning, test access, and rollback are not authorized by this runbook.
+**Status:** REVIEW ONLY. A source-only runtime follow-up now contains a composition root, split component hosts, probes, Key Vault/managed-identity adapters, and a pinned image recipe. It is unmerged, has not been built or scanned as an image, and has not been deployed. No broker infrastructure is verified as provisioned. Production release, provisioning, test access, and rollback are not authorized by this runbook.
+
+The current source review is [runtime implementation](../security/API-PROMOTION-BROKER-RUNTIME-IMPLEMENTATION.md), [security-owner decisions](../security/API-PROMOTION-BROKER-SECURITY-OWNER-DECISIONS.md), [cloud-test authorization package](../approvals/API-PROMOTION-BROKER-CLOUD-TEST-AUTHORIZATION.md), and [register adoption proposal](../approvals/API-PROMOTION-BROKER-REGISTER-ADOPTION-PROPOSAL.md). These are proposals/evidence only. The runtime's fixed production API target means a disposable cloud rehearsal needs a separately reviewed test-target build before any cloud test.
 
 ## Purpose and role separation
 
-The broker is intended to promote only the already-published immutable API digest listed in the security review package, after a separate exact-request approval. The image publisher approval is not the deployment approval. Application release authors do not administer the broker identity, protected environments, or role assignments. The eventual security owner, production change coordinator, Azure operator, and rollback approver must be named in the authorization record before activation; names are currently **UNVERIFIED**.
+The broker is intended to promote only the already-published immutable API digest listed in the security review package, after a separate exact-request approval. The image publisher approval is not the deployment approval. Application release authors do not administer the broker identity, protected environments, or role assignments. The eventual security owner, production change coordinator, Azure operator, and rollback approver must be named in the authorization record before activation; names are currently **UNVERIFIED**. The runtime starts only when every required source pin is verified; all checked-in production pins remain `UNVERIFIED`, and the IaC deployment gate accepts only `UNVERIFIED`.
 
 ## Preconditions before any deployment can be requested
 
@@ -16,6 +18,14 @@ The broker is intended to promote only the already-published immutable API diges
 6. Select audit retention duration and lock policy under separately approved compliance controls. Verify create-only append and startup policy read without granting runtime deletion or policy mutation.
 7. Produce a fresh exact-image scan and complete evidence package. The last recorded result is vulnerability-only with unavailable DB update time; it is insufficient for an all-category security claim.
 8. Verify the exact target app baseline, current digest, owner change freeze, application health endpoints, image pull access and database compatibility. Do not retrieve secret values.
+
+## Exact-digest production promotion — preparation only
+
+The only preserved publication reference is `scrolithprodsea2026.azurecr.io/scrolith-backend-runtime@sha256:53fd94a7d55dec31e9e23d2a5ba8f6981d854750db70a9e4bf1aba5f1dd7fb63`. It is not an instruction to deploy and must not be assumed to equal the currently serving API image. No broker runtime image has been built or scanned. Before a future request, the authorized operator must read the current API revision, immutable image digest, traffic/configuration baseline and `/api/health` plus `/api/readyz` results without exposing secret values; reconcile them with an owner-approved snapshot; and verify the candidate digest, provenance, scan and database forward-compatibility evidence.
+
+The prepare operation must freeze the exact API resource ID, current baseline hash, intended registry/repository and digest, source/build evidence, approved change window, request expiry, and allowed promotion workflow/run identity. An independent reviewer must sign the exact request hash through the separately approved attestation path. GitHub environment approval alone is insufficient. Execution is a one-shot request. The execution worker re-reads the baseline before a single image-only PATCH and then verifies the operation, new ready revision, served digest, traffic, unchanged non-image configuration, health and immutable audit record. There is no automatic retry for an ambiguous PATCH and no rollback endpoint.
+
+If any baseline drift, readiness failure, unexpected config change, audit failure, timeout or uncertain PATCH result occurs, stop and reconcile read-only. Do not repeat the request or manually PATCH the app. A rollback must name the then-current baseline and prior immutable image/revision, receive a separate independent exact-request approval, and use its own change window. The previously published digest is a preserved reference only; the rollback image must be confirmed from a fresh read-only production record before any future rollback request. Do not dispatch or execute these steps until the security-owner, governance, identity, branch-rule, operational and cloud-test gates are all recorded as satisfied.
 
 ## Ingress decision remains open
 
@@ -51,4 +61,4 @@ Record source and image digest, publication run/attempt, request hash, approver 
 - **New revision or health check fails:** no automatic rollback is exposed. Stop changes, keep the change coordinator engaged, and prepare a separate rollback request using the preserved prior revision/image. Rollback requires independent review and its own exact-request production approval.
 - **Audit storage unavailable or locked-policy check fails:** readiness is false; do not execute promotion.
 
-Do not provide runnable Azure production commands until IDs, package/identity split, and exact ARM APIs have passed review. The sample interfaces are reference code and are not wired to a production app.
+Do not provide runnable Azure production commands until IDs, package/identity split, and exact ARM APIs have passed review. The runtime is composed in source, but the identity pins, network path, Key Vault references, image digest, and deployment have not been independently verified. A disposable integration rehearsal and independent security approval remain required before any production release request.
