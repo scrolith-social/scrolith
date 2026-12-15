@@ -2,6 +2,8 @@
 
 **Review state:** PENDING independent security-owner approval. This document is a review package, not an approval or deployment authorization.
 
+**Owner architecture artifact:** The supplied exact-byte handoff includes an owner-provided approval artifact that records ADR-API-PROMOTION-001 rev. 2 as **APPROVED WITH CONDITIONS** for architecture adoption, controlled implementation, and offline validation only. The original ADR SHA-256 matches `9fe3920dbf891e27e5e74d2c1288d26ec27767d4057a174d3c5c3ebaad48525c`. Official register filing remains pending; the handoff does not independently authenticate the approver's identity/authority; the accompanying owner decision sheet is unsigned/pending. This does not constitute independent security approval and does not authorize cloud tests, provisioning, spending, production promotion, or rollback.
+
 ## Protected publication being preserved
 
 The only presently approved publication input is workflow run [49266663948, attempt 1](https://github.com/scrolith-social/scrolith/actions/runs/49266663948/attempts/1), source `ab145b9bdf6902f8d1b19d7d5f06843ab580d355`, frontend gitlink `97a00403fc2c95ca560731fa1bd8038b704ca391`, and immutable image `scrolithprodsea2026.azurecr.io/scrolith-backend-runtime@sha256:53fd94a7d55dec31e9e23d2a5ba8f6981d854750db70a9e4bf1aba5f1dd7fb63` (linux/amd64 manifest `sha256:40942e39ea4e7d9605549728c1bc1b488a327c3a2ac995b09948fa40eb2d3d0b`). The build artifact was ID `16740618420`, `backend-api-release-49266663948-1`; its reported ZIP SHA-256 was `96320ffe6dee8e84f54c53e199b4c71e7a73163cec5c912eeaddd9b03f76b8cd` and OCI archive SHA-256 `a0d1edf391cf8433377f0885ba401f5c44bd09eaa08e032ca9c043b07b6c23d6`. These are copied from the owner-supplied release evidence and were not re-fetched in this offline implementation task.
@@ -10,7 +12,7 @@ The reported Trivy result was vulnerability-only. The report said no findings, b
 
 ## Trust boundaries and request flow
 
-1. A private broker ingress accepts only three fixed routes: prepare, execute, and read-only status. The application must be deployed with internal-only ingress in an owner-approved ACA environment; no public route is in this design.
+1. The reference design has three fixed routes: prepare, execute, and read-only status. The current IaC scaffold uses internal ACA app ingress, but no private GitHub Actions route has been verified. The owner approval artifact provisionally allows public HTTPS plus strict GitHub OIDC as a design option, with final ingress/isolation reserved for security review. A final network path is not approved.
 2. Each route validates a signed GitHub Actions OIDC token with a route-specific audience, issuer, repository and immutable repository/owner IDs, workflow path/ref/SHA, `main` ref, manual-dispatch event, run/attempt/check-run identity, named protected environment, numeric environment ID, JTI replay reservation, and a separately pinned subject. Any `UNVERIFIED` pin prevents authorization. Job names are confirmed through GitHub's run-job API because job name is not an OIDC claim.
 3. Prepare reads the fixed publication evidence, captures the complete current ACA app configuration without reading secret values, and creates a short-lived canonical request. The request hash covers canonical UTF-8 JSON except the root hash member. Durable reservation and queue/outbox state precede execution.
 4. Execute accepts only one independent approval associated with the exact request hash, current run/attempt/check-run, protected environment, reviewer allowlist, and non-actor reviewer. It never reuses the publication approval. Approval records are checked through GitHub APIs; live API semantics and comment handling still need a separately approved rehearsal.
@@ -62,6 +64,18 @@ Azure Container Apps exposes application updates through JSON Merge Patch [REST 
 7. **No live permission-denial, queue, ARM, health, or private-network test.** Offline mocks do not verify Azure role propagation, SDK authorization, ACA ingress, or Azure API behavior.
 8. **No numeric budget or cost cap has been approved.** The infrastructure and spend decision package remains blocked on exact resources/sizing, region, retention, log ingestion, test window, budget and cleanup owner.
 9. **No rollback automation.** An accepted update that fails health requires read-only reconciliation and a new separately approved rollback request. The old revision/image is only a rollback reference, not an automatically executable recovery.
+
+## Code-level review conclusion
+
+The 37-file reference-package diff was reviewed against the threat boundaries above and the offline contract suite. The 81 tests cover intended negative paths, but do not establish Azure or GitHub production semantics. No application-source change is included in this evidence refresh. The following remain explicit blockers/conditions:
+
+- `execute-worker` needs exact-app `Microsoft.App/containerApps/write`. Azure does not field-scope it. The broker's allowlisted image-only Merge Patch and post-update baseline comparison are code controls, not an Azure RBAC boundary.
+- The ARM client re-reads and hashes the baseline immediately before its single PATCH, but does not use conditional ETag/If-Match. An out-of-band authorized writer can race; post-checks detect but cannot prevent/undo an accepted competing change. Require a tested single-writer freeze and explicit security-owner risk disposition.
+- OIDC, GitHub approval, Azure Tables/Queues/Blob, ARM, role-denial, app health, and ingress behavior have offline/mock tests only. Every runtime/workflow/subject/environment/principal pin remains `UNVERIFIED`.
+- The package contains no composition root, runnable container, independently controlled broker source/release boundary, or verified runtime identity integration. It is not deployable; privileged runtime code must be developed/released from a separately controlled security-owned boundary.
+- Audit writes fail closed until a locked retention policy is verified. Retention duration, privacy/cost treatment, and cleanup ownership remain undecided. The selected API image's recorded scan was vulnerability-only, its DB timestamp is unavailable, and the SBOM was not independently inspected.
+
+The owner artifact requires a documented single-writer procedure, separate independent security review, and separate cloud/test/spend and per-request production approvals. The source-byte checksum is verified; the official decision-register record and independent security decision remain pending.
 
 ## Approval requested
 

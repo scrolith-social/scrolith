@@ -8,14 +8,23 @@ The broker is intended to promote only the already-published immutable API diges
 
 ## Preconditions before any deployment can be requested
 
-1. File and checksum-verify ADR-API-PROMOTION-001 rev2 in the official register; obtain independent security-owner approval tied to the broker PR head.
+1. The supplied original ADR revision 2 bytes have been SHA-256 verified as `9fe3920dbf891e27e5e74d2c1288d26ec27767d4057a174d3c5c3ebaad48525c`. Before enablement, the owner/register administrator must complete and evidence filing of the original ADR and approval artifact in the official register; this PR does not claim the filing occurred. Obtain separate independent security-owner approval tied to the final broker source head.
 2. Establish an independently controlled broker release boundary. This source repository alone is not the required boundary.
-3. Approve the hosting resource group, existing ACA environment, region, sizing, private endpoint/network/DNS plan, cost worksheet/ceiling, monitoring and cleanup owner. None is selected here.
+3. Approve the hosting resource group, existing ACA environment, region, sizing, private endpoint/network/DNS plan, cost worksheet and alert/usage controls, monitoring and cleanup owner. No deployment plan, spend ceiling, environment, or test window is approved here. A budget alert does not stop consumption.
 4. Create and verify distinct control, preparation, execution, and image-pull identities and exact role scopes from the permission matrix. Keep all identity/workflow/environment IDs `UNVERIFIED` until verified by read-only evidence.
 5. Confirm protected GitHub environments, reviewer allowlist and exact REST approval evidence behavior in a disposable environment. Do not treat the original publication approval as a promotion approval.
 6. Select audit retention duration and lock policy under separately approved compliance controls. Verify create-only append and startup policy read without granting runtime deletion or policy mutation.
 7. Produce a fresh exact-image scan and complete evidence package. The last recorded result is vulnerability-only with unavailable DB update time; it is insufficient for an all-category security claim.
 8. Verify the exact target app baseline, current digest, owner change freeze, application health endpoints, image pull access and database compatibility. Do not retrieve secret values.
+
+## Ingress decision remains open
+
+The owner approval artifact provisionally allows public HTTPS protected by strict GitHub OIDC as a design option, with final ingress and isolation subject to security review. The current IaC scaffold uses internal ingress; it has no verified private path from GitHub-hosted Actions. Choose and review one complete path before implementation is wired:
+
+- **Private path:** internal ACA ingress plus an independently managed private runner with verified VNet/DNS connectivity. Price, identity-isolate, patch, monitor, and clean up the runner; do not assume a GitHub-hosted runner can reach internal ingress.
+- **Public HTTPS path:** only after independent security review of the public attack surface, exact GitHub OIDC claims/audiences, abuse controls, rate limits, and monitoring. Do not interpret the owner’s provisional architecture approval as final ingress approval.
+
+Container Apps app-level `external`/`internal` ingress is relative to its environment; the environment's own public/internal network boundary and public-network-access setting also determine Internet reachability. Confirm both layers from approved read-only evidence before deployment. Do not create an environment private endpoint merely because the app has internal ingress.
 
 ## Future request lifecycle (not executable from this draft)
 
