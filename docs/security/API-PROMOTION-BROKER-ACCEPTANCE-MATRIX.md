@@ -34,6 +34,6 @@ This is offline source-level evidence only. `PASS (offline)` means a determinist
 
 ## Coverage boundaries
 
-- The test runner enumerates all `*.test.mjs` files and fails if syntax or a test fails. The current 76-test total is not a count of the 27 rows: several rows group multiple assertions and each row can map to multiple tests.
+- The test runner enumerates all `*.test.mjs` files and fails if syntax or a test fails. The current 81-test total is not a count of the 27 rows: several rows group multiple assertions and each row can map to multiple tests.
 - GitHub API behavior, environment reviewer records, Azure RBAC propagation/denials, Table transaction atomicity, queue visibility semantics, locked Blob retention, ACA private ingress, real ARM PATCH semantics, out-of-band writer coordination, and real app health remain **NOT TESTED**.
 - No test authorizes provisioning. The cloud acceptance matrix must be rerun in a separately approved disposable subscription/scope before any production deployment request.
