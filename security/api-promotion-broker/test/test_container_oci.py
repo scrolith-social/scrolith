@@ -147,20 +147,25 @@ class ContainerOciTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source commit"):
                 MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
 
-    def test_provenance_source_must_be_exact_repository_ref_and_digest(self):
+    def test_provenance_source_must_be_exact_repository_and_commit_digest(self):
         self.assertTrue(MODULE._source_matches({
             "uri": f"https://github.com/scrolith-social/scrolith.git?ref={SOURCE}&checksum={SOURCE}&subdir=security/api-promotion-broker",
             "digest": {"gitCommit": SOURCE},
         }, SOURCE))
+        self.assertTrue(MODULE._source_matches({
+            "uri": "https://github.com/scrolith-social/scrolith.git",
+            "digest": {"sha1": SOURCE},
+        }, SOURCE))
         for uri in (
             f"https://github.com/scrolith-social/scrolith.git?ref=prefix{SOURCE}&subdir=security/api-promotion-broker",
+            f"https://github.com/scrolith-social/scrolith.git?ref={SOURCE}&checksum=other",
             f"https://github.com/scrolith-social/scrolith-malicious.git?ref={SOURCE}",
             f"https://attacker.example/scrolith-social/scrolith.git?ref={SOURCE}",
         ):
             self.assertFalse(MODULE._source_matches({"uri": uri, "digest": {"gitCommit": SOURCE}}, SOURCE))
         self.assertFalse(MODULE._source_matches({
-            "uri": f"https://github.com/scrolith-social/scrolith.git?ref={SOURCE}",
-            "digest": {},
+            "uri": "https://github.com/scrolith-social/scrolith.git",
+            "digest": {"other": SOURCE},
         }, SOURCE))
 
     def test_root_user_fails(self):

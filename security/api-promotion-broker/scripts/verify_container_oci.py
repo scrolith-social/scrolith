@@ -203,10 +203,12 @@ def _source_matches(config_source: dict[str, Any], source_sha: str) -> bool:
             parsed.path != "/scrolith-social/scrolith.git"):
         return False
     query = parse_qs(parsed.query, keep_blank_values=True)
-    values = list(digests.values()) if isinstance(digests, dict) else []
-    query_binds_source = any(query.get(key) == [source_sha] for key in ("ref", "checksum"))
-    digest_binds_source = source_sha in values
-    return query_binds_source and digest_binds_source
+    if any(key in query and query[key] != [source_sha] for key in ("ref", "checksum")):
+        return False
+    digest_binds_source = (isinstance(digests, dict) and any(
+        digests.get(key) == source_sha for key in ("gitCommit", "sha1")
+    ))
+    return digest_binds_source
 
 
 def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str, layout: Path) -> dict[str, Any]:
