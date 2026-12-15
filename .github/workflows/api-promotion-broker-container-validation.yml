@@ -23,18 +23,21 @@ jobs:
       TRIVY_CHECKSUMS_SHA256: 8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a
       SOURCE_SHA: ${{ inputs.source_sha }}
       IMAGE_TAG: api-promotion-broker:source-${{ inputs.source_sha }}
-      EVIDENCE_DIR: ${{ runner.temp }}/api-promotion-broker-evidence
-      OCI_ARCHIVE: ${{ runner.temp }}/api-promotion-broker.oci.tar
-      OCI_LAYOUT: ${{ runner.temp }}/api-promotion-broker-oci-layout
-      TRIVY_CACHE: ${{ runner.temp }}/api-promotion-broker-trivy-cache
     steps:
-      - name: Validate full immutable pull-request source SHA
+      - name: Validate source SHA and initialize ephemeral paths
+        id: paths
         shell: bash
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          mkdir -m 700 -p "$EVIDENCE_DIR" "$TRIVY_CACHE"
-          printf 'source_commit=%s\n' "$SOURCE_SHA" > "$EVIDENCE_DIR/source.txt"
+          evidence_dir="$RUNNER_TEMP/api-promotion-broker-evidence"
+          oci_archive="$RUNNER_TEMP/api-promotion-broker.oci.tar"
+          oci_layout="$RUNNER_TEMP/api-promotion-broker-oci-layout"
+          trivy_cache="$RUNNER_TEMP/api-promotion-broker-trivy-cache"
+          printf 'evidence_dir=%s\noci_archive=%s\noci_layout=%s\ntrivy_cache=%s\n' \
+            "$evidence_dir" "$oci_archive" "$oci_layout" "$trivy_cache" >> "$GITHUB_OUTPUT"
+          mkdir -m 700 -p "$evidence_dir" "$trivy_cache"
+          printf 'source_commit=%s\n' "$SOURCE_SHA" > "$evidence_dir/source.txt"
 
       - name: Checkout exact source for local evidence verification
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -56,6 +59,8 @@ jobs:
           version: v0.37.1
 
       - name: Record allowlisted builder versions
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
         shell: bash
         run: |
           set -euo pipefail
@@ -65,6 +70,9 @@ jobs:
 
       - name: Build exact PR source as OCI archive with BuildKit provenance and SBOM
         id: build
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
         shell: bash
         run: |
           set -euo pipefail
@@ -91,6 +99,10 @@ jobs:
 
       - name: Verify OCI digest, platform, non-root config, source revision, SBOM, and provenance
         id: identity
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          OCI_LAYOUT: ${{ steps.paths.outputs.oci_layout }}
         shell: bash
         run: |
           set -euo pipefail
@@ -110,6 +122,9 @@ jobs:
           printf 'oci_identity=verified\n' >> "$EVIDENCE_DIR/build-summary.txt"
 
       - name: Install checksum-verified Trivy and refresh vulnerability data
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          TRIVY_CACHE: ${{ steps.paths.outputs.trivy_cache }}
         shell: bash
         run: |
           set -euo pipefail
@@ -144,8 +159,12 @@ jobs:
           destination.write_text(json.dumps(safe, indent=2) + "\n", encoding="utf-8")
           PY
 
-      - name: Scan the exact verified OCI layout without suppressions
+      - name: Scan the exact verified OCI archive without suppressions
         id: scan
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          TRIVY_CACHE: ${{ steps.paths.outputs.trivy_cache }}
         shell: bash
         run: |
           set -euo pipefail
@@ -172,8 +191,12 @@ jobs:
           printf 'trivy_exit_code=%s\n' "$scan_rc" >> "$EVIDENCE_DIR/build-summary.txt"
           exit "$scan_rc"
 
-      - name: Generate CycloneDX SBOM from the exact verified OCI layout
+      - name: Generate CycloneDX SBOM from the exact verified OCI archive
         if: always() && steps.identity.outcome == 'success'
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          TRIVY_CACHE: ${{ steps.paths.outputs.trivy_cache }}
         shell: bash
         run: |
           set -euo pipefail

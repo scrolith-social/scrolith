@@ -14,6 +14,9 @@ test('container validation is called only by credential-free pull request valida
   assert.match(reusable, /^on:\s*\n\s+workflow_call:/m);
   assert.doesNotMatch(reusable, /^\s+(?:pull_request_target|workflow_dispatch|push|schedule):/m);
   assert.match(reusable, /permissions:\s*\n\s+contents:\s+read/);
+  assert.match(reusable, /id: paths[\s\S]*?evidence_dir="\$RUNNER_TEMP\/[^"]+"[\s\S]*?>> "\$GITHUB_OUTPUT"/);
+  assert.match(reusable, /EVIDENCE_DIR:\s*\$\{\{\s*steps\.paths\.outputs\.evidence_dir\s*\}\}/);
+  assert.doesNotMatch(reusable, /(?:EVIDENCE_DIR|OCI_ARCHIVE|OCI_LAYOUT|TRIVY_CACHE):\s*\$\{\{\s*runner\.temp/);
   assert.match(reusable, /uses:\s*actions\/checkout@11bd71901bbe5b1630ceea73d27597364c9af683[\s\S]*?ref:\s*\$\{\{\s*inputs\.source_sha\s*\}\}[\s\S]*?persist-credentials:\s*false[\s\S]*?submodules:\s*false/);
   assert.match(reusable, /git rev-parse HEAD/);
   assert.doesNotMatch(reusable, /id-token:\s*write|azure\/login|az\s+login|docker\/login|secrets\.|secrets:|publish|deploy|--push|--load/i);
