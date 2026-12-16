@@ -116,7 +116,7 @@ jobs:
               --summary-file "$EVIDENCE_DIR/build-summary.txt" \
               --prefix oci \
               --exit-code "$oci_rc" \
-              --duration-seconds "$oci_duration" > /dev/null 2>&1 || format_rc=$?
+              --duration-seconds "$oci_duration" 2>/dev/null || format_rc=$?
             if [[ "$format_rc" -ne 0 || ! -s "$EVIDENCE_DIR/oci-build-diagnostic.json" ]]; then
               printf '{"tool":"docker-buildx","toolVersion":"unavailable","failureClass":"buildx_nonzero_exit","failureCategory":"diagnostic_unavailable","diagnosticCode":"diagnostic_formatter_failed","safeExcerpt":"The private Buildx diagnostic formatter failed; the image build remains failed.","stage":"unknown","operation":"unknown","exitCode":%s,"durationSeconds":%s,"privateLogPresent":null,"logBytesExamined":null,"outputPresent":null,"outputBytes":null,"rawLogIncluded":false}\n' "$oci_rc" "$oci_duration" > "$EVIDENCE_DIR/oci-build-diagnostic.json"
               printf 'oci_build_status=failed\noci_build_failure_class=buildx_nonzero_exit\noci_build_category=diagnostic_unavailable\noci_build_diagnostic_code=diagnostic_formatter_failed\noci_build_stage=unknown\noci_build_operation=unknown\noci_build_tool_version=unavailable\noci_build_exit_code=%s\noci_build_duration_seconds=%s\noci_build_private_log_present=unknown\noci_build_log_bytes_examined=unknown\noci_archive_present=unknown\noci_archive_bytes=unknown\noci_raw_log_included=false\n' "$oci_rc" "$oci_duration" >> "$EVIDENCE_DIR/build-summary.txt"
@@ -153,7 +153,7 @@ jobs:
               --summary-file "$EVIDENCE_DIR/build-summary.txt" \
               --prefix runtime \
               --exit-code "$runtime_rc" \
-              --duration-seconds "$runtime_duration" > /dev/null 2>&1 || format_rc=$?
+              --duration-seconds "$runtime_duration" 2>/dev/null || format_rc=$?
             if [[ "$format_rc" -ne 0 || ! -s "$EVIDENCE_DIR/runtime-build-diagnostic.json" ]]; then
               printf '{"tool":"docker-buildx","toolVersion":"unavailable","failureClass":"buildx_nonzero_exit","failureCategory":"diagnostic_unavailable","diagnosticCode":"diagnostic_formatter_failed","safeExcerpt":"The private Buildx diagnostic formatter failed; the image build remains failed.","stage":"unknown","operation":"unknown","exitCode":%s,"durationSeconds":%s,"privateLogPresent":null,"logBytesExamined":null,"outputPresent":null,"outputBytes":null,"rawLogIncluded":false}\n' "$runtime_rc" "$runtime_duration" > "$EVIDENCE_DIR/runtime-build-diagnostic.json"
               printf 'runtime_build_status=failed\nruntime_build_failure_class=buildx_nonzero_exit\nruntime_build_category=diagnostic_unavailable\nruntime_build_diagnostic_code=diagnostic_formatter_failed\nruntime_build_stage=unknown\nruntime_build_operation=unknown\nruntime_build_tool_version=unavailable\nruntime_build_exit_code=%s\nruntime_build_duration_seconds=%s\nruntime_build_private_log_present=unknown\nruntime_build_log_bytes_examined=unknown\nruntime_archive_present=unknown\nruntime_archive_bytes=unknown\nruntime_raw_log_included=false\n' "$runtime_rc" "$runtime_duration" >> "$EVIDENCE_DIR/build-summary.txt"

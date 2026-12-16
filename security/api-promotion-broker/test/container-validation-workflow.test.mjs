@@ -143,6 +143,13 @@ test('Buildx failures retain bounded redacted evidence while preserving the orig
   assert.match(buildStep, /exit "\$runtime_rc"/);
   assert.doesNotMatch(buildStep, /set -x/);
   assert.doesNotMatch(buildStep, /cat\s+"?\$RUNNER_TEMP\/broker-(?:oci|runtime)-build-private\.log/);
+  assert.match(buildStep, /--duration-seconds "\$oci_duration" 2>\/dev\/null/);
+  assert.match(buildStep, /--duration-seconds "\$runtime_duration" 2>\/dev\/null/);
+  assert.doesNotMatch(buildStep, /> \/dev\/null 2>&1/);
+  assert.match(classifier, /def format_console_summary\(/);
+  assert.match(classifier, /print\(format_console_summary\(result, args\.prefix\), flush=True\)/);
+  assert.match(classifier, /diagnostic_by_code/);
+  assert.match(classifier, /rawLogIncluded/);
   assert.match(classifier, /MAX_LOG_BYTES = 64 \* 1024/);
   assert.match(classifier, /safeExcerpt/);
   assert.match(caller, /python3 test\/test_container_oci\.py/);

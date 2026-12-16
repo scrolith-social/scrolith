@@ -136,6 +136,70 @@ def classify_private_log(
     }
 
 
+
+def format_console_summary(result: dict[str, Any], phase: str) -> str:
+    """Return a one-line summary containing only fixed allowlisted diagnostics."""
+    if phase not in {"oci", "runtime"}:
+        raise ValueError("invalid build phase")
+    diagnostic_by_code = {
+        code: (category, excerpt)
+        for _pattern, category, code, excerpt in DIAGNOSTICS
+    }
+    diagnostic_by_code["build_log_unavailable"] = (
+        "diagnostic_unavailable",
+        "The private Buildx diagnostic log was unavailable to the formatter.",
+    )
+    category, excerpt = diagnostic_by_code.get(
+        result.get("diagnosticCode"), (None, None)
+    )
+    if result.get("tool") != "docker-buildx":
+        raise ValueError("invalid diagnostic tool")
+    if result.get("failureClass") != "buildx_nonzero_exit":
+        raise ValueError("invalid build failure class")
+    if result.get("failureCategory") != category or result.get("safeExcerpt") != excerpt:
+        raise ValueError("diagnostic does not match the allowlist")
+    if result.get("stage") not in {"dependencies", "runtime", "unknown"}:
+        raise ValueError("invalid build stage")
+    if result.get("operation") not in {"RUN", "COPY", "ADD", "FROM", "unknown"}:
+        raise ValueError("invalid build operation")
+    if not re.fullmatch(r"(?:v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?|unavailable)", str(result.get("toolVersion"))):
+        raise ValueError("invalid Buildx version")
+
+    numeric_fields = ("exitCode", "durationSeconds", "logBytesExamined", "outputBytes")
+    for field in numeric_fields:
+        value = result.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > 2**63 - 1:
+            raise ValueError(f"invalid numeric diagnostic field: {field}")
+    if not 1 <= result["exitCode"] <= 255:
+        raise ValueError("invalid failed build exit code")
+    if result["durationSeconds"] > MAX_DURATION_SECONDS or result["logBytesExamined"] > MAX_LOG_BYTES:
+        raise ValueError("diagnostic bound exceeded")
+    if not isinstance(result.get("privateLogPresent"), bool) or not isinstance(result.get("outputPresent"), bool):
+        raise ValueError("invalid diagnostic presence field")
+    if result.get("rawLogIncluded") is not False:
+        raise ValueError("raw build log must never be included")
+
+    safe = {
+        "phase": phase,
+        "tool": "docker-buildx",
+        "toolVersion": result["toolVersion"],
+        "failureClass": "buildx_nonzero_exit",
+        "failureCategory": category,
+        "diagnosticCode": result["diagnosticCode"],
+        "safeExcerpt": excerpt,
+        "stage": result["stage"],
+        "operation": result["operation"],
+        "exitCode": result["exitCode"],
+        "durationSeconds": result["durationSeconds"],
+        "privateLogPresent": result["privateLogPresent"],
+        "logBytesExamined": result["logBytesExamined"],
+        "outputPresent": result["outputPresent"],
+        "outputBytes": result["outputBytes"],
+        "rawLogIncluded": False,
+    }
+    return "build_failure_diagnostic=" + json.dumps(safe, sort_keys=True, separators=(",", ":"))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--log", type=Path, required=True)
@@ -173,6 +237,7 @@ def main() -> int:
     with args.summary_file.open("a", encoding="utf-8") as summary:
         for key, value in values:
             summary.write(f"{key}={value}\n")
+    print(format_console_summary(result, args.prefix), flush=True)
     return 0
 
 

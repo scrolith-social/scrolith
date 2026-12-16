@@ -274,6 +274,39 @@ class ContainerOciTests(unittest.TestCase):
             for forbidden in ("SECRET_TOKEN", "private-runner.example", "/home/runner", "hunter2", "npm ci", "private-buildx.log"):
                 self.assertNotIn(forbidden, serialized)
 
+
+    def test_build_failure_console_summary_is_allowlisted_and_rejects_untrusted_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "private-buildx.log"
+            version = root / "buildx-version.txt"
+            output = root / "partial.oci.tar"
+            version.write_text("buildx=github.com/docker/buildx v0.37.1\n", encoding="utf-8")
+            output.write_bytes(b"partial archive")
+            log.write_text(
+                "Bearer SECRET_TOKEN private-runner.example /home/runner/private password=hunter2\n"
+                + '#12 [dependencies 2/4] RUN npm ci\n'
+                + '#12 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1\n',
+                encoding="utf-8",
+            )
+            result = BUILD_CLASSIFIER_MODULE.classify_private_log(log, version, output, 1, 9)
+            line = BUILD_CLASSIFIER_MODULE.format_console_summary(result, "oci")
+            self.assertTrue(line.startswith("build_failure_diagnostic={"))
+            summary = json.loads(line.split("=", 1)[1])
+            self.assertEqual(summary["failureCategory"], "dockerfile_command")
+            self.assertEqual(summary["diagnosticCode"], "dockerfile_operation_returned_nonzero")
+            self.assertEqual(summary["stage"], "dependencies")
+            self.assertEqual(summary["operation"], "RUN")
+            self.assertFalse(summary["rawLogIncluded"])
+            for forbidden in ("SECRET_TOKEN", "private-runner.example", "/home/runner", "hunter2", "npm ci", "private-buildx.log"):
+                self.assertNotIn(forbidden, line)
+
+            for field, value in (("toolVersion", "v0.37.1 token=secret"), ("stage", "/home/runner/private"), ("safeExcerpt", "raw private log")):
+                corrupted = dict(result)
+                corrupted[field] = value
+                with self.assertRaises(ValueError):
+                    BUILD_CLASSIFIER_MODULE.format_console_summary(corrupted, "oci")
+
     def test_build_failure_diagnostic_records_unavailable_private_log_without_path(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
