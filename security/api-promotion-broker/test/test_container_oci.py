@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import importlib.util
 from io import BytesIO
@@ -72,7 +73,8 @@ def add_blob(blobs: dict[str, bytes], data: bytes) -> dict:
 
 def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = SOURCE,
                   label_sha: str = SOURCE, user: str = "65532:65532", include_spdx: bool = True,
-                  unsafe_path: bool = False, runtime_archive_path: Path | None = None) -> str:
+                  unsafe_path: bool = False, runtime_archive_path: Path | None = None,
+                  runtime_layer_transform=bytes) -> str:
     blobs: dict[str, bytes] = {}
     layer_stream = BytesIO()
     with tarfile.open(fileobj=layer_stream, mode="w") as rootfs_layer:
@@ -169,7 +171,7 @@ def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = 
             for name, content in {
                 "manifest.json": runtime_manifest,
                 config_descriptor["digest"].removeprefix("sha256:") + ".json": image_config,
-                "layer/layer.tar": layer_data,
+                "layer/layer.tar": runtime_layer_transform(layer_data),
             }.items():
                 info = tarfile.TarInfo(name)
                 info.size = len(content)
@@ -574,6 +576,24 @@ class ContainerOciTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "schema or result set"):
                     SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 0, identity)
 
+
+    def test_docker_exporter_gzip_layer_is_verified_against_uncompressed_diff_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata, runtime = root / "oci.tar", root / "meta.json", root / "docker.tar"
+            build_fixture(archive, metadata, runtime_archive_path=runtime, runtime_layer_transform=gzip.compress)
+            identity = MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout", runtime, IMAGE_TAG)
+            self.assertEqual(identity["dockerGzipLayersVerified"], 1)
+            self.assertEqual(identity["dockerRuntimeArchiveSha256"], hashlib.sha256(runtime.read_bytes()).hexdigest())
+
+    def test_docker_exporter_gzip_layer_rejects_modified_and_truncated_payloads(self):
+        for transform in (lambda data: gzip.compress(data + b"modified"), lambda data: gzip.compress(data)[:-4]):
+            with self.subTest(), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                archive, metadata, runtime = root / "oci.tar", root / "meta.json", root / "docker.tar"
+                build_fixture(archive, metadata, runtime_archive_path=runtime, runtime_layer_transform=transform)
+                with self.assertRaisesRegex(ValueError, "Docker archive layer"):
+                    MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout", runtime, IMAGE_TAG)
 
     def test_docker_runtime_archive_rejects_tampered_layer_bytes(self):
         with tempfile.TemporaryDirectory() as directory:

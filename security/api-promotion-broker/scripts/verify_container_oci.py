@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -11,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import tarfile
+import zlib
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -328,8 +331,9 @@ def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str,
     if (runtime_archive is None) != (runtime_tag is None):
         raise ValueError("Docker archive verification requires both archive and expected tag")
     runtime_archive_sha = None
+    runtime_gzip_layers = None
     if runtime_archive is not None and runtime_tag is not None:
-        runtime_archive_sha = verify_docker_runtime_archive(
+        runtime_archive_sha, runtime_gzip_layers = verify_docker_runtime_archive(
             runtime_archive, runtime_tag, config_descriptor["digest"], diff_ids
         )
 
@@ -376,6 +380,7 @@ def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str,
         "runtimeEnvironment": ["NODE_ENV=production", "PORT=8080"],
         "rootfsDiffIds": diff_ids,
         "dockerRuntimeArchiveSha256": runtime_archive_sha,
+        "dockerGzipLayersVerified": runtime_gzip_layers,
         "ociArchiveSha256": archive_sha,
         "attestations": sorted(predicate_types),
         "buildkitResolvedDependencies": resolved_dependencies if isinstance(resolved_dependencies, bool) else None,
@@ -403,7 +408,7 @@ def _read_tar_member(archive: tarfile.TarFile, member: tarfile.TarInfo, *, maxim
 
 
 def verify_docker_runtime_archive(archive_path: Path, expected_tag: str, expected_config_digest: str,
-                                 expected_diff_ids: list[str]) -> str:
+                                 expected_diff_ids: list[str]) -> tuple[str, int]:
     if not DIGEST_RE.fullmatch(expected_config_digest) or not isinstance(expected_tag, str) or not expected_tag:
         raise ValueError("Docker archive expected identity is invalid")
     if archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
@@ -459,16 +464,30 @@ def verify_docker_runtime_archive(archive_path: Path, expected_tag: str, expecte
         layer_names = entry.get("Layers")
         if not isinstance(layer_names, list) or len(layer_names) != len(expected_diff_ids):
             raise ValueError("Docker archive layer count differs from the OCI archive")
+        expanded_bytes = gzip_layers = 0
         for name, expected in zip(layer_names, expected_diff_ids, strict=True):
             if not isinstance(name, str) or not _safe_archive_member(name) or name not in members:
                 raise ValueError("Docker archive layer path is invalid")
             digest = hashlib.sha256()
-            with archive.extractfile(members[name]) as layer_stream:
-                for chunk in iter(lambda: layer_stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
+            # Buildx may store gzip blobs. OCI DiffIDs always cover the uncompressed
+            # layer tar. Bound the entire expansion and never unpack layer paths.
+            if not members[name].isfile():
+                raise ValueError("Docker archive layer is not a file")
+            with archive.extractfile(members[name]) as raw:
+                compressed = raw.peek(2)[:2] == b"\x1f\x8b"
+                gzip_layers += int(compressed)
+                try:
+                    with (gzip.GzipFile(fileobj=raw, mode="rb") if compressed else nullcontext(raw)) as layer:
+                        for chunk in iter(lambda: layer.read(1024 * 1024), b""):
+                            expanded_bytes += len(chunk)
+                            if expanded_bytes > MAX_ARCHIVE_BYTES:
+                                raise ValueError("Docker archive layer expansion exceeds size limit")
+                            digest.update(chunk)
+                except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+                    raise ValueError("Docker archive layer compression is invalid") from error
             if "sha256:" + digest.hexdigest() != expected:
                 raise ValueError("Docker archive layer differs from the OCI rootfs")
-    return archive_sha.hexdigest()
+    return archive_sha.hexdigest(), gzip_layers
 
 
 def verify_loaded_runtime_image(inspect_path: Path, identity_path: Path) -> dict[str, Any]:

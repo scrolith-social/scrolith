@@ -220,6 +220,7 @@ jobs:
             exit "$identity_rc"
           fi
           printf 'oci_identity=verified\n' >> "$EVIDENCE_DIR/build-summary.txt"
+          python3 -c 'import json,sys; print("docker_gzip_layers_verified=%d" % json.load(open(sys.argv[1]))["dockerGzipLayersVerified"])' "$EVIDENCE_DIR/image-identity.json"
 
       - name: Install pinned Cosign verifier
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
