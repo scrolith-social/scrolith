@@ -31,6 +31,13 @@ CLASSIFIER_MODULE = importlib.util.module_from_spec(CLASSIFIER_SPEC)
 sys.modules[CLASSIFIER_SPEC.name] = CLASSIFIER_MODULE
 CLASSIFIER_SPEC.loader.exec_module(CLASSIFIER_MODULE)
 
+BUILD_CLASSIFIER_SCRIPT = Path(__file__).parents[1] / "scripts" / "classify_build_failure.py"
+BUILD_CLASSIFIER_SPEC = importlib.util.spec_from_file_location("classify_build_failure", BUILD_CLASSIFIER_SCRIPT)
+assert BUILD_CLASSIFIER_SPEC and BUILD_CLASSIFIER_SPEC.loader
+BUILD_CLASSIFIER_MODULE = importlib.util.module_from_spec(BUILD_CLASSIFIER_SPEC)
+sys.modules[BUILD_CLASSIFIER_SPEC.name] = BUILD_CLASSIFIER_MODULE
+BUILD_CLASSIFIER_SPEC.loader.exec_module(BUILD_CLASSIFIER_MODULE)
+
 SBOM_SCRIPT = Path(__file__).parents[1] / "scripts" / "validate_cyclonedx.py"
 SBOM_SPEC = importlib.util.spec_from_file_location("validate_cyclonedx", SBOM_SCRIPT)
 assert SBOM_SPEC and SBOM_SPEC.loader
@@ -209,6 +216,78 @@ class ContainerOciTests(unittest.TestCase):
         result = CLASSIFIER_MODULE.classify_private_log(Path("/missing/private/trivy.log"))
         self.assertEqual(result["failureClass"], "scanner_log_unavailable")
         self.assertNotIn("/missing", json.dumps(result))
+
+    def test_build_failure_classifier_uses_only_fixed_allowlisted_categories(self):
+        cases = (
+            ("no space left on device at private/path", "resource_exhaustion", "runner_storage_exhausted"),
+            ("failed to calculate checksum for private/path", "build_context", "build_context_input_missing"),
+            ("failed to resolve source metadata for private/image", "base_image_resolution", "base_image_resolution_failed"),
+            ("TLS handshake timeout for https://private.example/?token=secret", "network_or_registry", "build_network_request_failed"),
+            ("npm ERR! ERESOLVE private-package password=hunter2", "dependency_install", "locked_dependency_install_failed"),
+            ("exporter failed writing /private/archive.tar", "image_export", "image_export_failed"),
+            ('#7 [dependencies 3/4] RUN npm ci\\n#7 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1',
+             "dockerfile_command", "dockerfile_operation_returned_nonzero"),
+            ("opaque token=DO-NOT-LEAK-THIS-SECRET", "unknown", "unclassified_build_failure"),
+        )
+        for log, category, code in cases:
+            with self.subTest(code=code):
+                result = BUILD_CLASSIFIER_MODULE.classify(log)
+                self.assertEqual(result["failureCategory"], category)
+                self.assertEqual(result["diagnosticCode"], code)
+                self.assertNotIn("DO-NOT-LEAK-THIS-SECRET", json.dumps(result))
+                self.assertNotIn("private.example", json.dumps(result))
+                self.assertNotIn("hunter2", json.dumps(result))
+
+    def test_build_failure_diagnostic_is_bounded_and_redacts_malicious_log_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "private-buildx.log"
+            version = root / "buildx-version.txt"
+            output = root / "partial.oci.tar"
+            version.write_text("buildx=github.com/docker/buildx v0.37.1\\n", encoding="utf-8")
+            output.write_bytes(b"partial archive")
+            hostile = "Bearer SECRET_TOKEN private-runner.example /home/runner/private password=hunter2\\n"
+            log.write_text(
+                hostile * 3000
+                + '#12 [dependencies 2/4] RUN npm ci\\n'
+                + '#12 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1\\n',
+                encoding="utf-8",
+            )
+
+            result = BUILD_CLASSIFIER_MODULE.classify_private_log(
+                log, version, output, exit_code=1, duration_seconds=9
+            )
+            serialized = json.dumps(result)
+            self.assertEqual(result["tool"], "docker-buildx")
+            self.assertEqual(result["toolVersion"], "v0.37.1")
+            self.assertEqual(result["failureCategory"], "dockerfile_command")
+            self.assertEqual(result["diagnosticCode"], "dockerfile_operation_returned_nonzero")
+            self.assertEqual(result["stage"], "dependencies")
+            self.assertEqual(result["operation"], "RUN")
+            self.assertEqual(result["exitCode"], 1)
+            self.assertEqual(result["durationSeconds"], 9)
+            self.assertTrue(result["privateLogPresent"])
+            self.assertEqual(result["logBytesExamined"], BUILD_CLASSIFIER_MODULE.MAX_LOG_BYTES)
+            self.assertTrue(result["outputPresent"])
+            self.assertEqual(result["outputBytes"], len(b"partial archive"))
+            self.assertFalse(result["rawLogIncluded"])
+            for forbidden in ("SECRET_TOKEN", "private-runner.example", "/home/runner", "hunter2", "npm ci", "private-buildx.log"):
+                self.assertNotIn(forbidden, serialized)
+
+    def test_build_failure_diagnostic_records_unavailable_private_log_without_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = BUILD_CLASSIFIER_MODULE.classify_private_log(
+                root / "missing-private.log", root / "missing-version.txt",
+                root / "missing-output.tar", exit_code=1, duration_seconds=0
+            )
+            self.assertEqual(result["failureClass"], "buildx_nonzero_exit")
+            self.assertEqual(result["failureCategory"], "diagnostic_unavailable")
+            self.assertEqual(result["diagnosticCode"], "build_log_unavailable")
+            self.assertEqual(result["toolVersion"], "unavailable")
+            self.assertFalse(result["privateLogPresent"])
+            self.assertFalse(result["outputPresent"])
+            self.assertNotIn(str(root), json.dumps(result))
 
     def test_cyclonedx_sbom_is_validated_and_bound_to_verified_oci_identity(self):
         with tempfile.TemporaryDirectory() as directory:
