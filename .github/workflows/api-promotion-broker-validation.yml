@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/api-promotion-broker-validation.yml'
       - 'security/api-promotion-broker/**'
+      - '.github/workflows/api-promotion-broker-container-validation.yml'
       - 'infra/api-promotion-broker*.bicep'
       - 'infra/modules/api-promotion-broker-*.bicep'
       - 'docs/adr/ADR-API-PROMOTION-001-REV2-OWNER-DECISION-RECORD.md'
@@ -53,6 +54,10 @@ jobs:
         working-directory: security/api-promotion-broker
         run: npm run check
 
+      - name: Test OCI provenance and sanitized scan evidence verifier
+        working-directory: security/api-promotion-broker
+        run: python3 test/test_container_oci.py
+
       - name: Audit locked dependencies
         working-directory: security/api-promotion-broker
         run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
@@ -74,3 +79,13 @@ jobs:
             infra/modules/api-promotion-broker-acr-assignment.bicep; do
             az bicep build --file "$file" --stdout > /dev/null
           done
+
+  container-validation:
+    name: Build and scan immutable broker OCI image without credentials
+    if: ${{ github.event_name == 'pull_request' }}
+    needs: offline-validation
+    permissions:
+      contents: read
+    uses: ./.github/workflows/api-promotion-broker-container-validation.yml
+    with:
+      source_sha: ${{ github.event.pull_request.head.sha }}
