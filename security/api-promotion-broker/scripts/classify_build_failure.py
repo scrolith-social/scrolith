@@ -141,15 +141,38 @@ def main() -> int:
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--version-file", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output-path", type=Path, required=True)
+    parser.add_argument("--summary-file", type=Path, required=True)
+    parser.add_argument("--prefix", choices=("oci", "runtime"), required=True)
     parser.add_argument("--exit-code", type=int, required=True)
     parser.add_argument("--duration-seconds", type=int, required=True)
     args = parser.parse_args()
 
     result = classify_private_log(
-        args.log, args.version_file, args.output, args.exit_code, args.duration_seconds
+        args.log, args.version_file, args.output_path, args.exit_code, args.duration_seconds
     )
     args.output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
+    values = (
+        (f"{args.prefix}_build_status", "failed"),
+        (f"{args.prefix}_build_failure_class", result["failureClass"]),
+        (f"{args.prefix}_build_category", result["failureCategory"]),
+        (f"{args.prefix}_build_diagnostic_code", result["diagnosticCode"]),
+        (f"{args.prefix}_build_stage", result["stage"]),
+        (f"{args.prefix}_build_operation", result["operation"]),
+        (f"{args.prefix}_build_tool_version", result["toolVersion"]),
+        (f"{args.prefix}_build_exit_code", str(result["exitCode"])),
+        (f"{args.prefix}_build_duration_seconds", str(result["durationSeconds"])),
+        (f"{args.prefix}_build_private_log_present", str(result["privateLogPresent"]).lower()),
+        (f"{args.prefix}_build_log_bytes_examined", str(result["logBytesExamined"])),
+        (f"{args.prefix}_archive_present", str(result["outputPresent"]).lower()),
+        (f"{args.prefix}_archive_bytes", str(result["outputBytes"])),
+        (f"{args.prefix}_raw_log_included", str(result["rawLogIncluded"]).lower()),
+    )
+    args.summary_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with args.summary_file.open("a", encoding="utf-8") as summary:
+        for key, value in values:
+            summary.write(f"{key}={value}\n")
     return 0
 
 
