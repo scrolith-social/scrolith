@@ -119,6 +119,37 @@ test('OCI artifact upload is blocked on any identity, parity, runtime, scan, or 
   assert.match(step, /path: \$\{\{ runner\.temp \}\}\/api-promotion-broker\.oci\.tar/);
 });
 
+test('Buildx failures retain bounded redacted evidence while preserving the original failed status', async () => {
+  const reusable = await read('.github/workflows/api-promotion-broker-container-validation.yml');
+  const caller = await read('.github/workflows/api-promotion-broker-validation.yml');
+  const classifier = await read('security/api-promotion-broker/scripts/classify_build_failure.py');
+  const start = reusable.indexOf('      - name: Build source-bound OCI release archive and separate Docker runtime-smoke archive');
+  const end = reusable.indexOf('      - name: Verify OCI and Docker archive identity', start);
+  assert.ok(start >= 0 && end > start, 'bounded diagnostic block must be present');
+  const buildStep = reusable.slice(start, end);
+  assert.equal((buildStep.match(/classify_build_failure\.py/g) ?? []).length, 2);
+  for (const phase of ['oci', 'runtime']) {
+    assert.match(buildStep, new RegExp('broker-' + phase + '-build-private\\.log'));
+    assert.match(buildStep, new RegExp(phase + '-build-diagnostic\\.json'));
+    assert.match(buildStep, new RegExp('--prefix ' + phase));
+  }
+  assert.match(buildStep, /umask 077/);
+  assert.match(buildStep, /buildx-version\.txt/);
+  assert.match(buildStep, /--exit-code "\$oci_rc"/);
+  assert.match(buildStep, /--duration-seconds "\$oci_duration"/);
+  assert.match(buildStep, /--output-path "\$OCI_ARCHIVE"/);
+  assert.match(buildStep, /--summary-file "\$EVIDENCE_DIR\/build-summary\.txt"/);
+  assert.match(buildStep, /exit "\$oci_rc"/);
+  assert.match(buildStep, /exit "\$runtime_rc"/);
+  assert.doesNotMatch(buildStep, /set -x/);
+  assert.doesNotMatch(buildStep, /cat\s+"?\$RUNNER_TEMP\/broker-(?:oci|runtime)-build-private\.log/);
+  assert.match(classifier, /MAX_LOG_BYTES = 64 \* 1024/);
+  assert.match(classifier, /safeExcerpt/);
+  assert.match(caller, /python3 test\/test_container_oci\.py/);
+  assert.match(reusable, /path: \$\{\{ runner\.temp \}\}\/api-promotion-broker-evidence/);
+  assert.doesNotMatch(reusable, /path:.*broker-(?:oci|runtime)-build-private\.log/);
+});
+
 test('production boundary remains absent and the broker stays fail-closed', async () => {
   const workflow = await read('.github/workflows/api-promotion-broker-container-validation.yml');
   const caller = await read('.github/workflows/api-promotion-broker-validation.yml');
