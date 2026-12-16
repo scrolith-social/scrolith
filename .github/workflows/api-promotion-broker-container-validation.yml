@@ -86,51 +86,78 @@ jobs:
           source="https://github.com/scrolith-social/scrolith.git?ref=$SOURCE_SHA&checksum=$SOURCE_SHA&subdir=security/api-promotion-broker"
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
           [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]
-          printf 'source_date_epoch=%s\n' "$SOURCE_DATE_EPOCH" > "$EVIDENCE_DIR/build-summary.txt"
+          printf 'source_date_epoch=%s\\n' "$SOURCE_DATE_EPOCH" > "$EVIDENCE_DIR/build-summary.txt"
+          buildx_version_file="$EVIDENCE_DIR/buildx-version.txt"
 
           set +e
-          docker buildx build \
-            --pull --no-cache \
-            --platform linux/amd64 \
-            --provenance=mode=max \
-            --sbom=true \
-            --build-arg "VCS_REF=$SOURCE_SHA" \
-            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
-            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
-            --tag "$IMAGE_TAG" \
-            --output "type=oci,dest=$OCI_ARCHIVE,rewrite-timestamp=true" \
-            --file Dockerfile \
+          oci_started="$(date +%s)"
+          docker buildx build \\
+            --pull --no-cache \\
+            --platform linux/amd64 \\
+            --provenance=mode=max \\
+            --sbom=true \\
+            --build-arg "VCS_REF=$SOURCE_SHA" \\
+            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \\
+            --metadata-file "$EVIDENCE_DIR/build-metadata.json" \\
+            --tag "$IMAGE_TAG" \\
+            --output "type=oci,dest=$OCI_ARCHIVE,rewrite-timestamp=true" \\
+            --file Dockerfile \\
             "$source" > "$RUNNER_TEMP/broker-oci-build-private.log" 2>&1
           oci_rc=$?
+          oci_ended="$(date +%s)"
           set -e
+          oci_duration=$((oci_ended - oci_started))
           if [[ "$oci_rc" -ne 0 ]]; then
-            printf 'oci_build_status=failed\noci_build_failure_class=buildx_nonzero_exit\noci_build_exit_code=%s\n' "$oci_rc" >> "$EVIDENCE_DIR/build-summary.txt"
-            printf 'OCI archive build failed; category=buildx_nonzero_exit; exit_code=%s\n' "$oci_rc"
+            format_rc=0
+            python3 security/api-promotion-broker/scripts/classify_build_failure.py \\
+              --log "$RUNNER_TEMP/broker-oci-build-private.log" \\
+              --version-file "$buildx_version_file" \\
+              --output "$EVIDENCE_DIR/oci-build-diagnostic.json" \\
+              --exit-code "$oci_rc" --duration-seconds "$oci_duration" \\
+              --output-path "$OCI_ARCHIVE" > /dev/null 2>&1 || format_rc=$?
+            if [[ "$format_rc" -ne 0 || ! -s "$EVIDENCE_DIR/oci-build-diagnostic.json" ]]; then
+              printf '{"tool":"docker-buildx","toolVersion":"unavailable","failureClass":"buildx_nonzero_exit","failureCategory":"diagnostic_unavailable","diagnosticCode":"diagnostic_formatter_failed","safeExcerpt":"The private Buildx diagnostic formatter failed; the image build remains failed.","stage":"unknown","operation":"unknown","exitCode":%s,"durationSeconds":%s,"privateLogPresent":false,"logBytesExamined":0,"outputPresent":false,"outputBytes":0,"rawLogIncluded":false}\\n' "$oci_rc" "$oci_duration" > "$EVIDENCE_DIR/oci-build-diagnostic.json"
+            fi
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print("oci_build_status=failed\\noci_build_failure_class="+d["failureClass"]+"\\noci_build_diagnostic_code="+d["diagnosticCode"]+"\\noci_build_stage="+d["stage"]+"\\noci_build_operation="+d["operation"]+"\\noci_build_tool_version="+d["toolVersion"]+"\\noci_build_exit_code="+str(d["exitCode"])+"\\noci_build_duration_seconds="+str(d["durationSeconds"])+"\\noci_archive_present="+str(d["outputPresent"]).lower()+"\\noci_archive_bytes="+str(d["outputBytes"]))' "$EVIDENCE_DIR/oci-build-diagnostic.json" >> "$EVIDENCE_DIR/build-summary.txt"
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print("OCI archive build failed; category="+d["failureCategory"]+"; code="+d["diagnosticCode"]+"; stage="+d["stage"]+"; operation="+d["operation"]+"; tool="+d["tool"]+" "+d["toolVersion"]+"; exit_code="+str(d["exitCode"])+"; duration_seconds="+str(d["durationSeconds"])+"; archive_present="+str(d["outputPresent"]).lower())' "$EVIDENCE_DIR/oci-build-diagnostic.json"
             exit "$oci_rc"
           fi
-          printf 'oci_build_status=success\noci_build_exit_code=0\n' >> "$EVIDENCE_DIR/build-summary.txt"
+          printf 'oci_build_status=success\\noci_build_exit_code=0\\n' >> "$EVIDENCE_DIR/build-summary.txt"
 
           set +e
-          docker buildx build \
-            --pull --no-cache \
-            --platform linux/amd64 \
-            --provenance=false \
-            --sbom=false \
-            --build-arg "VCS_REF=$SOURCE_SHA" \
-            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
-            --metadata-file "$EVIDENCE_DIR/runtime-build-metadata.json" \
-            --tag "$IMAGE_TAG" \
-            --output "type=docker,dest=$RUNTIME_ARCHIVE,rewrite-timestamp=true" \
-            --file Dockerfile \
+          runtime_started="$(date +%s)"
+          docker buildx build \\
+            --pull --no-cache \\
+            --platform linux/amd64 \\
+            --provenance=false \\
+            --sbom=false \\
+            --build-arg "VCS_REF=$SOURCE_SHA" \\
+            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \\
+            --metadata-file "$EVIDENCE_DIR/runtime-build-metadata.json" \\
+            --tag "$IMAGE_TAG" \\
+            --output "type=docker,dest=$RUNTIME_ARCHIVE,rewrite-timestamp=true" \\
+            --file Dockerfile \\
             "$source" > "$RUNNER_TEMP/broker-runtime-build-private.log" 2>&1
           runtime_rc=$?
+          runtime_ended="$(date +%s)"
           set -e
+          runtime_duration=$((runtime_ended - runtime_started))
           if [[ "$runtime_rc" -ne 0 ]]; then
-            printf 'runtime_archive_status=failed\nruntime_archive_failure_class=buildx_nonzero_exit\nruntime_archive_exit_code=%s\n' "$runtime_rc" >> "$EVIDENCE_DIR/build-summary.txt"
-            printf 'Docker runtime archive build failed; category=buildx_nonzero_exit; exit_code=%s\n' "$runtime_rc"
+            format_rc=0
+            python3 security/api-promotion-broker/scripts/classify_build_failure.py \\
+              --log "$RUNNER_TEMP/broker-runtime-build-private.log" \\
+              --version-file "$buildx_version_file" \\
+              --output "$EVIDENCE_DIR/runtime-build-diagnostic.json" \\
+              --exit-code "$runtime_rc" --duration-seconds "$runtime_duration" \\
+              --output-path "$RUNTIME_ARCHIVE" > /dev/null 2>&1 || format_rc=$?
+            if [[ "$format_rc" -ne 0 || ! -s "$EVIDENCE_DIR/runtime-build-diagnostic.json" ]]; then
+              printf '{"tool":"docker-buildx","toolVersion":"unavailable","failureClass":"buildx_nonzero_exit","failureCategory":"diagnostic_unavailable","diagnosticCode":"diagnostic_formatter_failed","safeExcerpt":"The private Buildx diagnostic formatter failed; the image build remains failed.","stage":"unknown","operation":"unknown","exitCode":%s,"durationSeconds":%s,"privateLogPresent":false,"logBytesExamined":0,"outputPresent":false,"outputBytes":0,"rawLogIncluded":false}\\n' "$runtime_rc" "$runtime_duration" > "$EVIDENCE_DIR/runtime-build-diagnostic.json"
+            fi
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print("runtime_archive_status=failed\\nruntime_archive_failure_class="+d["failureClass"]+"\\nruntime_archive_diagnostic_code="+d["diagnosticCode"]+"\\nruntime_archive_stage="+d["stage"]+"\\nruntime_archive_operation="+d["operation"]+"\\nruntime_archive_tool_version="+d["toolVersion"]+"\\nruntime_archive_exit_code="+str(d["exitCode"])+"\\nruntime_archive_duration_seconds="+str(d["durationSeconds"])+"\\nruntime_archive_present="+str(d["outputPresent"]).lower()+"\\nruntime_archive_bytes="+str(d["outputBytes"]))' "$EVIDENCE_DIR/runtime-build-diagnostic.json" >> "$EVIDENCE_DIR/build-summary.txt"
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print("Docker runtime archive build failed; category="+d["failureCategory"]+"; code="+d["diagnosticCode"]+"; stage="+d["stage"]+"; operation="+d["operation"]+"; tool="+d["tool"]+" "+d["toolVersion"]+"; exit_code="+str(d["exitCode"])+"; duration_seconds="+str(d["durationSeconds"])+"; archive_present="+str(d["outputPresent"]).lower())' "$EVIDENCE_DIR/runtime-build-diagnostic.json"
             exit "$runtime_rc"
           fi
-          printf 'runtime_archive_status=success\nruntime_archive_exit_code=0\n' >> "$EVIDENCE_DIR/build-summary.txt"
+          printf 'runtime_archive_status=success\\nruntime_archive_exit_code=0\\n' >> "$EVIDENCE_DIR/build-summary.txt"
       - name: Verify OCI and Docker archive identity, provenance, SBOM, and non-root config
         id: identity
         env:
