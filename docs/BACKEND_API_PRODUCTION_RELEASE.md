@@ -1,6 +1,6 @@
 # Backend API production image release
 
-Status: **NO-GO for publication or deployment.** This guide documents the production release workflow and its current gates; it is not release authorization. The workflow is on `main`. This change records owner-provided, independently verified publisher pins only; no image publication or deployment was performed.
+Status: **The immutable API image has already been published; production deployment remains NO-GO until its separate promotion gates pass.** This guide documents the build/publish workflow on `main`. The deployment-only path for the existing image is documented in [Backend API existing-image promotion](BACKEND_API_EXISTING_IMAGE_PROMOTION.md). The prior image publication is not a deployment authorization.
 
 ## Source and build contract
 
@@ -45,7 +45,7 @@ All three API deployer pins remain `UNVERIFIED`:
 - `EXPECTED_API_DEPLOYER_OBJECT_ID`
 - `EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID`
 
-The deployment job therefore remains blocked before Azure login. Do not substitute the inspector, KYC, or Scrolitha Core identity. API image deployment remains a manually authorized operator action under a separately approved procedure until a constrained deployment broker is designed, tested, and independently reviewed. Azure RBAC does not currently provide a property-level image-only permission; do not activate a direct GitHub `containerApps/write` grant as a substitute.
+The deployment job in this build/publish workflow remains blocked before Azure login. A separate deployment-only promotion workflow is proposed in `docs/BACKEND_API_EXISTING_IMAGE_PROMOTION.md`; it uses the already-published image, a dedicated exact-app identity, protected approval, and the same fail-closed deployer pins. Do not reuse the inspector, KYC, Scrolitha Core, or publisher identity. Azure RBAC has no property-level image-only permission; the proposal discloses the residual app-write authority and constrains normal workflow use to the image-only CLI operation.
 
 See [Production API release identities](PRODUCTION_API_RELEASE_IDENTITIES.md) for the recorded publisher identity and permission evidence. This change creates no deployer identity, federated credential, custom role, or API-app role assignment; the three deployer pins remain `UNVERIFIED`.
 
@@ -55,4 +55,4 @@ The scan-only run for source `530d4cfe33e50e3f77f18221bd0c3e313b03bb31` produced
 
 Before requesting publication, confirm the protected production environment's publisher client ID matches the source pin, confirm the environment approval remains active, and let the workflow revalidate the exact-registry Reader, ABAC mode, and repository-conditioned Writer assignment. The source pins reflect the owner-reported verified publisher identity and Writer grant; this PR does not change Azure or GitHub settings. API deployment remains manual while the deployer pins are unverified; do not configure deployer variables or pins as part of this change. Preserve protected environment approvals throughout.
 
-No Azure or GitHub settings, identities, role assignments, secrets, variables, registry content, Container App settings, database, traffic, or AI flags were changed while preparing this source update. No production image was published and no deployment occurred.
+This source proposal did not change Azure or GitHub settings, identities, role assignments, secrets, variables, Container App settings, database, traffic, or AI flags. The existing image was published earlier in run `49266663948`; no deployment occurred as part of this proposal.

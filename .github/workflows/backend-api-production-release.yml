@@ -6,12 +6,20 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/backend-api-production-release.yml
+      - .github/workflows/backend-api-existing-image-promotion.yml
+      - docs/BACKEND_API_EXISTING_IMAGE_PROMOTION.md
       - docs/BACKEND_API_PRODUCTION_RELEASE.md
       - docs/PRODUCTION_API_RELEASE_IDENTITIES.md
+      - docs/adr/README.md
+      - docs/adr/ADR-API-PROMOTION-001.md
+      - infra/production-api-deployer.bicep
       - infra/production-api-release-identities.bicep
+      - scripts/backend-api-existing-image-promotion.test.mjs
       - scripts/backend-api-production-release-workflow.test.mjs
       - scripts/backend-api-production-release-promotion.test.mjs
       - scripts/backend_api_oci_metadata.py
+      - scripts/verify_backend_api_existing_release.py
+      - scripts/test_verify_backend_api_existing_release.py
       - scripts/test_backend_api_oci_metadata.py
   workflow_dispatch:
     inputs:
@@ -93,8 +101,14 @@ jobs:
       - name: Compile production identity template without Azure credentials
         run: az bicep build --file infra/production-api-release-identities.bicep --stdout > /dev/null
 
+      - name: Compile production API deployer proposal without Azure credentials
+        run: az bicep build --file infra/production-api-deployer.bicep --stdout > /dev/null
+
       - name: Check main promotion and manual source-selection contract
         run: node --test --test-reporter=spec scripts/backend-api-production-release-promotion.test.mjs
+
+      - name: Check existing-image promotion workflow contract
+        run: node --test --test-reporter=spec scripts/backend-api-existing-image-promotion.test.mjs
 
       - name: Check production release contract against backend/main source
         env:
@@ -103,6 +117,9 @@ jobs:
 
       - name: Test OCI metadata verification
         run: python3 scripts/test_backend_api_oci_metadata.py
+
+      - name: Test existing-image release evidence verifier
+        run: python3 scripts/test_verify_backend_api_existing_release.py
 
   build-and-scan:
     name: Build and scan exact backend source without cloud credentials
