@@ -73,6 +73,37 @@ jobs:
           docker buildx version | awk 'NR == 1 {print "buildx=" $0}' > "$EVIDENCE_DIR/buildx-version.txt"
           docker buildx inspect --bootstrap | awk '/^(Name|Driver|BuildKit version|Platforms):/ {print}' > "$EVIDENCE_DIR/builder.txt"
 
+      - name: Probe dependency directory as node before ownership correction
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd security/api-promotion-broker
+          probe="$RUNNER_TEMP/broker-workdir-private.log"
+          trap 'rm -f "$probe"' EXIT
+          # Reproduce only the old WORKDIR and COPY prefix. No npm, credentials or image export.
+          {
+            sed '/^RUN chown node:node \/app$/,$d' Dockerfile
+            cat <<'PROBE'
+          USER node
+          RUN test "$(id -un)" = node && test "$(id -u)" -ne 0 && node -e '\
+          const fs = require("node:fs"); \
+          try { fs.mkdirSync("/app/node_modules"); fs.rmdirSync("/app/node_modules"); console.log("BROKER_PREFIX_WRITABLE"); } \
+          catch (err) { if (err.code !== "EACCES" || err.syscall !== "mkdir" || fs.statSync("/app").uid !== 0) throw err; console.log("BROKER_PREFIX_ROOT_EACCES"); }'
+          PROBE
+          } | docker buildx build --no-cache --network none --platform linux/amd64 \
+              --progress=plain --output type=cacheonly --file - . > "$probe" 2>&1
+          if grep -Eq '^#[0-9]+ +[0-9.]+ BROKER_PREFIX_ROOT_EACCES$' "$probe"; then
+            result=root_owned_mkdir_eacces
+          elif grep -Eq '^#[0-9]+ +[0-9.]+ BROKER_PREFIX_WRITABLE$' "$probe"; then
+            result=mkdir_succeeded
+          else
+            exit 1
+          fi
+          printf 'dependency_prefix_before_chown=%s\n' "$result" | tee "$EVIDENCE_DIR/workdir-probe.txt"
+
       - name: Build source-bound OCI release archive and separate Docker runtime-smoke archive
         id: build
         env:
@@ -125,6 +156,7 @@ jobs:
             exit "$oci_rc"
           fi
           printf 'oci_build_status=success\noci_build_exit_code=0\n' >> "$EVIDENCE_DIR/build-summary.txt"
+          printf 'dependency_after_chown=node_owner_nonroot_mkdir_passed\n' | tee -a "$EVIDENCE_DIR/workdir-probe.txt"
 
           set +e
           runtime_started=$SECONDS
@@ -184,7 +216,7 @@ jobs:
           if [[ "$identity_rc" -ne 0 ]]; then
             failure_type="$(sed -n 's/^OCI verification failed: \([A-Za-z0-9_]*\)$/\1/p' "$RUNNER_TEMP/oci-identity-private.log" | head -n 1)"
             printf 'oci_identity=failed\nidentity_failure_class=%s\nidentity_exit_code=%s\n' \
-              "${failure_type:-unclassified}" "$identity_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+              "${failure_type:-unclassified}" "$identity_rc" | tee -a "$EVIDENCE_DIR/build-summary.txt"
             exit "$identity_rc"
           fi
           printf 'oci_identity=verified\n' >> "$EVIDENCE_DIR/build-summary.txt"

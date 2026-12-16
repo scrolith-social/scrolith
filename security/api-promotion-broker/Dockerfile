@@ -5,9 +5,17 @@ FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe6407
 
 WORKDIR /app
 COPY --chown=node:node package.json package-lock.json ./
+RUN chown node:node /app
 USER node
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org \
-    && npm cache clean --force
+RUN test "$(id -un)" = node && test "$(id -u)" -ne 0 \
+    && test "$(stat -c '%u:%g' /app)" = "$(id -u):$(id -g)" \
+    && test -w /app && mkdir node_modules && rmdir node_modules \
+    || { echo BROKER_WORKDIR_DENIED >&2; exit 1; }
+RUN test -w "$HOME" || { echo BROKER_HOME_DENIED >&2; exit 1; }
+RUN test -w /app \
+    && test -w "$HOME" \
+    && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org \
+    && { npm cache clean --force || { rc=$?; echo BROKER_CACHE_CLEAN_FAILED >&2; exit "$rc"; }; }
 COPY --chown=node:node src ./src
 
 # Distroless signs its images with keyless Cosign. The credential-free CI verifies

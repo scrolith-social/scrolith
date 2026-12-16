@@ -223,7 +223,8 @@ class ContainerOciTests(unittest.TestCase):
             ("failed to calculate checksum for private/path", "build_context", "build_context_input_missing"),
             ("failed to resolve source metadata for private/image", "base_image_resolution", "base_image_resolution_failed"),
             ("TLS handshake timeout for https://private.example/?token=secret", "network_or_registry", "build_network_request_failed"),
-            ("npm ERR! ERESOLVE private-package password=hunter2", "dependency_install", "locked_dependency_install_failed"),
+            ("npm ERR! ERESOLVE private-package password=hunter2", "dependency_install", "npm_eresolve"),
+            ("npm error unrecognized failure password=hunter2", "dependency_install", "locked_dependency_install_failed"),
             ("exporter failed writing /private/archive.tar", "image_export", "image_export_failed"),
             ('#7 [dependencies 3/4] RUN npm ci\\n#7 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1',
              "dockerfile_command", "dockerfile_operation_returned_nonzero"),
@@ -237,6 +238,48 @@ class ContainerOciTests(unittest.TestCase):
                 self.assertNotIn("DO-NOT-LEAK-THIS-SECRET", json.dumps(result))
                 self.assertNotIn("private.example", json.dumps(result))
                 self.assertNotIn("hunter2", json.dumps(result))
+
+    def test_npm_failure_codes_and_specific_causes_are_allowlisted(self):
+        cases = {
+            "npm error code " + code: "npm_" + code.lower()
+            for code in ("EACCES", "EPERM", "ENOSPC", "ENOMEM", "ERESOLVE", "EUSAGE",
+                         "EINTEGRITY", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN")
+        }
+        cases.update({
+            "npm error code EUSAGE\n#7 0.9 npm error npm ci can only install packages when package.json and package-lock.json are in sync": "npm_lockfile_incompatible",
+            "npm ERR! code CERT_HAS_EXPIRED": "npm_certificate_validation_failed",
+            "npm error code UNABLE_TO_VERIFY_LEAF_SIGNATURE": "npm_certificate_validation_failed",
+            "npm error code E503": "npm_registry_unavailable",
+            "npm ERR! code ENOTFOUND": "npm_registry_unavailable",
+            "npm error code EACCES\n#7 1.1 BROKER_CACHE_CLEAN_FAILED": "npm_cache_cleanup_failed",
+            "BROKER_WORKDIR_DENIED": "working_directory_permission_failed",
+            "BROKER_HOME_DENIED": "home_directory_permission_failed",
+        })
+        for message, code in cases.items():
+            with self.subTest(code=code):
+                log = ("#7 [dependencies 6/7] RUN npm ci && npm cache clean --force || echo BROKER_CACHE_CLEAN_FAILED\n"
+                       "#7 0.9 " + message + "\n#7 ERROR: /private/example ::error::private-test-payload")
+                result = BUILD_CLASSIFIER_MODULE.classify(log)
+                self.assertEqual(result["diagnosticCode"], code)
+                self.assertEqual((result["stage"], result["operation"]), ("dependencies", "RUN"))
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_unknown_payload_and_untrusted_version_suffix_cannot_enter_build_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log, version = root / "private", root / "version"
+            log.write_text("::warning:: BROKER_CACHE_CLEAN_FAILED /private/example\n"
+                           "payload=EACCES\n::set-output name=name::private-test-payload")
+            version.write_text("buildx v0.37.1-private-test-payload")
+            result = BUILD_CLASSIFIER_MODULE.classify_private_log(log, version, root / "output", 1, 7)
+            self.assertEqual(result["diagnosticCode"], "unclassified_build_failure")
+            self.assertEqual(result["toolVersion"], "unavailable")
+            line = BUILD_CLASSIFIER_MODULE.format_console_summary(result, "oci")
+            for text in ("::", "EACCES", "/private", "private-test-payload"):
+                self.assertNotIn(text, line)
+            with self.assertRaises(ValueError):
+                BUILD_CLASSIFIER_MODULE.format_console_summary(
+                    {**result, "diagnosticCode": "untrusted", "failureCategory": None, "safeExcerpt": None}, "oci")
 
     def test_build_failure_diagnostic_is_bounded_and_redacts_malicious_log_content(self):
         with tempfile.TemporaryDirectory() as directory:

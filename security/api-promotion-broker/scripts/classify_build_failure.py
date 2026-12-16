@@ -10,7 +10,21 @@ MAX_LOG_BYTES = 64 * 1024
 MAX_DURATION_SECONDS = 24 * 60 * 60
 
 # These fixed messages are the only diagnostic text allowed into retained evidence.
+# Match emitted sentinel lines only, never the Dockerfile command echoed by BuildKit.
+_OUTPUT = r"(?m)^(?:#[0-9]+ +[0-9.]+ +)?"
+_NPM = _OUTPUT + r"npm (?:error|ERR!) +(?:code +)?"
+_NPM_CODES = (
+    "EACCES", "EPERM", "ENOSPC", "ENOMEM", "ERESOLVE", "EUSAGE", "EINTEGRITY",
+    "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN",
+)
 DIAGNOSTICS = (
+    (re.compile(_OUTPUT + r"BROKER_WORKDIR_DENIED$"), "dependency_permissions", "working_directory_permission_failed", "The non-root dependency directory ownership or write probe failed."),
+    (re.compile(_OUTPUT + r"BROKER_HOME_DENIED$"), "dependency_permissions", "home_directory_permission_failed", "The dependency user's home directory was not writable."),
+    (re.compile(_OUTPUT + r"BROKER_CACHE_CLEAN_FAILED$"), "dependency_cache", "npm_cache_cleanup_failed", "npm cache cleanup failed after the locked installation."),
+    (re.compile(_NPM + r".*(?:can only install packages when .*in sync|can only install with an existing package-lock|Invalid: .*lock file|Missing: .*from lock file|unsupported lockfile version|ELOCKVERIFY|ELOCKFILE)", re.I), "dependency_install", "npm_lockfile_incompatible", "npm rejected the dependency lockfile."),
+    (re.compile(_NPM + r".*(?:CERT_[A-Z_]+|UNABLE_TO_(?:VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT(?:_LOCALLY)?)|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|self[- ]signed certificate|unable to verify the first certificate|certificate has expired)", re.I), "dependency_install", "npm_certificate_validation_failed", "npm reported a certificate validation failure."),
+    (re.compile(_NPM + r"(?:E(?:404|429|5[0-9]{2}|CONNREFUSED|NOTFOUND)|(?:404|429|5[0-9]{2}) )\b"), "dependency_install", "npm_registry_unavailable", "The npm registry or requested resource was unavailable."),
+    *((re.compile(_NPM + code + r"\b"), "dependency_install", "npm_" + code.lower(), "npm reported " + code + " during locked installation.") for code in _NPM_CODES),
     (re.compile(r"(?i)no space left on device|disk quota exceeded|insufficient storage"), "resource_exhaustion", "runner_storage_exhausted", "Buildx reported runner storage exhaustion."),
     (re.compile(r"(?i)out of memory|oomkilled|process was killed"), "resource_exhaustion", "runner_memory_exhausted", "Buildx reported a killed or out-of-memory build process."),
     (re.compile(r"(?i)failed to calculate checksum|failed to compute cache key|not found in build context"), "build_context", "build_context_input_missing", "Buildx could not resolve a declared build-context input."),
@@ -24,7 +38,7 @@ DIAGNOSTICS = (
 
 _STAGE_LINE = re.compile(r"^#(?P<id>\d+)\s+\[(?P<stage>[A-Za-z0-9_-]+)(?:\s+\d+/\d+)?\]\s+(?P<operation>RUN|COPY|ADD|FROM)\b", re.I)
 _STAGE_ERROR = re.compile(r"^#(?P<id>\d+)\s+ERROR\b", re.I)
-_VERSION = re.compile(r"\bv(?P<version>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b")
+_VERSION = re.compile(r"\bv(?P<version>[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?=\s|$)")
 
 
 def _stage_and_operation(text: str) -> tuple[str, str]:
@@ -72,7 +86,8 @@ def classify(text: str) -> dict[str, str]:
 
 def _read_version(path: Path) -> str:
     try:
-        value = path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as stream:
+            value = stream.read(4096).decode("utf-8", errors="replace")
     except OSError:
         return "unavailable"
     match = _VERSION.search(value[:4096])
@@ -149,6 +164,9 @@ def format_console_summary(result: dict[str, Any], phase: str) -> str:
         "diagnostic_unavailable",
         "The private Buildx diagnostic log was unavailable to the formatter.",
     )
+    diagnostic_by_code["unclassified_build_failure"] = (
+        "unknown", "No allowlisted Buildx diagnostic pattern matched.",
+    )
     category, excerpt = diagnostic_by_code.get(
         result.get("diagnosticCode"), (None, None)
     )
@@ -156,13 +174,13 @@ def format_console_summary(result: dict[str, Any], phase: str) -> str:
         raise ValueError("invalid diagnostic tool")
     if result.get("failureClass") != "buildx_nonzero_exit":
         raise ValueError("invalid build failure class")
-    if result.get("failureCategory") != category or result.get("safeExcerpt") != excerpt:
+    if category is None or result.get("failureCategory") != category or result.get("safeExcerpt") != excerpt:
         raise ValueError("diagnostic does not match the allowlist")
     if result.get("stage") not in {"dependencies", "runtime", "unknown"}:
         raise ValueError("invalid build stage")
     if result.get("operation") not in {"RUN", "COPY", "ADD", "FROM", "unknown"}:
         raise ValueError("invalid build operation")
-    if not re.fullmatch(r"(?:v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?|unavailable)", str(result.get("toolVersion"))):
+    if not re.fullmatch(r"(?:v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}|unavailable)", str(result.get("toolVersion"))):
         raise ValueError("invalid Buildx version")
 
     numeric_fields = ("exitCode", "durationSeconds", "logBytesExamined", "outputBytes")
@@ -215,6 +233,7 @@ def main() -> int:
     result = classify_private_log(
         args.log, args.version_file, args.output_path, args.exit_code, args.duration_seconds
     )
+    console = format_console_summary(result, args.prefix)
     args.output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
     values = (
@@ -237,7 +256,7 @@ def main() -> int:
     with args.summary_file.open("a", encoding="utf-8") as summary:
         for key, value in values:
             summary.write(f"{key}={value}\n")
-    print(format_console_summary(result, args.prefix), flush=True)
+    print(console, flush=True)
     return 0
 
 

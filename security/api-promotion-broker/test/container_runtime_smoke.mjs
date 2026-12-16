@@ -7,8 +7,14 @@ assert.equal(process.versions.node.split('.')[0], '26', 'Distroless runtime must
 assert.equal(process.getuid?.(), 65532, 'runtime must execute as the pinned non-root UID');
 assert.equal(process.getgid?.(), 65532, 'runtime must execute as the pinned non-root GID');
 accessSync('/etc/ssl/certs/ca-certificates.crt', constants.R_OK);
-assert.equal(existsSync('/usr/local/lib/node_modules/npm'), false, 'npm CLI tooling must not ship in runtime');
-assert.equal(existsSync('/usr/bin/npm'), false, 'npm executable must not ship in runtime');
+for (const prefix of ['/usr', '/usr/local', '/nodejs', '/app']) {
+  for (const tool of ['npm', 'npx', 'corepack', 'node-gyp', 'make', 'gcc', 'g++']) {
+    assert.equal(existsSync(prefix + '/bin/' + tool), false, 'build tool found in runtime');
+  }
+  for (const path of ['/lib/node_modules/npm', '/node_modules/npm']) {
+    assert.equal(existsSync(prefix + path), false, 'npm CLI tooling must not ship in runtime');
+  }
+}
 const requireFromApp = createRequire('/app/package.json');
 for (const name of [
   '@azure/data-tables',

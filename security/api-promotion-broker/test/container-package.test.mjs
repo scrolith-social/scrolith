@@ -38,6 +38,36 @@ test('production runtime uses pinned supported Node builder and signed minimal D
   assert.doesNotMatch(dockerfile, /(?:GITHUB_APP_PRIVATE_KEY|DATABASE_URL|AZURE_CLIENT_SECRET|BEGIN [A-Z ]+ PRIVATE KEY)/i);
 });
 
+test('dependency install requires node ownership, an actual non-root write probe and a writable home', async () => {
+  const dockerfile = (await read('security/api-promotion-broker/Dockerfile')).replace(/[ \t]*\\\r?\n\s*/g, ' ');
+  const [builder, runtime] = dockerfile.split(/^FROM .* AS runtime$/m);
+  const instructions = builder.split(/\r?\n/).filter(line => line && !line.startsWith('#'));
+  assert.deepEqual(instructions.slice(1, 5), [
+    'WORKDIR /app', 'COPY --chown=node:node package.json package-lock.json ./',
+    'RUN chown node:node /app', 'USER node',
+  ]);
+  assert.match(instructions[5], /^RUN test "\$\(id -un\)" = node && test "\$\(id -u\)" -ne 0 .*stat -c '%u:%g' \/app.*test -w \/app && mkdir node_modules && rmdir node_modules .*BROKER_WORKDIR_DENIED.*exit 1/);
+  assert.match(instructions[6], /^RUN test -w "\$HOME".*BROKER_HOME_DENIED.*exit 1/);
+  assert.match(instructions[7], /^RUN test -w \/app && test -w "\$HOME" && npm ci .*&& \{ npm cache clean --force .*BROKER_CACHE_CLEAN_FAILED.*exit "\$rc"/);
+  assert.equal(instructions[8], 'COPY --chown=node:node src ./src');
+  assert.equal((builder.match(/\bnpm ci\b/g) ?? []).length, 1);
+  assert.doesNotMatch(dockerfile, /chmod\s+777|strict-ssl=false|NODE_TLS_REJECT_UNAUTHORIZED/);
+  assert.deepEqual(runtime.match(/^USER .*$/gm), ['USER 65532:65532']);
+  assert.equal((runtime.match(/^COPY /gm) ?? []).length, 2);
+  assert.doesNotMatch(runtime, /^RUN /m);
+});
+
+test('the CI control probes only the uncorrected directory and cannot export an image', async () => {
+  const workflow = await read('.github/workflows/api-promotion-broker-container-validation.yml');
+  const probe = workflow.slice(workflow.indexOf('- name: Probe dependency'), workflow.indexOf('- name: Build source-bound'));
+  assert.ok(probe.includes("sed '/^RUN chown node:node \\/app$/,$d' Dockerfile"));
+  assert.match(probe, /USER node[\s\S]*fs\.mkdirSync\("\/app\/node_modules"\)[\s\S]*EACCES[\s\S]*statSync\("\/app"\)\.uid/);
+  assert.match(probe, /--network none --platform linux\/amd64[\s\S]*--output type=cacheonly/);
+  assert.doesNotMatch(probe, /npm ci|--push|--load|cat "\$probe"/);
+  assert.match(workflow, /exit "\$oci_rc"[\s\S]*dependency_after_chown=node_owner_nonroot_mkdir_passed[\s\S]*exit "\$runtime_rc"/);
+  assert.doesNotMatch(workflow, /continue-on-error:\s*true/);
+});
+
 test('locked production runtime dependencies do not require native add-ons or lifecycle scripts', async () => {
   const lock = JSON.parse(await read('security/api-promotion-broker/package-lock.json'));
   const nativeOrLifecycle = Object.entries(lock.packages ?? {}).filter(([name, entry]) =>
@@ -47,7 +77,7 @@ test('locked production runtime dependencies do not require native add-ons or li
 
 test('Docker archive smoke build and release OCI build are separate, deterministic, and parity-checked', async () => {
   const workflow = await read('.github/workflows/api-promotion-broker-container-validation.yml');
-  const dockerBuilds = workflow.match(/docker buildx build/g) ?? [];
+  const dockerBuilds = workflow.slice(workflow.indexOf('- name: Build source-bound')).match(/docker buildx build/g) ?? [];
   assert.equal(dockerBuilds.length, 2);
   assert.match(workflow, /type=oci,dest=\$OCI_ARCHIVE/);
   assert.match(workflow, /type=docker,dest=\$RUNTIME_ARCHIVE/);
@@ -70,6 +100,8 @@ test('runtime smoke validates the exact Node, CA, SDK, health routes, fail-close
   }
   assert.match(smoke, /process\.getuid\?\.\(\)/);
   assert.match(smoke, /process\.getgid\?\.\(\)/);
+  assert.match(smoke, /'npm', 'npx', 'corepack', 'node-gyp', 'make', 'gcc', 'g\+\+'/);
+  assert.match(smoke, /existsSync\(prefix \+ '\/bin\/' \+ tool\), false/);
   assert.match(smoke, /ca-certificates\.crt/);
   assert.match(smoke, /\/healthz/);
   assert.match(smoke, /\/readyz/);

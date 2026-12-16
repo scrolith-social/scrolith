@@ -52,7 +52,8 @@ test('the pinned Debian bookworm, Trixie builder, and Distroless bases are compa
 test('OCI release and Docker smoke archives are separate reproducible builds and verified for byte-level rootfs parity', async () => {
   const workflow = await read('.github/workflows/api-promotion-broker-container-validation.yml');
   const verifier = await read('security/api-promotion-broker/scripts/verify_container_oci.py');
-  assert.equal((workflow.match(/docker buildx build/g) ?? []).length, 2);
+  assert.equal((workflow.match(/docker buildx build/g) ?? []).length, 3);
+  assert.equal((workflow.match(/--output type=cacheonly/g) ?? []).length, 1);
   assert.ok(workflow.includes('source="https://github.com/scrolith-social/scrolith.git?ref=$SOURCE_SHA&checksum=$SOURCE_SHA&subdir=security/api-promotion-broker"'));
   assert.match(workflow, /SOURCE_DATE_EPOCH="\$\(git show -s --format=%ct "\$SOURCE_SHA"\)"/);
   assert.match(workflow, /--platform linux\/amd64/);
@@ -147,7 +148,7 @@ test('Buildx failures retain bounded redacted evidence while preserving the orig
   assert.match(buildStep, /--duration-seconds "\$runtime_duration" 2>\/dev\/null/);
   assert.doesNotMatch(buildStep, /> \/dev\/null 2>&1/);
   assert.match(classifier, /def format_console_summary\(/);
-  assert.match(classifier, /print\(format_console_summary\(result, args\.prefix\), flush=True\)/);
+  assert.match(classifier, /console = format_console_summary\(result, args\.prefix\)[\s\S]*?args\.output\.write_text[\s\S]*?print\(console, flush=True\)/);
   assert.match(classifier, /diagnostic_by_code/);
   assert.match(classifier, /rawLogIncluded/);
   assert.match(classifier, /MAX_LOG_BYTES = 64 \* 1024/);
