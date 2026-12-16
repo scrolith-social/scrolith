@@ -52,6 +52,10 @@ def validate(sbom_path: Path, identity_path: Path, expected_source: str,
             not isinstance(archive_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", archive_sha) or
             identity.get("platform") != "linux/amd64"):
         raise ValueError("verified OCI identity is incomplete")
+    component = metadata.get("component")
+    if (not isinstance(component, dict) or
+            component.get("name") != f"api-promotion-broker@{index_digest}"):
+        raise ValueError("CycloneDX runner metadata was not canonicalized to the OCI identity")
     if not re.fullmatch(r"\d+\.\d+\.\d+", scanner_version):
         raise ValueError("Trivy version is invalid")
 

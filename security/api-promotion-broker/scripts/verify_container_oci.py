@@ -45,6 +45,8 @@ def safe_failure_code(error: Exception) -> str:
         ("BuildKit predicate", "buildkit_predicate_invalid"),
         ("Buildx attestation", "buildx_attestation_invalid"),
         ("Unknown-platform", "unknown_platform_descriptor_invalid"),
+        ("Docker archive", "docker_runtime_archive_invalid"),
+        ("Loaded runtime image", "loaded_runtime_image_mismatch"),
         ("OCI archive member", "oci_archive_member_invalid"),
         ("OCI archive contains", "oci_archive_invalid"),
         ("OCI archive is missing", "oci_archive_member_missing"),
@@ -112,7 +114,7 @@ def _copy_archive(archive_path: Path, layout: Path) -> None:
                 raise ValueError("OCI archive exceeds member limit")
             name = member.name.rstrip("/")
             pure = PurePosixPath(name)
-            if pure.is_absolute() or not name or any(part in (".", "..") for part in pure.parts):
+            if not _safe_archive_member(name):
                 raise ValueError("OCI archive contains an unsafe path")
             allowed_dir = name in {"blobs", "blobs/sha256"} and member.isdir()
             allowed_file = name in {"oci-layout", "index.json"} or bool(BLOB_RE.fullmatch(name))
@@ -120,6 +122,8 @@ def _copy_archive(archive_path: Path, layout: Path) -> None:
                 raise ValueError("OCI archive contains an unexpected or duplicate entry")
             seen.add(name)
             if member.isdir():
+                if member.size != 0:
+                    raise ValueError("OCI archive directory has unexpected content")
                 (layout / Path(*pure.parts)).mkdir(parents=True, exist_ok=True)
                 continue
             if member.size < 0:
@@ -211,7 +215,8 @@ def _source_matches(config_source: dict[str, Any], source_sha: str) -> bool:
     return digest_binds_source
 
 
-def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str, layout: Path) -> dict[str, Any]:
+def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str, layout: Path,
+                       runtime_archive: Path | None = None, runtime_tag: str | None = None) -> dict[str, Any]:
     if not SHA_RE.fullmatch(source_sha):
         raise ValueError("source SHA must be a full lowercase Git commit")
     metadata = _read_json(metadata_path, "Buildx metadata")
@@ -224,6 +229,8 @@ def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str,
             canonical_identity.get("platform") != "linux/amd64"):
         raise ValueError("Buildx metadata does not identify an immutable OCI index")
 
+    if archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise ValueError("OCI archive exceeds compressed size limit")
     archive_hasher = hashlib.sha256()
     with archive_path.open("rb") as archive_stream:
         for chunk in iter(lambda: archive_stream.read(1024 * 1024), b""):
@@ -297,11 +304,30 @@ def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str,
     image_config = _json_bytes(_blob(layout, config_descriptor, "Image config"), "Image config")
     runtime_config = image_config.get("config")
     labels = runtime_config.get("Labels") if isinstance(runtime_config, dict) else None
+    rootfs = image_config.get("rootfs")
+    diff_ids = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    env = runtime_config.get("Env") if isinstance(runtime_config, dict) else None
+    ports = runtime_config.get("ExposedPorts") if isinstance(runtime_config, dict) else None
+    expected_entrypoint = ["/nodejs/bin/node"]
+    expected_cmd = ["src/runtime-composition.mjs"]
     if (image_config.get("os") != "linux" or image_config.get("architecture") != "amd64" or
-            not isinstance(runtime_config, dict) or runtime_config.get("User") != "node" or
+            not isinstance(runtime_config, dict) or runtime_config.get("User") != "65532:65532" or
+            runtime_config.get("WorkingDir") != "/app" or runtime_config.get("Entrypoint") != expected_entrypoint or runtime_config.get("Cmd") != expected_cmd or
+            not isinstance(env, list) or not {"NODE_ENV=production", "PORT=8080"}.issubset(set(env)) or
+            not isinstance(ports, dict) or "8080/tcp" not in ports or
+            not isinstance(rootfs, dict) or rootfs.get("type") != "layers" or
+            not isinstance(diff_ids, list) or len(diff_ids) != len(layers) or
+            any(not isinstance(item, str) or not DIGEST_RE.fullmatch(item) for item in diff_ids) or
             not isinstance(labels, dict) or labels.get("org.opencontainers.image.revision") != source_sha or
             labels.get("org.opencontainers.image.source") != "https://github.com/scrolith-social/scrolith"):
-        raise ValueError("Image config does not match the source, architecture, or non-root contract")
+        raise ValueError("Image config does not match the source, platform, Distroless runtime, or non-root contract")
+    if (runtime_archive is None) != (runtime_tag is None):
+        raise ValueError("Docker archive verification requires both archive and expected tag")
+    runtime_archive_sha = None
+    if runtime_archive is not None and runtime_tag is not None:
+        runtime_archive_sha = verify_docker_runtime_archive(
+            runtime_archive, runtime_tag, config_descriptor["digest"], diff_ids
+        )
 
     predicate_types: set[str] = set()
     for layer in attestation_manifest.get("layers", []):
@@ -322,6 +348,8 @@ def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str,
             run_details = predicate.get("runDetails")
             completion = run_details.get("metadata", {}).get("buildkit_completeness") if isinstance(run_details, dict) else None
             resolved_dependencies = completion.get("resolvedDependencies") if isinstance(completion, dict) else None
+            if resolved_dependencies is not True:
+                raise ValueError("BuildKit provenance does not attest resolved dependencies")
         elif predicate_type not in {SPDX}:
             raise ValueError("Buildx attestation lacks the required SPDX or SLSA predicate")
         predicate_types.add(predicate_type)
@@ -336,25 +364,166 @@ def verify_oci_archive(archive_path: Path, metadata_path: Path, source_sha: str,
         "platform": "linux/amd64",
         "platformManifestDigest": platform_digest,
         "imageConfigDigest": config_descriptor.get("digest"),
-        "runtimeUser": "node",
+        "runtimeUser": runtime_config["User"],
+        "runtimeEntrypoint": runtime_config["Entrypoint"],
+        "runtimeCmd": runtime_config["Cmd"],
+        "runtimeWorkingDirectory": runtime_config["WorkingDir"],
+        "runtimePorts": sorted(ports),
+        "runtimeEnvironment": ["NODE_ENV=production", "PORT=8080"],
+        "rootfsDiffIds": diff_ids,
+        "dockerRuntimeArchiveSha256": runtime_archive_sha,
         "ociArchiveSha256": archive_sha,
         "attestations": sorted(predicate_types),
         "buildkitResolvedDependencies": resolved_dependencies if isinstance(resolved_dependencies, bool) else None,
     }
 
 
+def _safe_archive_member(name: str) -> bool:
+    if (not isinstance(name, str) or not name or "\x00" in name or "\\" in name or
+            name.startswith("/") or re.match(r"^[A-Za-z]:", name)):
+        return False
+    parts = name.split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+
+def _read_tar_member(archive: tarfile.TarFile, member: tarfile.TarInfo, *, maximum: int) -> bytes:
+    if not member.isfile() or member.size < 0 or member.size > maximum:
+        raise ValueError("Docker archive contains an invalid file")
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise ValueError("Docker archive is missing a required file")
+    data = stream.read(maximum + 1)
+    if len(data) != member.size or len(data) > maximum:
+        raise ValueError("Docker archive file size is invalid")
+    return data
+
+
+def verify_docker_runtime_archive(archive_path: Path, expected_tag: str, expected_config_digest: str,
+                                 expected_diff_ids: list[str]) -> str:
+    if not DIGEST_RE.fullmatch(expected_config_digest) or not isinstance(expected_tag, str) or not expected_tag:
+        raise ValueError("Docker archive expected identity is invalid")
+    if archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise ValueError("Docker archive exceeds size limit")
+    archive_sha = hashlib.sha256()
+    with archive_path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            archive_sha.update(chunk)
+    with tarfile.open(archive_path, "r:*") as archive:
+        members: dict[str, tarfile.TarInfo] = {}
+        total = 0
+        for count, member in enumerate(archive, start=1):
+            name = member.name[:-1] if member.isdir() and member.name.endswith("/") else member.name
+            if count > MAX_MEMBERS or not _safe_archive_member(name):
+                raise ValueError("Docker archive contains an unsafe or excessive member")
+            if name in members:
+                raise ValueError("Docker archive contains a duplicate member")
+            if member.isdir():
+                if member.size != 0:
+                    raise ValueError("Docker archive directory has unexpected content")
+                members[name] = member
+                continue
+            if not member.isfile():
+                raise ValueError("Docker archive contains a non-regular member")
+            total += member.size
+            if total > MAX_ARCHIVE_BYTES:
+                raise ValueError("Docker archive exceeds uncompressed size limit")
+            members[name] = member
+        manifest_member = members.get("manifest.json")
+        if manifest_member is None:
+            raise ValueError("Docker archive manifest is missing")
+        manifest = json.loads(_read_tar_member(archive, manifest_member, maximum=MAX_JSON_BYTES))
+        if not isinstance(manifest, list) or len(manifest) != 1 or not isinstance(manifest[0], dict):
+            raise ValueError("Docker archive manifest is invalid")
+        entry = manifest[0]
+        if entry.get("RepoTags") != [expected_tag]:
+            raise ValueError("Docker archive tag does not match the verified source tag")
+        config_name = entry.get("Config")
+        if not isinstance(config_name, str) or not _safe_archive_member(config_name):
+            raise ValueError("Docker archive config path is invalid")
+        config_member = members.get(config_name)
+        if config_member is None:
+            raise ValueError("Docker archive config is missing")
+        config_bytes = _read_tar_member(archive, config_member, maximum=MAX_JSON_BYTES)
+        config_digest = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
+        if config_digest != expected_config_digest:
+            raise ValueError("Docker archive config differs from the OCI archive")
+        config = json.loads(config_bytes)
+        rootfs = config.get("rootfs") if isinstance(config, dict) else None
+        diff_ids = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+        if diff_ids != expected_diff_ids:
+            raise ValueError("Docker archive rootfs differs from the OCI archive")
+        layer_names = entry.get("Layers")
+        if not isinstance(layer_names, list) or len(layer_names) != len(expected_diff_ids):
+            raise ValueError("Docker archive layer count differs from the OCI archive")
+        for name, expected in zip(layer_names, expected_diff_ids, strict=True):
+            if not isinstance(name, str) or not _safe_archive_member(name) or name not in members:
+                raise ValueError("Docker archive layer path is invalid")
+            digest = hashlib.sha256()
+            with archive.extractfile(members[name]) as layer_stream:
+                for chunk in iter(lambda: layer_stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if "sha256:" + digest.hexdigest() != expected:
+                raise ValueError("Docker archive layer differs from the OCI rootfs")
+    return archive_sha.hexdigest()
+
+
+def verify_loaded_runtime_image(inspect_path: Path, identity_path: Path) -> dict[str, Any]:
+    identity = _read_json(identity_path, "Verified OCI image identity")
+    inspect_data = _read_json(inspect_path, "Loaded Docker image inspection")
+    if isinstance(inspect_data, list):
+        if len(inspect_data) != 1:
+            raise ValueError("Loaded runtime image inspection has an unexpected image count")
+        inspect_data = inspect_data[0]
+    if not isinstance(inspect_data, dict):
+        raise ValueError("Loaded runtime image inspection is invalid")
+    config = inspect_data.get("Config")
+    rootfs = inspect_data.get("RootFS")
+    if (inspect_data.get("Id") != identity.get("imageConfigDigest") or
+            inspect_data.get("Os") != "linux" or inspect_data.get("Architecture") != "amd64" or
+            not isinstance(config, dict) or config.get("User") != identity.get("runtimeUser") or
+            config.get("Entrypoint") != identity.get("runtimeEntrypoint") or config.get("Cmd") != identity.get("runtimeCmd") or
+            config.get("WorkingDir") != identity.get("runtimeWorkingDirectory") or
+            not isinstance(config.get("Env"), list) or
+            not {"NODE_ENV=production", "PORT=8080"}.issubset(set(config["Env"])) or
+            not isinstance(rootfs, dict) or rootfs.get("Layers") != identity.get("rootfsDiffIds")):
+        raise ValueError("Loaded runtime image differs from verified OCI identity")
+    ports = config.get("ExposedPorts")
+    if not isinstance(ports, dict) or not {"8080/tcp"}.issubset(ports):
+        raise ValueError("Loaded runtime image ports differ from verified OCI identity")
+    return {
+        "loadedImageConfigDigest": inspect_data["Id"],
+        "platform": "linux/amd64",
+        "runtimeUser": config["User"],
+        "runtimeCmd": config["Cmd"],
+        "entrypointVerified": True,
+        "rootfsLayersVerified": len(rootfs["Layers"]),
+    }
+
+
 def main() -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "--verify-loaded-image":
+        try:
+            result = verify_loaded_runtime_image(Path(sys.argv[2]), Path(sys.argv[3]))
+            print("Loaded runtime image matches OCI config, default command, non-root user, and rootfs layers")
+            print(json.dumps(result, sort_keys=True))
+        except Exception as error:
+            print(f"OCI verification failed: {safe_failure_code(error)}")
+            raise SystemExit(1) from None
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
     parser.add_argument("metadata", type=Path)
     parser.add_argument("source_sha")
     parser.add_argument("layout", type=Path)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--runtime-archive", type=Path, required=True)
+    parser.add_argument("--runtime-tag", required=True)
     args = parser.parse_args()
     try:
-        result = verify_oci_archive(args.archive, args.metadata, args.source_sha, args.layout)
+        result = verify_oci_archive(args.archive, args.metadata, args.source_sha, args.layout,
+                                    args.runtime_archive, args.runtime_tag)
         args.evidence.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-        print("OCI identity, provenance, SBOM, platform, and runtime-user checks passed")
+        print("OCI identity, source, platform, non-root runtime, provenance, SBOM, and Docker archive parity checks passed")
     except Exception as error:
         print(f"OCI verification failed: {safe_failure_code(error)}")
         raise SystemExit(1) from None

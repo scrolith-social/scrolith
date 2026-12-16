@@ -1,6 +1,18 @@
-# Docker Hub's official Node 26.15.0 Bookworm slim linux/amd64 manifest is
-# pinned by digest. The release build must target linux/amd64.
-FROM node:26.15.0-bookworm-slim@sha256:da84d761a68a1237f1305159c7230fb84b9b8f9c1ad14b59be8042c853902a40
+# The official Node distribution is used only to resolve the locked, platform-independent
+# production dependencies. The final image contains only the supported Distroless
+# Node 26 runtime, application source, and production node_modules.
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS dependencies
+
+WORKDIR /app
+COPY --chown=node:node package.json package-lock.json ./
+USER node
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org \
+    && npm cache clean --force
+COPY --chown=node:node src ./src
+
+# Distroless signs its images with keyless Cosign. The credential-free CI verifies
+# this exact digest before building. Preserve its Node entrypoint; supply only CMD.
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9 AS runtime
 
 ARG VCS_REF
 LABEL org.opencontainers.image.source="https://github.com/scrolith-social/scrolith" \
@@ -10,14 +22,9 @@ ENV NODE_ENV=production \
     PORT=8080
 
 WORKDIR /app
-COPY --chown=node:node package.json package-lock.json ./
-RUN chown node:node /app
+COPY --from=dependencies --chown=65532:65532 /app/node_modules ./node_modules
+COPY --from=dependencies --chown=65532:65532 /app/src ./src
 
-USER node
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org \
-    && npm cache clean --force
-
-COPY --chown=node:node src ./src
-
+USER 65532:65532
 EXPOSE 8080
-ENTRYPOINT ["node", "src/runtime-composition.mjs"]
+CMD ["src/runtime-composition.mjs"]

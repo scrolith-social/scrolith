@@ -38,7 +38,15 @@ SBOM_MODULE = importlib.util.module_from_spec(SBOM_SPEC)
 sys.modules[SBOM_SPEC.name] = SBOM_MODULE
 SBOM_SPEC.loader.exec_module(SBOM_MODULE)
 
+SANITIZER_SCRIPT = Path(__file__).parents[1] / "scripts" / "sanitize_cyclonedx.py"
+SANITIZER_SPEC = importlib.util.spec_from_file_location("sanitize_cyclonedx", SANITIZER_SCRIPT)
+assert SANITIZER_SPEC and SANITIZER_SPEC.loader
+SANITIZER_MODULE = importlib.util.module_from_spec(SANITIZER_SPEC)
+sys.modules[SANITIZER_SPEC.name] = SANITIZER_MODULE
+SANITIZER_SPEC.loader.exec_module(SANITIZER_MODULE)
+
 SOURCE = "1234567890abcdef1234567890abcdef12345678"
+IMAGE_TAG = f"api-promotion-broker:source-{SOURCE}"
 
 
 def digest(data: bytes) -> str:
@@ -56,18 +64,34 @@ def add_blob(blobs: dict[str, bytes], data: bytes) -> dict:
 
 
 def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = SOURCE,
-                  label_sha: str = SOURCE, user: str = "node", include_spdx: bool = True,
-                  unsafe_path: bool = False) -> str:
+                  label_sha: str = SOURCE, user: str = "65532:65532", include_spdx: bool = True,
+                  unsafe_path: bool = False, runtime_archive_path: Path | None = None) -> str:
     blobs: dict[str, bytes] = {}
+    layer_stream = BytesIO()
+    with tarfile.open(fileobj=layer_stream, mode="w") as rootfs_layer:
+        file_data = b"synthetic broker runtime file"
+        info = tarfile.TarInfo("synthetic.txt")
+        info.size = len(file_data)
+        rootfs_layer.addfile(info, BytesIO(file_data))
+    layer_data = layer_stream.getvalue()
+    layer_diff_id = digest(layer_data)
     image_config = json_bytes({
         "architecture": "amd64", "os": "linux",
-        "config": {"User": user, "Labels": {
-            "org.opencontainers.image.source": "https://github.com/scrolith-social/scrolith",
-            "org.opencontainers.image.revision": label_sha,
-        }},
+        "config": {
+            "User": user,
+            "Labels": {
+                "org.opencontainers.image.source": "https://github.com/scrolith-social/scrolith",
+                "org.opencontainers.image.revision": label_sha,
+            },
+            "WorkingDir": "/app",
+            "Entrypoint": ["/nodejs/bin/node"],
+            "Cmd": ["src/runtime-composition.mjs"],
+            "Env": ["NODE_ENV=production", "PORT=8080"],
+            "ExposedPorts": {"8080/tcp": {}},
+        },
+        "rootfs": {"type": "layers", "diff_ids": [layer_diff_id]},
     })
     config_descriptor = add_blob(blobs, image_config)
-    layer_data = b"synthetic-rootfs-layer"
     layer_descriptor = add_blob(blobs, layer_data)
     image_manifest = json_bytes({
         "schemaVersion": 2, "mediaType": MODULE.OCI_MANIFEST,
@@ -88,12 +112,11 @@ def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = 
     provenance = json_bytes({"_type": "https://in-toto.io/Statement/v1", "predicateType": MODULE.PROVENANCE,
         "subject": [{"name": "broker", "digest": {"sha256": image_descriptor["digest"].removeprefix("sha256:")}}],
         "predicate": {"buildDefinition": {"externalParameters": {"configSource": {
-            "uri": f"https://github.com/scrolith-social/scrolith.git?ref={source_sha}&checksum={source_sha}",
+            "uri": f"https://github.com/scrolith-social/scrolith.git?ref={source_sha}&checksum={source_sha}&subdir=security/api-promotion-broker",
             "digest": {"gitCommit": source_sha}}}}, "runDetails": {"metadata": {"buildkit_completeness": {"resolvedDependencies": True}}}}})
     predicate_layers.append({"mediaType": "application/vnd.in-toto+json", **add_blob(blobs, provenance),
         "annotations": {"in-toto.io/predicate-type": MODULE.PROVENANCE}})
-    empty_config = json_bytes({})
-    empty_config_descriptor = add_blob(blobs, empty_config)
+    empty_config_descriptor = add_blob(blobs, json_bytes({}))
     attestation = json_bytes({
         "schemaVersion": 2, "mediaType": MODULE.OCI_MANIFEST,
         "artifactType": MODULE.ATTESTATION,
@@ -129,8 +152,22 @@ def build_fixture(archive_path: Path, metadata_path: Path, *, source_sha: str = 
             archive.addfile(info, BytesIO(content))
     metadata_path.write_text(json.dumps({"containerimage.digest": root_digest,
         "containerimage.descriptor": {"mediaType": MODULE.OCI_INDEX, "digest": root_digest, "size": len(root_index)}}))
+    if runtime_archive_path is not None:
+        runtime_manifest = json_bytes([{
+            "Config": config_descriptor["digest"].removeprefix("sha256:") + ".json",
+            "RepoTags": [IMAGE_TAG],
+            "Layers": ["layer/layer.tar"],
+        }])
+        with tarfile.open(runtime_archive_path, "w") as archive:
+            for name, content in {
+                "manifest.json": runtime_manifest,
+                config_descriptor["digest"].removeprefix("sha256:") + ".json": image_config,
+                "layer/layer.tar": layer_data,
+            }.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                archive.addfile(info, BytesIO(content))
     return root_digest
-
 
 class ContainerOciTests(unittest.TestCase):
     def test_trivy_failure_classifier_emits_only_fixed_categories(self):
@@ -180,7 +217,7 @@ class ContainerOciTests(unittest.TestCase):
             identity = root / "identity.json"
             sbom.write_text(json.dumps({
                 "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-                "metadata": {"timestamp": "2026-12-16T00:00:00Z"},
+                "metadata": {"timestamp": "2026-12-16T00:00:00Z", "component": {"type": "container", "name": "api-promotion-broker@sha256:" + "a" * 64}},
                 "components": [{"type": "library", "name": "synthetic", "version": "1.0.0"}],
                 "dependencies": [{"ref": "synthetic@1.0.0", "dependsOn": []}],
             }), encoding="utf-8")
@@ -226,17 +263,23 @@ class ContainerOciTests(unittest.TestCase):
         self.assertEqual(MODULE.safe_failure_code(unknown), "unclassified_valueerror")
         self.assertNotIn("DO-NOT-LEAK-THIS-SECRET", MODULE.safe_failure_code(unknown))
 
-    def test_valid_oci_digest_source_nonroot_platform_sbom_and_provenance_are_bound(self):
+    def test_valid_oci_and_docker_runtime_archives_are_source_and_rootfs_bound(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive, metadata = root / "image.oci.tar", root / "metadata.json"
-            build_fixture(archive, metadata)
-            evidence = MODULE.verify_oci_archive(archive, metadata, SOURCE, root / "layout")
+            runtime_archive = root / "image.runtime.docker.tar"
+            build_fixture(archive, metadata, runtime_archive_path=runtime_archive)
+            evidence = MODULE.verify_oci_archive(
+                archive, metadata, SOURCE, root / "layout", runtime_archive, IMAGE_TAG
+            )
             self.assertEqual(evidence["sourceCommit"], SOURCE)
             self.assertEqual(evidence["platform"], "linux/amd64")
-            self.assertEqual(evidence["runtimeUser"], "node")
+            self.assertEqual(evidence["runtimeUser"], "65532:65532")
+            self.assertEqual(evidence["runtimeEntrypoint"], ["/nodejs/bin/node"])
+            self.assertEqual(evidence["runtimeCmd"], ["src/runtime-composition.mjs"])
             self.assertEqual(evidence["attestations"], [MODULE.PROVENANCE, MODULE.SPDX])
             self.assertRegex(evidence["ociArchiveSha256"], r"^[a-f0-9]{64}$")
+            self.assertRegex(evidence["dockerRuntimeArchiveSha256"], r"^[a-f0-9]{64}$")
 
     def test_wrong_provenance_source_fails(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -356,7 +399,7 @@ class ContainerOciTests(unittest.TestCase):
                 "platformManifestDigest": "sha256:" + "b" * 64,
                 "ociArchiveSha256": "c" * 64,
             }))
-            with self.assertRaisesRegex(ValueError, "does not match the source"):
+            with self.assertRaisesRegex(ValueError, "does not match source"):
                 SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 0, identity)
 
     def test_trivy_summary_rejects_missing_or_empty_scan_results(self):
@@ -376,6 +419,79 @@ class ContainerOciTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "schema or result set"):
                     SUMMARY_MODULE.summarize(report, SOURCE, "0.77.0", 0, identity)
 
+
+    def test_docker_runtime_archive_rejects_tampered_layer_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            runtime_archive = root / "image.runtime.docker.tar"
+            build_fixture(archive, metadata, runtime_archive_path=runtime_archive)
+            tampered = root / "tampered.runtime.docker.tar"
+            with tarfile.open(runtime_archive, "r") as original, tarfile.open(tampered, "w") as output:
+                for member in original.getmembers():
+                    source = original.extractfile(member)
+                    data = source.read() if source is not None else b""
+                    if member.name == "layer/layer.tar":
+                        data += b"tampered"
+                    copied = tarfile.TarInfo(member.name)
+                    copied.size = len(data)
+                    output.addfile(copied, BytesIO(data))
+            with self.assertRaisesRegex(ValueError, "layer differs"):
+                MODULE.verify_oci_archive(
+                    archive, metadata, SOURCE, root / "layout", tampered, IMAGE_TAG
+                )
+
+    def test_loaded_image_inspection_requires_the_exact_nonroot_runtime_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, metadata = root / "image.oci.tar", root / "metadata.json"
+            runtime_archive = root / "image.runtime.docker.tar"
+            build_fixture(archive, metadata, runtime_archive_path=runtime_archive)
+            identity = MODULE.verify_oci_archive(
+                archive, metadata, SOURCE, root / "layout", runtime_archive, IMAGE_TAG
+            )
+            identity_path, inspect_path = root / "identity.json", root / "inspect.json"
+            identity_path.write_text(json.dumps(identity), encoding="utf-8")
+            inspect = {
+                "Id": identity["imageConfigDigest"], "Os": "linux", "Architecture": "amd64",
+                "Config": {
+                    "User": "65532:65532", "Entrypoint": ["/nodejs/bin/node"],
+                    "Cmd": ["src/runtime-composition.mjs"], "WorkingDir": "/app",
+                    "Env": ["NODE_ENV=production", "PORT=8080"], "ExposedPorts": {"8080/tcp": {}},
+                },
+                "RootFS": {"Layers": identity["rootfsDiffIds"]},
+            }
+            inspect_path.write_text(json.dumps(inspect), encoding="utf-8")
+            result = MODULE.verify_loaded_runtime_image(inspect_path, identity_path)
+            self.assertEqual(result["runtimeUser"], "65532:65532")
+            inspect["Config"]["User"] = "0"
+            inspect_path.write_text(json.dumps(inspect), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "differs from verified OCI identity"):
+                MODULE.verify_loaded_runtime_image(inspect_path, identity_path)
+
+    def test_cyclonedx_runner_path_is_normalized_only_for_image_identity_and_rejected_elsewhere(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            document_path, identity_path, output_path = root / "raw.cdx.json", root / "identity.json", root / "safe.cdx.json"
+            original = {
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "metadata": {"component": {"type": "container", "name": "/home/runner/work/_temp/broker-layout"}},
+                "components": [{"type": "library", "name": "synthetic", "version": "1.0.0"}],
+                "dependencies": [{"ref": "synthetic@1.0.0", "dependsOn": []}],
+            }
+            identity = {"ociIndexDigest": "sha256:" + "a" * 64}
+            document_path.write_text(json.dumps(original), encoding="utf-8")
+            identity_path.write_text(json.dumps(identity), encoding="utf-8")
+            result = SANITIZER_MODULE.sanitize(document_path, identity_path, output_path)
+            safe = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(result["metadataComponent"], "api-promotion-broker@" + identity["ociIndexDigest"])
+            self.assertEqual(safe["components"], original["components"])
+            self.assertEqual(safe["dependencies"], original["dependencies"])
+            self.assertEqual(safe["metadata"]["component"]["name"], result["metadataComponent"])
+            original["components"][0]["name"] = "/home/runner/work/leak/path"
+            document_path.write_text(json.dumps(original), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unnormalized runner path"):
+                SANITIZER_MODULE.sanitize(document_path, identity_path, output_path)
 
 if __name__ == "__main__":
     unittest.main()

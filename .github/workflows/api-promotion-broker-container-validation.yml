@@ -23,6 +23,9 @@ jobs:
       TRIVY_CHECKSUMS_SHA256: 8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a
       SOURCE_SHA: ${{ inputs.source_sha }}
       IMAGE_TAG: api-promotion-broker:source-${{ inputs.source_sha }}
+      ORIGINAL_BOOKWORM_IMAGE: node:26.15.0-bookworm-slim@sha256:da84d761a68a1237f1305159c7230fb84b9b8f9c1ad14b59be8042c853902a40
+      TRIXIE_BUILDER_IMAGE: node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+      DISTROLESS_RUNTIME_IMAGE: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
     steps:
       - name: Validate source SHA and initialize ephemeral paths
         id: paths
@@ -33,10 +36,11 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           evidence_dir="$RUNNER_TEMP/api-promotion-broker-evidence"
           oci_archive="$RUNNER_TEMP/api-promotion-broker.oci.tar"
+          runtime_archive="$RUNNER_TEMP/api-promotion-broker-runtime.docker.tar"
           oci_layout="$RUNNER_TEMP/api-promotion-broker-oci-layout"
           trivy_cache="$RUNNER_TEMP/api-promotion-broker-trivy-cache"
-          printf 'evidence_dir=%s\noci_archive=%s\noci_layout=%s\ntrivy_cache=%s\n' \
-            "$evidence_dir" "$oci_archive" "$oci_layout" "$trivy_cache" >> "$GITHUB_OUTPUT"
+          printf 'evidence_dir=%s\noci_archive=%s\nruntime_archive=%s\noci_layout=%s\ntrivy_cache=%s\n' \
+            "$evidence_dir" "$oci_archive" "$runtime_archive" "$oci_layout" "$trivy_cache" >> "$GITHUB_OUTPUT"
           mkdir -m 700 -p "$evidence_dir" "$trivy_cache"
           printf 'source_commit=%s\n' "$SOURCE_SHA" > "$evidence_dir/source.txt"
 
@@ -69,41 +73,70 @@ jobs:
           docker buildx version | awk 'NR == 1 {print "buildx=" $0}' > "$EVIDENCE_DIR/buildx-version.txt"
           docker buildx inspect --bootstrap | awk '/^(Name|Driver|BuildKit version|Platforms):/ {print}' > "$EVIDENCE_DIR/builder.txt"
 
-      - name: Build exact PR source as OCI archive with BuildKit provenance and SBOM
+      - name: Build source-bound OCI release archive and separate Docker runtime-smoke archive
         id: build
         env:
           EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
           OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          RUNTIME_ARCHIVE: ${{ steps.paths.outputs.runtime_archive }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          source="https://github.com/scrolith-social/scrolith.git?ref=${SOURCE_SHA}&checksum=${SOURCE_SHA}&subdir=security/api-promotion-broker"
+          source="https://github.com/scrolith-social/scrolith.git?ref=$SOURCE_SHA&checksum=$SOURCE_SHA&subdir=security/api-promotion-broker"
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
+          [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]
+          printf 'source_date_epoch=%s\n' "$SOURCE_DATE_EPOCH" > "$EVIDENCE_DIR/build-summary.txt"
+
           set +e
           docker buildx build \
             --pull --no-cache \
             --platform linux/amd64 \
             --provenance=mode=max \
             --sbom=true \
-            --build-arg "VCS_REF=${SOURCE_SHA}" \
+            --build-arg "VCS_REF=$SOURCE_SHA" \
+            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
             --metadata-file "$EVIDENCE_DIR/build-metadata.json" \
             --tag "$IMAGE_TAG" \
-            --output "type=oci,dest=$OCI_ARCHIVE" \
+            --output "type=oci,dest=$OCI_ARCHIVE,rewrite-timestamp=true" \
             --file Dockerfile \
-            "$source" > "$RUNNER_TEMP/broker-build-private.log" 2>&1
-          build_rc=$?
+            "$source" > "$RUNNER_TEMP/broker-oci-build-private.log" 2>&1
+          oci_rc=$?
           set -e
-          if [[ "$build_rc" -ne 0 ]]; then
-            printf 'build_status=failed\nbuild_failure_class=buildx_nonzero_exit\nbuild_exit_code=%s\n' "$build_rc" > "$EVIDENCE_DIR/build-summary.txt"
-            exit "$build_rc"
+          if [[ "$oci_rc" -ne 0 ]]; then
+            printf 'oci_build_status=failed\noci_build_failure_class=buildx_nonzero_exit\noci_build_exit_code=%s\n' "$oci_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+            printf 'OCI archive build failed; category=buildx_nonzero_exit; exit_code=%s\n' "$oci_rc"
+            exit "$oci_rc"
           fi
-          printf 'build_status=success\nbuild_exit_code=0\n' > "$EVIDENCE_DIR/build-summary.txt"
+          printf 'oci_build_status=success\noci_build_exit_code=0\n' >> "$EVIDENCE_DIR/build-summary.txt"
 
-      - name: Verify OCI digest, platform, non-root config, source revision, SBOM, and provenance
+          set +e
+          docker buildx build \
+            --pull --no-cache \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            --build-arg "VCS_REF=$SOURCE_SHA" \
+            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
+            --metadata-file "$EVIDENCE_DIR/runtime-build-metadata.json" \
+            --tag "$IMAGE_TAG" \
+            --output "type=docker,dest=$RUNTIME_ARCHIVE,rewrite-timestamp=true" \
+            --file Dockerfile \
+            "$source" > "$RUNNER_TEMP/broker-runtime-build-private.log" 2>&1
+          runtime_rc=$?
+          set -e
+          if [[ "$runtime_rc" -ne 0 ]]; then
+            printf 'runtime_archive_status=failed\nruntime_archive_failure_class=buildx_nonzero_exit\nruntime_archive_exit_code=%s\n' "$runtime_rc" >> "$EVIDENCE_DIR/build-summary.txt"
+            printf 'Docker runtime archive build failed; category=buildx_nonzero_exit; exit_code=%s\n' "$runtime_rc"
+            exit "$runtime_rc"
+          fi
+          printf 'runtime_archive_status=success\nruntime_archive_exit_code=0\n' >> "$EVIDENCE_DIR/build-summary.txt"
+      - name: Verify OCI and Docker archive identity, provenance, SBOM, and non-root config
         id: identity
         env:
           EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
           OCI_ARCHIVE: ${{ steps.paths.outputs.oci_archive }}
+          RUNTIME_ARCHIVE: ${{ steps.paths.outputs.runtime_archive }}
           OCI_LAYOUT: ${{ steps.paths.outputs.oci_layout }}
         shell: bash
         run: |
@@ -113,6 +146,7 @@ jobs:
           python3 security/api-promotion-broker/scripts/verify_container_oci.py \
             "$OCI_ARCHIVE" "$EVIDENCE_DIR/build-metadata.json" "$SOURCE_SHA" \
             "$OCI_LAYOUT" "$EVIDENCE_DIR/image-identity.json" \
+            --runtime-archive "$RUNTIME_ARCHIVE" --runtime-tag "$IMAGE_TAG" \
             > "$RUNNER_TEMP/oci-identity-private.log" 2>&1
           identity_rc=$?
           set -e
@@ -123,6 +157,35 @@ jobs:
             exit "$identity_rc"
           fi
           printf 'oci_identity=verified\n' >> "$EVIDENCE_DIR/build-summary.txt"
+
+      - name: Install pinned Cosign verifier
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      - name: Verify official Distroless runtime signature
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          set +e
+          cosign verify "$DISTROLESS_RUNTIME_IMAGE" \
+            --certificate-oidc-issuer https://accounts.google.com \
+            --certificate-identity keyless@distroless.iam.gserviceaccount.com \
+            > "$RUNNER_TEMP/distroless-cosign-private.log" 2>&1
+          verify_rc=$?
+          set -e
+          if [[ "$verify_rc" -ne 0 ]]; then
+            printf 'distroless_signature=failed\nverify_exit_code=%s\n' "$verify_rc" \
+              > "$EVIDENCE_DIR/distroless-signature-status.txt"
+            printf 'Official Distroless base signature verification failed; exit_code=%s\n' "$verify_rc"
+            exit "$verify_rc"
+          fi
+          printf 'distroless_signature=verified\nimage_reference=%s\nidentity=keyless@distroless.iam.gserviceaccount.com\nissuer=https://accounts.google.com\n' \
+            "$DISTROLESS_RUNTIME_IMAGE" > "$EVIDENCE_DIR/distroless-signature-status.txt"
+          printf 'Official Distroless runtime signature verified for the pinned digest.\n'
 
       - name: Install checksum-verified Trivy and refresh vulnerability data
         env:
@@ -163,7 +226,101 @@ jobs:
           destination.write_text(json.dumps(safe, indent=2) + "\n", encoding="utf-8")
           PY
 
+      - name: Compare exact pinned Debian and Distroless base images at all severities
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          TRIVY_CACHE: ${{ steps.paths.outputs.trivy_cache }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          trivy_bin="$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy"
+          scan_base() {
+            local label="$1"
+            local reference="$2"
+            local summary="$3"
+            local raw="$RUNNER_TEMP/base-$label-trivy-raw.json"
+            local private_log="$RUNNER_TEMP/base-$label-trivy-private.log"
+            local started=$SECONDS
+            local scan_rc=0
+            "$trivy_bin" image \
+              --config= --ignorefile= --secret-config= \
+              --image-src remote --cache-dir "$TRIVY_CACHE" \
+              --platform linux/amd64 --list-all-pkgs \
+              --scanners vuln,misconfig,secret \
+              --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+              --format json --output "$raw" --exit-code 0 "$reference" \
+              > "$private_log" 2>&1 || scan_rc=$?
+            local duration=$((SECONDS - started))
+            if [[ "$scan_rc" -ne 0 || ! -s "$raw" ]]; then
+              printf 'Base comparison failed; base=%s; exit_code=%s; duration_seconds=%s; report_present=%s\n' \
+                "$label" "$scan_rc" "$duration" "$([[ -s "$raw" ]] && printf true || printf false)"
+              return 1
+            fi
+            python3 security/api-promotion-broker/scripts/summarize_trivy.py \
+              --base-image "$raw" "$reference" "$TRIVY_VERSION" "$scan_rc" "$summary" \
+              > "$RUNNER_TEMP/base-$label-summary-private.log" 2>&1
+            printf 'base=%s\nexit_code=%s\nduration_seconds=%s\nreport_present=true\nsummary=%s\n' \
+              "$label" "$scan_rc" "$duration" "$(basename "$summary")" \
+              >> "$EVIDENCE_DIR/base-comparison-status.txt"
+          }
+          : > "$EVIDENCE_DIR/base-comparison-status.txt"
+          scan_base bookworm "$ORIGINAL_BOOKWORM_IMAGE" "$EVIDENCE_DIR/base-image-summary-bookworm.json"
+          scan_base trixie-builder "$TRIXIE_BUILDER_IMAGE" "$EVIDENCE_DIR/base-image-summary-trixie-builder.json"
+          scan_base distroless-runtime "$DISTROLESS_RUNTIME_IMAGE" "$EVIDENCE_DIR/base-image-summary-distroless.json"
+      - name: Load and smoke-test the exact verified Docker runtime archive without network access
+        id: runtime-smoke
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+          RUNTIME_ARCHIVE: ${{ steps.paths.outputs.runtime_archive }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          docker image load --input "$RUNTIME_ARCHIVE" --platform linux/amd64 \
+            > "$RUNNER_TEMP/runtime-docker-load-private.log" 2>&1
+          docker image inspect --format '{{json .}}' "$IMAGE_TAG" \
+            > "$RUNNER_TEMP/runtime-image-inspect-private.json"
+          python3 security/api-promotion-broker/scripts/verify_container_oci.py \
+            --verify-loaded-image "$RUNNER_TEMP/runtime-image-inspect-private.json" \
+            "$EVIDENCE_DIR/image-identity.json" \
+            > "$RUNNER_TEMP/runtime-image-verification-private.log" 2>&1
+          set +e
+          timeout --signal=KILL 15s docker run --rm --network none --read-only \
+            --cap-drop ALL --security-opt=no-new-privileges:true \
+            --pids-limit 64 --memory 384m --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+            "$IMAGE_TAG" > "$RUNNER_TEMP/default-startup-private.log" 2>&1
+          startup_rc=$?
+          set -e
+          if [[ "$startup_rc" -ne 1 ]] || ! grep -Fq 'broker_runtime_start_failed' "$RUNNER_TEMP/default-startup-private.log"; then
+            printf 'default_entrypoint_fail_closed=failed\nexit_code=%s\n' "$startup_rc" > "$EVIDENCE_DIR/runtime-smoke-status.txt"
+            printf 'Default entrypoint did not fail closed on absent runtime pins; exit_code=%s\n' "$startup_rc"
+            exit 1
+          fi
+          smoke_code="$(cat security/api-promotion-broker/test/container_runtime_smoke.mjs)"
+          set +e
+          timeout --signal=KILL 30s docker run --rm --network none --read-only \
+            --cap-drop ALL --security-opt=no-new-privileges:true \
+            --pids-limit 64 --memory 384m --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+            --entrypoint /nodejs/bin/node "$IMAGE_TAG" --input-type=module -e "$smoke_code" \
+            > "$RUNNER_TEMP/runtime-container-smoke-private.log" 2>&1
+          smoke_rc=$?
+          set -e
+          expected='runtime_smoke=passed; node=26.15.0; uid=65532; gid=65532; ca_bundle=readable; azure_sdk_imports=5; healthz=200; readyz=200; fail_closed_unready=503; unauthenticated=401; synthetic_authorized=202'
+          if [[ "$smoke_rc" -ne 0 ]] || ! grep -Fxq "$expected" "$RUNNER_TEMP/runtime-container-smoke-private.log"; then
+            printf 'runtime_container_smoke=failed\nexit_code=%s\n' "$smoke_rc" > "$EVIDENCE_DIR/runtime-smoke-status.txt"
+            printf 'Runtime container smoke failed; exit_code=%s\n' "$smoke_rc"
+            exit 1
+          fi
+          printf 'default_entrypoint_fail_closed=passed\nruntime_container_smoke=passed\noci_docker_archive_parity=passed\nnetwork=none\nroot_filesystem=read-only\nuser=65532:65532\n' \
+            > "$EVIDENCE_DIR/runtime-smoke-status.txt"
+          printf '%s\n' "$expected"
+
       - name: Scan the verified OCI layout extracted from the exact archive
+
+
         id: scan
         env:
           EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
@@ -179,7 +336,7 @@ jobs:
           "$trivy_bin" image \
             --config= --ignorefile= --secret-config= \
             --cache-dir "$TRIVY_CACHE" \
-            --input "$OCI_LAYOUT" --platform linux/amd64 \
+            --input "$OCI_LAYOUT" --platform linux/amd64 --list-all-pkgs \
             --scanners vuln,misconfig,secret \
             --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
             --format json --output "$RUNNER_TEMP/trivy-raw.json" --exit-code 1 \
@@ -218,6 +375,7 @@ jobs:
           exit "$scan_rc"
 
       - name: Generate CycloneDX SBOM from the verified OCI layout
+        id: sbom
         if: always() && steps.identity.outcome == 'success'
         env:
           EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
@@ -232,20 +390,20 @@ jobs:
           "$RUNNER_TEMP/trivy-$TRIVY_VERSION/trivy" image \
             --config= --ignorefile= --secret-config= \
             --cache-dir "$TRIVY_CACHE" --input "$OCI_LAYOUT" --platform linux/amd64 \
-            --scanners vuln --format cyclonedx --output "$EVIDENCE_DIR/image-sbom.cdx.json" \
+            --scanners vuln --format cyclonedx --output "$RUNNER_TEMP/image-sbom-raw.cdx.json" \
             > "$RUNNER_TEMP/trivy-sbom-private.log" 2>&1
           sbom_rc=$?
           set -e
           sbom_duration=$((SECONDS - sbom_started))
-          sbom_present=false
-          sbom_bytes=0
-          if [[ -s "$EVIDENCE_DIR/image-sbom.cdx.json" ]]; then
-            sbom_present=true
-            sbom_bytes="$(wc -c < "$EVIDENCE_DIR/image-sbom.cdx.json" | tr -d ' ')"
+          sbom_raw_present=false
+          sbom_raw_bytes=0
+          if [[ -s "$RUNNER_TEMP/image-sbom-raw.cdx.json" ]]; then
+            sbom_raw_present=true
+            sbom_raw_bytes="$(wc -c < "$RUNNER_TEMP/image-sbom-raw.cdx.json" | tr -d ' ')"
           fi
-          printf 'sbom_execution=completed\nsbom_tool=Trivy\nsbom_tool_version=%s\nsbom_exit_code=%s\nsbom_duration_seconds=%s\nsbom_report_present=%s\nsbom_report_bytes=%s\n' \
-            "$TRIVY_VERSION" "$sbom_rc" "$sbom_duration" "$sbom_present" "$sbom_bytes" > "$EVIDENCE_DIR/sbom-status.txt"
-          if [[ "$sbom_rc" -ne 0 || ! -s "$EVIDENCE_DIR/image-sbom.cdx.json" ]]; then
+          printf 'sbom_execution=completed\nsbom_tool=Trivy\nsbom_tool_version=%s\nsbom_exit_code=%s\nsbom_duration_seconds=%s\nsbom_raw_report_present=%s\nsbom_raw_report_bytes=%s\nsbom_report_present=false\nsbom_report_bytes=0\n' \
+            "$TRIVY_VERSION" "$sbom_rc" "$sbom_duration" "$sbom_raw_present" "$sbom_raw_bytes" > "$EVIDENCE_DIR/sbom-status.txt"
+          if [[ "$sbom_rc" -ne 0 || ! -s "$RUNNER_TEMP/image-sbom-raw.cdx.json" ]]; then
             diagnostic_rc=0
             python3 security/api-promotion-broker/scripts/classify_trivy_failure.py \
               "$RUNNER_TEMP/trivy-sbom-private.log" "$EVIDENCE_DIR/trivy-sbom-diagnostic.json" \
@@ -259,6 +417,18 @@ jobs:
               "$sbom_failure_class" >> "$EVIDENCE_DIR/sbom-status.txt"
             printf 'CycloneDX generation failed: class=%s; exit_code=%s; duration_seconds=%s\n' \
               "$sbom_failure_class" "$sbom_rc" "$sbom_duration"
+            exit 1
+          fi
+          set +e
+          python3 security/api-promotion-broker/scripts/sanitize_cyclonedx.py \
+            "$RUNNER_TEMP/image-sbom-raw.cdx.json" "$EVIDENCE_DIR/image-identity.json" \
+            "$EVIDENCE_DIR/image-sbom.cdx.json" \
+            > "$EVIDENCE_DIR/sbom-sanitization.json" 2> "$RUNNER_TEMP/cyclonedx-sanitization-private.log"
+          sanitize_rc=$?
+          set -e
+          if [[ "$sanitize_rc" -ne 0 || ! -s "$EVIDENCE_DIR/image-sbom.cdx.json" ]]; then
+            printf 'sbom_status=sanitization_failed\nsbom_sanitization_exit_code=%s\n' "$sanitize_rc" >> "$EVIDENCE_DIR/sbom-status.txt"
+            printf 'CycloneDX metadata normalization failed; exit_code=%s\n' "$sanitize_rc"
             exit 1
           fi
           validation_started=$SECONDS
@@ -277,8 +447,23 @@ jobs:
               "$validation_rc" "$validation_duration"
             exit 1
           fi
-          printf 'sbom_status=validated\nsbom_validation_exit_code=0\nsbom_validation_duration_seconds=%s\n' \
-            "$validation_duration" >> "$EVIDENCE_DIR/sbom-status.txt"
+          sbom_report_bytes="$(wc -c < "$EVIDENCE_DIR/image-sbom.cdx.json" | tr -d ' ')"
+          printf 'sbom_report_present=true\nsbom_report_bytes=%s\nsbom_status=validated\nsbom_validation_exit_code=0\nsbom_validation_duration_seconds=%s\n' \
+            "$sbom_report_bytes" "$validation_duration" >> "$EVIDENCE_DIR/sbom-status.txt"
+
+      - name: Checksum retained safe evidence
+        if: always() && steps.paths.outcome == 'success'
+        env:
+          EVIDENCE_DIR: ${{ steps.paths.outputs.evidence_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd "$EVIDENCE_DIR"
+            find . -type f ! -name evidence-sha256.txt -print0 |
+              sort -z |
+              xargs -0 -r sha256sum > evidence-sha256.txt
+          )
 
       - name: Upload safe build and scan evidence
         if: always()
@@ -290,7 +475,7 @@ jobs:
           retention-days: 14
 
       - name: Upload the exact OCI image only after a successful no-finding scan
-        if: success() && steps.scan.outcome == 'success'
+        if: success() && steps.identity.outcome == 'success' && steps.runtime-smoke.outcome == 'success' && steps.scan.outcome == 'success' && steps.sbom.outcome == 'success'
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.6.2
         with:
           name: api-promotion-broker-oci-${{ github.run_id }}-${{ github.run_attempt }}

@@ -1,25 +1,37 @@
 # API promotion broker container validation
 
-**Scope:** credential-free build and security validation for pull-request source. This procedure does not publish the image, authenticate to Azure or a registry, deploy a workload, or authorize cloud testing.
+**Scope:** credential-free build and security validation for pull-request source. This workflow does not publish an image, authenticate to Azure or a registry, deploy a workload, or authorize cloud testing.
 
 ## Source and build
 
-The offline PR workflow calls the reusable container-validation workflow only after its Node 24/26 checks pass. It passes the pull request's full head SHA. The reusable workflow checks out that exact SHA with credential persistence and submodules disabled, verifies the checked-out HEAD, then builds the public repository's same full SHA as a Git context with matching ref and checksum.
+The offline PR workflow calls the reusable container-validation workflow only after its Node 24/26 checks pass. It passes the pull request's full head SHA. The reusable workflow checks out that exact SHA with credential persistence and submodules disabled, verifies the checked-out HEAD, then uses the same full SHA as a checksum-bound BuildKit Git context.
 
-The broker image uses security/api-promotion-broker/Dockerfile, the repository's locked runtime dependencies, and the digest-pinned Node 26 Bookworm base. Buildx is pinned to v0.37.1 and emits a linux/amd64 OCI archive with max-level provenance and an SPDX SBOM. The verifier checks Buildx's OCI metadata, archive content digests, platform manifest, image source/revision labels, non-root user, and provenance/SBOM attestations bound to the platform manifest and exact source SHA. For SLSA `configSource`, the repository URI and source commit digest must match; optional `ref` or `checksum` query values, when present, must also match. This supports BuildKit's canonical URI form when the exact commit is recorded in the digest rather than repeated in the URI query.
+The release OCI archive is built for `linux/amd64` from `security/api-promotion-broker/Dockerfile`, the locked production dependencies, and immutable base references. Buildx v0.37.1 emits max-level provenance and an SPDX SBOM. A separate Docker archive is built from the same source and inputs only for isolated runtime smoke tests; it disables attestations because Docker archive output does not carry the release OCI attestations. The verifier requires byte-for-byte image-config and rootfs layer parity between the two archives. Only the OCI archive is eligible for the successful-scan artifact.
 
-No build argument contains a credential. The workflow has only contents: read; it does not request OIDC, secrets, registry login, or write permissions. It uses no local image load or registry push.
+The builder is the official Node 26.15.0 Trixie slim image pinned by digest. The runtime is Google Distroless Node 26 / Debian 13 `nonroot`, pinned by digest. The workflow verifies the Distroless keyless Cosign identity against the documented issuer and signer before building. The Node image is used only to run `npm ci`; it is not represented as Cosign-verified by this workflow.
 
-## Security scan and evidence handling
+The final Docker stage copies only production `node_modules` and application `src` into Distroless. It runs with UID/GID 65532, uses Distroless' Node entrypoint, exposes port 8080, and has no npm CLI, shell, package manager, or build-stage filesystem. The locked dependency tree is checked for native add-ons and install scripts. Container smoke checks load the Azure SDK modules, verify the CA bundle, start the broker HTTP server without network access, and exercise health, readiness, fail-closed, unauthenticated, and synthetic authorized paths.
 
-The workflow pins Trivy v0.77.0, verifies its official release checksum file against the checked-in SHA-256 pin, verifies the downloaded Linux binary against that file, and refreshes the vulnerability database for each run. Trivy scans the exact verified OCI archive (the same bytes whose index and platform manifest were checked) for vulnerabilities, misconfigurations, and secrets at UNKNOWN, LOW, MEDIUM, HIGH, and CRITICAL severities, with explicit empty configuration, ignore, and secret-config paths. The redacted scan summary records the verified OCI index digest, platform-manifest digest, archive SHA-256, and exact source SHA so the scan result is bound to the artifact identity.
+The workflow pins each action and tool version, uses only `contents: read`, and does not request OIDC, secrets, registry login, or write permissions. It does not use `--load` or push to a registry.
 
-Raw build logs, Trivy output, and the Trivy JSON report stay in the ephemeral runner's private temporary directory and are never uploaded. The retained 14-day evidence artifact contains source SHA, build/scan status, scanner and builder versions, image identity, and a sanitized finding summary. Secret match values and source code are not included. The OCI archive is a separate 14-day artifact and is uploaded only after the image identity checks and the unsuppressed scan both succeed with no findings. A missing report, nonzero scanner result, missing provenance/SBOM, or identity mismatch fails the job.
+## Base-image comparison and scan
 
-The expected OCI evidence distinguishes the OCI index digest, linux/amd64 platform-manifest digest, and archive SHA-256. These are build evidence only; they are not a registry digest and do not demonstrate publication.
+Before scanning the final image, CI scans the exact immutable Bookworm base from the failed baseline, the exact Trixie Node builder, and the pinned Distroless runtime. Each comparison uses the refreshed Trivy database, all three scanners, and all severities. These summaries are labeled comparison-only: a build-stage finding is not included in the final image scan, but remains relevant to the integrity of the ephemeral build environment.
 
-## Limits and later gates
+The release image scan runs Trivy against the verified extracted OCI layout corresponding to the immutable OCI archive. It covers vulnerabilities, misconfigurations, and secrets at UNKNOWN, LOW, MEDIUM, HIGH, and CRITICAL, with explicit empty configuration, ignore, and secret-config paths. There are no suppressions. CycloneDX is generated from the same layout, normalized only for the runner-specific metadata component name, and structurally bound to the verified source and image identity.
 
-Passing this workflow validates an image artifact and its scan for the exact PR head. It does not prove the broker's production Azure identity, Key Vault references, network path, target resource configuration, concurrency protection, or cloud behavior. Those remain subject to the ADR, security-owner decision, protected release review, and a separately authorized disposable cloud rehearsal.
+Raw build logs, Trivy output, and the raw Trivy JSON stay in the ephemeral runner's private temporary directory and are not uploaded. The retained 14-day evidence artifact contains source SHA, build/scan status, tool and builder versions, image identity, base-image comparison summaries, CycloneDX, and a sanitized finding report. Secret match values and raw source code are excluded. The OCI archive is a separate 14-day artifact and can be uploaded only after identity/parity/runtime checks, all-scope scan, CycloneDX generation, and SBOM validation succeed with zero findings. A scanner error, missing report, finding, provenance/SBOM issue, or identity mismatch keeps the OCI artifact blocked.
 
-The current local workstation Docker Engine did not respond during the initial offline check, so no local image build or image scan is claimed. The PR workflow is the proposed credential-free build-and-scan path. Until its exact-head run succeeds, the broker image remains unbuilt and unscanned. Production image publication, infrastructure provisioning, deployment, and use of the preserved production API image remain outside this workflow and unauthorized.
+Evidence distinguishes the OCI index digest, linux/amd64 platform-manifest digest, and OCI archive SHA-256. These are build artifacts, not registry digests and not proof of publication.
+
+## Remediation evidence
+
+The prior exact-head run is documented in [the container vulnerability remediation record](API-PROMOTION-BROKER-CONTAINER-REMEDIATION.md). It records the 301-finding baseline, the available affected-version evidence, and the limits of the retained scan regarding reachability and version ranges.
+
+The proposed runtime change replaces the old Debian 12 runtime with a digest-pinned Distroless Node 26 / Debian 13 image. It also removes npm CLI files structurally by using a multi-stage build. Whether these changes resolve the baseline findings is determined only by the fresh exact-head Trivy scan; no finding is considered resolved from the Dockerfile change alone.
+
+## Limits and release gates
+
+Passing the workflow validates only an image artifact and scan for the exact PR head. It does not establish production Azure identity, Key Vault references, network path, target resource configuration, concurrency protection, or cloud behavior. Those require the ADR, independent security decision, protected release review, and a separately authorized disposable-cloud rehearsal.
+
+No production image, Azure resource, database, identity, traffic, setting, or Scrolitha AI configuration is changed by this workflow.
