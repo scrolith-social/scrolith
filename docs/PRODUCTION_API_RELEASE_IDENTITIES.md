@@ -1,6 +1,6 @@
 # Production API publisher identity and release gates
 
-Status: **Publisher identity and repository Writer grant reported provisioned and independently verified; NO-GO for publication or deployment until all workflow preflights and approvals pass.** This record reflects owner-provided verification; this PR does not query or change Azure. It does not create or authorize a GitHub deployer identity. API deployment remains an operator-run manual action under a separately approved procedure until a constrained deployment broker is designed, tested, and reviewed.
+Status: **Publisher identity and repository Writer grant are owner-reported as provisioned and independently verified. A deployment-only direct OIDC workflow and a dedicated deployer template are proposed; deployment is NO-GO until the identity is provisioned and verified, the read-only database preflight is approved, and all runtime gates pass.** This source proposal does not query or change Azure. The deployer identity and assignment have not been provisioned or independently verified.
 
 The historical template is `infra/production-api-release-identities.bicep`, scoped to the existing `rg-scrolith-sea-prod` resource group. It references the existing ACR as an `existing` resource and does not create or update the registry or API app. It describes the publisher identity and assignment shape; the owner reports that the identity and grants have since been provisioned and independently verified. This source change only records the verified pins.
 
@@ -30,19 +30,25 @@ Owner-verified publisher identifiers recorded in the workflow:
 
 The workflow requires an exact-registry Reader assignment for its `az acr show` preflight and checks for it at release time; presence was not included in the supplied Writer-grant evidence. The registry must be in `AbacRepositoryPermissions` mode. The workflow must continue checking the exact registry resource ID, assignment principal/scope/role/condition, and source-pinned condition hash before registry authentication. Recheck the repository's current GitHub OIDC subject customization and production environment protection before a release dispatch. Preserve the required reviewer and main-only branch policy. Do not reuse the inspector, KYC, Scrolitha Core, or API deployer identity.
 
-## API deployment is deferred
+## API deployment identity proposal
 
-This template intentionally creates no API deployer identity, federated credential, custom role, or API-app role assignment. The existing workflow's three deployer pins remain `UNVERIFIED`; its deploy job must fail before Azure login while those pins are unverified. Do not configure `PRODUCTION_API_DEPLOYER_CLIENT_ID` or change those source pins as part of this proposal.
+`infra/production-api-deployer.bicep` proposes a dedicated user-assigned identity, production-environment federated credential, custom role, exact API-app assignment, and repository-conditioned ACR Reader. It has not been applied. Require a reviewed what-if and independent read-only verification before replacing any pins. The deployment-only workflow's three pins remain `UNVERIFIED`:
 
-Azure RBAC does not currently provide a property-level permission that limits `Microsoft.App/containerApps/write` to the image field. Granting that action directly to a GitHub identity would permit writes to other app properties at the selected resource scope. Until a constrained broker with a reviewed authorization boundary is available, an authorized operator must perform any API image deployment manually under a separately approved runbook. No operator credential or executable production command is specified here.
+- `EXPECTED_API_DEPLOYER_CLIENT_ID`
+- `EXPECTED_API_DEPLOYER_OBJECT_ID`
+- `EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID`
+
+Only after those values are verified may a separate reviewed change configure them and the protected environment's nonsecret `PRODUCTION_API_DEPLOYER_CLIENT_ID`. The environment also requires `PRODUCTION_API_DB_PREFLIGHT_SHA256` matching the separately reviewed read-only database report. Neither variable is configured by this PR.
+
+Azure RBAC does not provide a property-level permission that limits `Microsoft.App/containerApps/write` to the image field. The proposed exact-app role therefore permits writes to other properties of that app if misused. The owner-authorized design accepts this residual; the protected workflow constrains normal use to an image-only command but does not create an Azure field-level guarantee. The proposed deployer has no delete, role-assignment, or registry-write permission.
 
 ## GitHub production environment and fail-closed pins
 
-The protected GitHub `production` environment must contain this **nonsecret** client ID, matching the source pin:
+The protected GitHub `production` environment must contain this **nonsecret** client ID, matching the verified source pin:
 
 - `PRODUCTION_API_PUBLISHER_CLIENT_ID`
 
-Do not use repository-wide Azure variables as fallbacks. This PR does not inspect or change GitHub environment settings. Do not configure a deployer client ID. The workflow checks the protected variable against the pinned client before Azure login.
+Do not use repository-wide Azure variables as fallbacks. This PR does not inspect or change GitHub environment settings. The workflow checks protected environment variables against source pins before Azure login.
 
 The three publisher pins below record the owner-provided independent verification. The three deployer pins remain `UNVERIFIED` and block the automated deployment job before Azure login:
 
@@ -55,7 +61,7 @@ The three publisher pins below record the owner-provided independent verificatio
 | `EXPECTED_API_DEPLOYER_OBJECT_ID` | `UNVERIFIED` |
 | `EXPECTED_API_DEPLOYER_ROLE_DEFINITION_ID` | `UNVERIFIED` |
 
-The workflow also verifies the authenticated production principal and exact ACR role condition after OIDC login. Publishing remains opt-in and approval-gated; deployment remains blocked by the three unverified deployer pins. The historical template's outputs are not a substitute for the supplied independent verification.
+The publisher pins above are owner-reported as independently verified. The deployer pins remain unverified and block both deployment paths before Azure login. The historical publisher template's outputs are not a substitute for the supplied independent verification.
 
 ## Read-only verification after separately authorized provisioning
 

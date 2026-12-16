@@ -114,12 +114,14 @@ test('publisher permissions are registry-read plus repository-conditioned writer
   assert.match(identityTemplate, /resource apiPublisherRepositoryWriter[\s\S]*principalId: apiPublisherIdentity\.properties\.principalId/);
 });
 
-test('API deployment identity is deferred, manually operated, and fail-closed in the workflow', () => {
+test('legacy build-and-publish deployment remains fail-closed while the separate identity proposal is explicit', () => {
   assert.doesNotMatch(identityTemplate, /apiDeployer|deployer|Microsoft\.App\/containerApps|resource \w+ 'Microsoft\.Authorization\/roleDefinitions@/);
-  assert.match(identityRunbook, /creates no API deployer identity, federated credential, custom role, or API-app role assignment/);
-  assert.match(identityRunbook, /API deployment remains an operator-run manual action[\s\S]*constrained deployment broker/);
-  assert.match(identityRunbook, /Do not configure `PRODUCTION_API_DEPLOYER_CLIENT_ID`/);
-  assert.match(identityRunbook, /API deployment remains an operator-run manual action/);
+  assert.match(identityRunbook, /infra\/production-api-deployer\.bicep` proposes a dedicated/);
+  assert.match(identityRunbook, /has not been applied/);
+  assert.match(identityRunbook, /pins remain `UNVERIFIED`/);
+  assert.match(identityRunbook, /PRODUCTION_API_DEPLOYER_CLIENT_ID/);
+  assert.match(identityRunbook, /PRODUCTION_API_DB_PREFLIGHT_SHA256/);
+  assert.match(identityRunbook, /Azure RBAC does not provide a property-level permission/);
   const deployer = section('  deploy-production-api:');
   const gate = deployer.indexOf('Fail closed before Azure login unless the deploy identity is pinned');
   const login = deployer.indexOf('Authenticate deployment identity through protected production OIDC');

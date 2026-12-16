@@ -33,12 +33,11 @@ jobs:
     name: Build and validate frontend
     runs-on: ubuntu-latest
 
-    env:
-      BACKEND_URL: ${{ secrets.BACKEND_URL }}
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Use Node.js
         uses: actions/setup-node@v4
@@ -49,31 +48,11 @@ jobs:
         run: npm ci
 
       - name: Build frontend
-        shell: bash
         env:
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
-          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
         run: |
           set -euo pipefail
-
-          # Ordinary CI builds must not require a live production backend.
-          # Use a deliberately inert target when no backend URL is configured.
-          #
-          # An explicitly authorized production deployment must fail closed
-          # rather than produce a deployable build using the inert target.
-          if [ -z "$VITE_BACKEND_URL" ] && [ -z "$BACKEND_URL" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "${DEPLOY_PRODUCTION:-false}" = "true" ]; then
-              echo "::error::BACKEND_URL must be configured before an authorized production deployment."
-              exit 1
-            fi
-
-            export VITE_BACKEND_URL="https://backend.invalid"
-            export BACKEND_URL="https://backend.invalid"
-          else
-            export VITE_BACKEND_URL="${VITE_BACKEND_URL:-$BACKEND_URL}"
-            export BACKEND_URL="${BACKEND_URL:-$VITE_BACKEND_URL}"
-          fi
-
           npm run build
 
       - name: Upload build artifact
@@ -86,57 +65,65 @@ jobs:
       - name: Run frontend unit tests
         shell: bash
         env:
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
         run: |
           set -euo pipefail
-
-          export VITE_BACKEND_URL="${VITE_BACKEND_URL:-https://backend.invalid}"
-          export BACKEND_URL="${BACKEND_URL:-https://backend.invalid}"
 
           npm run test --if-present
 
-      - name: Validate requested E2E configuration
-        if: >-
-          ${{
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true
-          }}
+  e2e-production:
+    name: Run manually requested Cypress checks after production approval
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main' &&
+        inputs.run_e2e == true
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      - name: Install frontend dependencies without deployment secrets
+        run: npm ci
+
+      - name: Validate approved E2E target configuration
         shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
         run: |
           set -euo pipefail
-
           if [ -z "$BACKEND_URL" ]; then
-            echo "::error::BACKEND_URL must be configured when run_e2e=true."
+            echo "::error::BACKEND_URL must be configured before the approved E2E run."
             exit 1
           fi
 
-      - name: Run Cypress E2E
-        if: >-
-          ${{
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true &&
-            env.BACKEND_URL != ''
-          }}
+      - name: Run Cypress against the approved backend
         shell: bash
         env:
-          CYPRESS_apiUrl: ${{ env.BACKEND_URL }}
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          CYPRESS_apiUrl: ${{ secrets.BACKEND_URL }}
         run: |
           set -euo pipefail
-
           npx cypress run --config baseUrl="$BACKEND_URL"
 
       - name: Upload Cypress artifacts
-        if: >-
-          ${{
-            always() &&
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true &&
-            env.BACKEND_URL != ''
-          }}
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cypress-artifacts
+          name: cypress-artifacts-${{ github.run_id }}
           path: |
             cypress/videos
             cypress/screenshots
@@ -159,20 +146,34 @@ jobs:
     environment:
       name: production
 
-    env:
-      S3_BUCKET: ${{ secrets.S3_BUCKET }}
-      AWS_ACCESS_KEY_ID_VALUE: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY_VALUE: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION_VALUE: ${{ secrets.AWS_REGION }}
-      CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
-
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
       - name: Validate deployment configuration
         shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID_VALUE: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY_VALUE: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION_VALUE: ${{ secrets.AWS_REGION }}
         run: |
           set -euo pipefail
 
           missing=0
+
+          if [ -z "$BACKEND_URL" ]; then
+            echo "::error::BACKEND_URL is not configured in the protected production environment."
+            missing=1
+          fi
 
           if [ -z "$S3_BUCKET" ]; then
             echo "::error::S3_BUCKET is not configured."
@@ -200,21 +201,34 @@ jobs:
 
           echo "Production frontend deployment configuration is present."
 
-      - name: Download frontend build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist
+      - name: Install dependencies for approved production build
+        run: npm ci
+
+      - name: Build frontend after production approval
+        shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          VITE_BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          DEPLOY_PRODUCTION: 'true'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$DEPLOY_PRODUCTION" = true
+          test -n "$BACKEND_URL"
+          npm run build
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v2
         with:
-          aws-access-key-id: ${{ env.AWS_ACCESS_KEY_ID_VALUE }}
-          aws-secret-access-key: ${{ env.AWS_SECRET_ACCESS_KEY_VALUE }}
-          aws-region: ${{ env.AWS_REGION_VALUE }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
 
       - name: Sync frontend build to S3
         shell: bash
+        env:
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
         run: |
           set -euo pipefail
 
@@ -233,10 +247,16 @@ jobs:
             --acl public-read
 
       - name: Invalidate CloudFront cache
-        if: ${{ env.CLOUDFRONT_DISTRIBUTION_ID != '' }}
         shell: bash
+        env:
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
         run: |
           set -euo pipefail
+
+          if [ -z "$CLOUDFRONT_DISTRIBUTION_ID" ]; then
+            echo "CloudFront invalidation is not configured; skipping invalidation."
+            exit 0
+          fi
 
           aws cloudfront create-invalidation \
             --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
