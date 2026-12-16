@@ -18,7 +18,7 @@ test('production runtime uses pinned supported Node builder and signed minimal D
   assert.match(workflow, /cosign verify[\s\S]*certificate-oidc-issuer https:\/\/accounts\.google\.com[\s\S]*keyless@distroless\.iam\.gserviceaccount\.com/);
   assert.match(workflow, /881c63bd87e38389154debd8331404ce7ca8a3ab/);
   assert.match(workflow, /--build-arg "VCS_REF=\$SOURCE_SHA"/);
-  assert.match(workflow, /--build-arg "SOURCE_DATE_EPOCH=\$\{SOURCE_DATE_EPOCH\}"/);
+  assert.match(workflow, /--build-arg "SOURCE_DATE_EPOCH=\$SOURCE_DATE_EPOCH"/);
   assert.match(dockerfile, /npm ci --omit=dev --ignore-scripts --no-audit --no-fund --registry=https:\/\/registry\.npmjs\.org/);
   assert.match(dockerfile, /npm cache clean --force/);
   assert.match(dockerfile, /^USER 65532:65532$/m);
