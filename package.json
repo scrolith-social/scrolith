@@ -126,9 +126,15 @@
   },
   "overrides": {
     "body-parser": "^2.4.0",
+    "electron-updater": {
+      "semver": "7.8.6"
+    },
     "engine.io": "^6.6.13",
     "engine.io-client": "^6.6.9",
     "follow-redirects": "^1.16.2",
+    "jsonwebtoken": {
+      "semver": "7.8.6"
+    },
     "proxy-addr": "^2.0.8",
     "qs": "^6.16.1",
     "socket.io-adapter": "^2.5.9"
