@@ -7,14 +7,17 @@ on:
     paths:
       - .github/workflows/backend-api-production-release.yml
       - .github/workflows/backend-api-existing-image-promotion.yml
+      - .github/workflows/ci.yml
       - docs/BACKEND_API_EXISTING_IMAGE_PROMOTION.md
       - docs/BACKEND_API_PRODUCTION_RELEASE.md
       - docs/PRODUCTION_API_RELEASE_IDENTITIES.md
       - docs/adr/README.md
       - docs/adr/ADR-API-PROMOTION-001.md
       - infra/production-api-deployer.bicep
+      - infra/production-api-deployer-resource-group.bicep
       - infra/production-api-release-identities.bicep
       - scripts/backend-api-existing-image-promotion.test.mjs
+      - scripts/ci-workflow-secret-boundary.test.mjs
       - scripts/backend-api-production-release-workflow.test.mjs
       - scripts/backend-api-production-release-promotion.test.mjs
       - scripts/backend_api_oci_metadata.py
@@ -109,6 +112,9 @@ jobs:
 
       - name: Check existing-image promotion workflow contract
         run: node --test --test-reporter=spec scripts/backend-api-existing-image-promotion.test.mjs
+
+      - name: Check generic CI secret boundary and protected production build
+        run: node --test --test-reporter=spec scripts/ci-workflow-secret-boundary.test.mjs
 
       - name: Check production release contract against backend/main source
         env:

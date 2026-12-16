@@ -12,15 +12,8 @@ param apiContainerAppName string = 'ca-scrolith-api-sea-prod'
 @allowed(['scrolithprodsea2026'])
 param productionRegistryName string = 'scrolithprodsea2026'
 
-var githubIssuer = 'https://token.actions.githubusercontent.com'
-var githubAudience = 'api://AzureADTokenExchange'
-var productionSubject = 'repo:scrolith-social@343295105/scrolith@1154699949:environment:production'
-var identityName = 'id-scrolith-api-deployer-sea-prod'
-var federatedCredentialName = 'github-api-deployer-production'
 var roleName = 'Scrolith Production API Image Deployer'
 var roleDefinitionGuid = guid(subscription().id, roleName)
-var acrRepository = 'scrolith-backend-runtime'
-var acrRepositoryReaderRoleGuid = 'b93aa761-3e63-49ed-ac28-beffa264f7ac'
 
 // Only two explicit control-plane operations are granted. Azure does not expose
 // a field-level action for Container App image updates, so containerApps/write
@@ -47,80 +40,23 @@ resource apiDeployerRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = 
   }
 }
 
-resource productionResourceGroup 'Microsoft.Resources/resourceGroups@2022-09-01' existing = {
-  name: productionResourceGroupName
-}
-
-resource apiDeployerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
-  scope: productionResourceGroup
-  name: identityName
-  location: productionResourceGroup.location
-}
-
-resource apiDeployerFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
-  parent: apiDeployerIdentity
-  name: federatedCredentialName
-  properties: {
-    issuer: githubIssuer
-    subject: productionSubject
-    audiences: [githubAudience]
+// The identity and its resource-scoped assignments belong to the existing
+// production resource group. A module is required because the custom role
+// definition above is subscription-scoped while the identity is RG-scoped.
+module deployerResources 'production-api-deployer-resource-group.bicep' = {
+  name: 'scrolithApiDeployerResources'
+  scope: resourceGroup(productionResourceGroupName)
+  params: {
+    apiContainerAppName: apiContainerAppName
+    productionRegistryName: productionRegistryName
+    apiDeployerRoleDefinitionId: apiDeployerRole.id
   }
 }
 
-resource productionApi 'Microsoft.App/containerApps@2024-03-01' existing = {
-  scope: productionResourceGroup
-  name: apiContainerAppName
-}
-
-resource apiImageDeploymentAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: productionApi
-  name: guid(productionApi.id, apiDeployerIdentity.id, apiDeployerRole.id)
-  properties: {
-    roleDefinitionId: apiDeployerRole.id
-    principalId: apiDeployerIdentity.properties.principalId
-    principalType: 'ServicePrincipal'
-    description: 'Exact API resource assignment for the Scrolith image-only release workflow.'
-  }
-}
-
-resource productionRegistry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
-  scope: productionResourceGroup
-  name: productionRegistryName
-}
-
-// Direct ACR OAuth exchange uses the Entra token and the registry's data plane;
-// no control-plane Reader or registry-wide data permission is required.
-var repositoryReaderCondition = '''
-(
-  (
-    !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/read'})
-    AND
-    !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/read'})
-  )
-  OR
-  (
-    @Request[Microsoft.ContainerRegistry/registries/repositories:name] StringEqualsIgnoreCase 'scrolith-backend-runtime'
-  )
-)
-'''
-
-resource apiImageRepositoryReaderAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: productionRegistry
-  name: guid(productionRegistry.id, apiDeployerIdentity.id, acrRepositoryReaderRoleGuid, acrRepository)
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrRepositoryReaderRoleGuid)
-    principalId: apiDeployerIdentity.properties.principalId
-    principalType: 'ServicePrincipal'
-    description: 'Read the published Scrolith backend runtime image for verification and deployment only.'
-    condition: repositoryReaderCondition
-    conditionVersion: '2.0'
-  }
-}
-
-output deployerClientId string = apiDeployerIdentity.properties.clientId
-output deployerPrincipalId string = apiDeployerIdentity.properties.principalId
+output deployerClientId string = deployerResources.outputs.deployerClientId
+output deployerPrincipalId string = deployerResources.outputs.deployerPrincipalId
 output deployerRoleDefinitionId string = apiDeployerRole.id
-output apiRoleAssignmentId string = apiImageDeploymentAssignment.id
-output acrReaderRoleAssignmentId string = apiImageRepositoryReaderAssignment.id
-output productionFederatedSubject string = productionSubject
-output repositoryReaderCondition string = repositoryReaderCondition
+output apiRoleAssignmentId string = deployerResources.outputs.apiRoleAssignmentId
+output acrReaderRoleAssignmentId string = deployerResources.outputs.acrReaderRoleAssignmentId
+output productionFederatedSubject string = deployerResources.outputs.productionFederatedSubject
+output repositoryReaderCondition string = deployerResources.outputs.repositoryReaderCondition
