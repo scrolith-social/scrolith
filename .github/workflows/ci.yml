@@ -144,6 +144,26 @@ jobs:
             cypress/report
           if-no-files-found: ignore
 
+  root-dependency-security-contract:
+    name: Verify root dependency security contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate scoped production semver overrides
+        run: node --test scripts/root-production-semver-overrides.test.mjs
+
   deploy:
     name: Deploy frontend to production (manual authorization required)
     needs: build
