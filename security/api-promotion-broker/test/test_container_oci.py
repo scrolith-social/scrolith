@@ -244,13 +244,13 @@ class ContainerOciTests(unittest.TestCase):
             log = root / "private-buildx.log"
             version = root / "buildx-version.txt"
             output = root / "partial.oci.tar"
-            version.write_text("buildx=github.com/docker/buildx v0.37.1\\n", encoding="utf-8")
+            version.write_text("buildx=github.com/docker/buildx v0.37.1\n", encoding="utf-8")
             output.write_bytes(b"partial archive")
-            hostile = "Bearer SECRET_TOKEN private-runner.example /home/runner/private password=hunter2\\n"
+            hostile = "Bearer SECRET_TOKEN private-runner.example /home/runner/private password=hunter2\n"
             log.write_text(
                 hostile * 3000
-                + '#12 [dependencies 2/4] RUN npm ci\\n'
-                + '#12 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1\\n',
+                + '#12 [dependencies 2/4] RUN npm ci\n'
+                + '#12 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1\n',
                 encoding="utf-8",
             )
 
