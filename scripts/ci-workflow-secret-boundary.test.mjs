@@ -27,6 +27,7 @@ test('pull request build and tests receive only the inert backend URL', () => {
   assert.match(build, /BACKEND_URL:\s*https:\/\/backend\.invalid/);
   assert.match(build, /npm ci/);
   assert.match(build, /npm run build/);
+  assert.match(build, /uses:\s*actions\/checkout@[^\n]+[\s\S]*?persist-credentials: false/);
   assert.doesNotMatch(build, /Cypress|run_e2e/);
   assert.match(workflow, /pull_request:\s*\n\s+branches: \[ main, master \]/);
   assert.doesNotMatch(workflow, /pull_request_target:/);
