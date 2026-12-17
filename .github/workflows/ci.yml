@@ -192,7 +192,7 @@ jobs:
           }
 
       - name: Enforce complete dependency audit gate
-        run: npm audit --audit-level=moderate --registry=https://registry.npmjs.org/
+        run: npm audit --audit-level=low --registry=https://registry.npmjs.org/
 
       - name: Validate desktop dependency and permission contracts
         run: node --test scripts/desktop-security-contract.test.mjs scripts/generate-desktop-icon.test.cjs

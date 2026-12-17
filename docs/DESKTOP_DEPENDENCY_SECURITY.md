@@ -21,7 +21,7 @@ web security. The minimal preload uses only Electron's supported bridge and
 
 The Windows-hosted, read-only-permission CI job installs the locked dependency
 tree, records `npm explain` paths, runs the full dependency audit at the
-moderate-or-higher gate, verifies the Electron binary, and builds unsigned
+low-or-higher gate, verifies the Electron binary, and builds unsigned
 NSIS and portable packages with `--publish never`. It verifies that both
 executables exist locally; it does not upload them or invoke the release
 workflow. Signing and publishing secrets are not referenced by the job.
@@ -43,6 +43,17 @@ verification. The Cypress and production deployment jobs were skipped. This
 is credential-free packaging validation, not signing, publication, or a
 production release. The configured audit threshold does not make claims about
 findings below that threshold.
+
+After that run, a refreshed audit identified the Low-severity
+`minimatch` 11.0.8 advisory GHSA-3924-r96c-gp9w (CVE-2026-141514). The
+packaging-only overrides now resolve affected `minimatch` 11.x consumers to
+11.0.13 while retaining `filelist`'s compatible 5.1.9 copy. The lockfile uses
+the npmjs registry URL and integrity for 11.0.13. The full audit gate is
+therefore tightened to `--audit-level=low`. On the amended worktree,
+`npm audit --audit-level=low` and
+`npm audit --omit=dev --audit-level=low` each reported zero findings; fresh
+exact-head CI is required to validate the clean install and Windows package
+build after this amendment.
 
 The local workstation still lacks enough free space for a clean full install
 and Windows package build. The focused icon/dependency/favicons tests passed

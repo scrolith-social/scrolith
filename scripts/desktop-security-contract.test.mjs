@@ -47,18 +47,20 @@ test('tar remediation is scoped to Electron packaging consumers and resolves pat
 });
 
 test('Electron packaging transitive overrides resolve patched stable packages', () => {
-  assert.equal(packageJson.overrides['@electron/asar'], '4.3.4');
+  assert.equal(packageJson.overrides['@electron/asar']?.['.'], '4.3.4');
+  assert.equal(packageJson.overrides['@electron/asar']?.minimatch, '11.0.13');
   assert.equal(packageJson.overrides['@electron/universal'], '3.0.6');
-  assert.equal(packageJson.overrides['app-builder-lib']?.minimatch, '11.0.8');
+  assert.equal(packageJson.overrides.glob?.minimatch, '11.0.13');
+  assert.equal(packageJson.overrides['app-builder-lib']?.minimatch, '11.0.13');
   assert.equal(packageJson.overrides['app-builder-lib']?.semver, '7.8.6');
   assert.equal(packageJson.overrides['electron-winstaller']?.temp?.rimraf, '6.1.5');
   const asarEntries = lockEntries.filter(([path]) => path.endsWith('/node_modules/@electron/asar'));
   assert.ok(asarEntries.length >= 1);
   assert.ok(asarEntries.every(([, entry]) => entry.version === '4.3.4'));
   assert.equal(packageLock.packages['node_modules/@electron/universal']?.version, '3.0.6');
-  assert.equal(packageLock.packages['node_modules/minimatch']?.version, '11.0.8');
   assert.equal(packageLock.packages['node_modules/app-builder-lib/node_modules/semver']?.version, '7.8.6');
   assert.equal(packageLock.packages['node_modules/rimraf']?.version, '6.1.5');
+  assert.equal(packageLock.packages['node_modules/filelist/node_modules/minimatch']?.version, '5.1.9');
 
   for (const version of versionsFor('tar')) assert.equal(version, '8.1.9');
   for (const version of versionsFor('rimraf')) assert.equal(version, '6.1.5');
@@ -69,7 +71,7 @@ test('Electron packaging transitive overrides resolve patched stable packages', 
   for (const version of versionsFor('minimatch')) {
     const [major, minor, patch] = versionTuple(version);
     if (major >= 7) {
-      assert.ok(major > 11 || (major === 11 && (minor > 0 || (minor === 0 && patch >= 8))), `vulnerable minimatch version ${version}`);
+      assert.ok(major > 11 || (major === 11 && (minor > 0 || (minor === 0 && patch >= 10))), `vulnerable minimatch version ${version}`);
     }
   }
   for (const version of versionsFor('semver')) {
@@ -100,7 +102,7 @@ test('PR CI validates unsigned Windows packaging without release credentials or 
   assert.match(job, /node-version:\s*'22'/);
   assert.match(job, /npm ci --no-audit --no-fund/);
   assert.match(job, /npm explain \$package/);
-  assert.match(job, /npm audit --audit-level=moderate/);
+  assert.match(job, /npm audit --audit-level=low/);
   assert.match(job, /\$electronOutput/);
   assert.match(job, /Select-Object -Last 1/);
   assert.match(job, /v45\.8\.0/);
