@@ -42,11 +42,13 @@ const acceptanceStages = new Set([
   'initial-form-start', 'initial-form-slot', 'select-clean-file', 'wait-clean-upload',
   'initial-form-auth-redirect', 'initial-form-login-form', 'initial-form-update-action',
   'initial-form-start-missing', 'initial-form-start-disabled',
+  'initial-form-kyc-retry', 'initial-form-kyc-action-missing', 'initial-form-kyc-view-missing',
   'initial-follow-onboarding-language', 'initial-follow-onboarding-follow',
   'initial-follow-onboarding-continue', 'reloaded-form-follow-onboarding-required',
   'initial-form-auth-state', 'reloaded-form-auth-state',
   'reloaded-form-auth-redirect', 'reloaded-form-login-form', 'reloaded-form-update-action',
   'reloaded-form-start-missing', 'reloaded-form-start-disabled',
+  'reloaded-form-kyc-retry', 'reloaded-form-kyc-action-missing', 'reloaded-form-kyc-view-missing',
   'select-retry-file', 'wait-retry-upload', 'select-eicar-file', 'wait-eicar-upload',
   'select-outage-file', 'wait-outage-upload', 'select-recovery-file', 'wait-recovery-upload',
   'wait-clean-saved-label', 'reload-kyc-page', 'reloaded-form-route',
@@ -64,7 +66,7 @@ export function isKnownAcceptanceStage(name) {
   return typeof name === 'string' && acceptanceStages.has(name);
 }
 
-export function summarizeBrowserContext(pathname, authState, followRequired, kycStatusMounted, retryActionVisible) {
+export function summarizeBrowserContext(pathname, authState, followRequired, kycStatusMounted, retryActionVisible, kycHeadingMounted = false) {
   const route = pathname === '/auth/follow-onboarding' ? 'follow-onboarding'
     : pathname === '/auth/login' ? 'login'
       : pathname === '/auth/signup' ? 'signup'
@@ -78,6 +80,7 @@ export function summarizeBrowserContext(pathname, authState, followRequired, kyc
     authState: auth,
     followOnboardingRequired: onboarding,
     kycStatusMounted: kycStatusMounted === true,
+    kycHeadingMounted: kycHeadingMounted === true,
     retryActionVisible: retryActionVisible === true
   };
 }

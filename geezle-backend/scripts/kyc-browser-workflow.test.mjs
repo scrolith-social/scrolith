@@ -35,6 +35,9 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.doesNotMatch(harness, /waitForAuthenticatedRouteState\(prefix \+ '-form'\)/);
   assert.match(harness, /data-auth-state/);
   assert.match(harness, /signup_session_authenticated/);
+  assert.match(harness, /const action = page\.getByRole\('button', \{ name: \/\^\(Start Verification\|Update Information\)\$\/ \}\)\.first\(\)/);
+  assert.match(harness, /action\.waitFor\(\{ state: 'visible', timeout: 45000 \}\)/);
+  assert.match(harness, /captureKycPageContext = async \(\) =>/);
   assert.match(harness, /getByTestId\('language-multi-select'\)/);
   assert.match(harness, /getByRole\('button', \{ name: \/\^Follow \/ \}\)/);
   assert.match(harness, /getByRole\('button', \{ name: 'Continue to feed' \}\)/);

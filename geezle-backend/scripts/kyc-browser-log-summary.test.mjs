@@ -86,12 +86,12 @@ test('acceptance failures expose only allowlisted check names, categories, and s
 test('browser failure context keeps only fixed route and state categories', () => {
   assert.deepEqual(summarizeBrowserContext('/auth/follow-onboarding', 'authenticated', 'true', false, false), {
     route: 'follow-onboarding', authState: 'authenticated', followOnboardingRequired: 'true',
-    kycStatusMounted: false, retryActionVisible: false
+    kycStatusMounted: false, kycHeadingMounted: false, retryActionVisible: false
   });
   const unsafe = summarizeBrowserContext('/private/user/123?token=secret', 'token=secret', '/private', true, true);
   assert.deepEqual(unsafe, {
     route: 'other', authState: 'unknown', followOnboardingRequired: 'unknown',
-    kycStatusMounted: true, retryActionVisible: true
+    kycStatusMounted: true, kycHeadingMounted: false, retryActionVisible: true
   });
   assert.doesNotMatch(JSON.stringify(unsafe), /secret|token|private|123/);
 });

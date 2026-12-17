@@ -80,6 +80,19 @@ const listBlobs = async () => {
   return names.sort();
 };
 const countDocs = async () => Number((await pg.query('SELECT count(*) AS n FROM "KYCDocument"')).rows[0].n);
+const captureKycPageContext = async () => {
+  const authMarker = page.getByTestId('scrolith-auth-state');
+  const authState = await authMarker.getAttribute('data-auth-state').catch(() => null);
+  const followRequired = await authMarker.getAttribute('data-follow-onboarding-required').catch(() => null);
+  return summarizeBrowserContext(
+    new URL(page.url()).pathname,
+    authState,
+    followRequired,
+    (await page.getByTestId('kyc-docs-status').count()) > 0,
+    (await page.getByRole('button', { name: /^Retry$/ }).count()) > 0,
+    (await page.getByRole('heading', { name: /KYC Verification/i }).count()) > 0
+  );
+};
 const completeFollowOnboarding = async () => {
   const languagePicker = page.getByTestId('language-multi-select');
   const languageSearch = languagePicker.getByRole('searchbox', { name: 'Languages I understand' });
@@ -154,33 +167,25 @@ const openForm = async (prefix) => {
     setStage(stage);
     throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
   }
-  const startButton = page.getByRole('button', { name: 'Start Verification' });
-  if (!(await startButton.isVisible().catch(() => false))) {
-    const authMarker = page.getByTestId('scrolith-auth-state');
-    const authState = await authMarker.getAttribute('data-auth-state').catch(() => null);
-    const followRequired = await authMarker.getAttribute('data-follow-onboarding-required').catch(() => null);
-    failureContext = summarizeBrowserContext(
-      new URL(page.url()).pathname,
-      authState,
-      followRequired,
-      (await page.getByTestId('kyc-docs-status').count()) > 0,
-      (await page.getByRole('button', { name: /retry/i }).count()) > 0
-    );
-    const updateButton = page.getByRole('button', { name: 'Update Information' });
-    const loginForm = page.locator('input[type="password"]');
-    const stage = await updateButton.isVisible().catch(() => false)
-      ? prefix + '-update-action'
-      : (await loginForm.count()) > 0 ? prefix + '-login-form' : prefix + '-start-missing';
+  const action = page.getByRole('button', { name: /^(Start Verification|Update Information)$/ }).first();
+  try {
+    await action.waitFor({ state: 'visible', timeout: 45000 });
+  } catch {
+    failureContext = await captureKycPageContext();
+    const retryVisible = await page.getByRole('button', { name: /^Retry$/ }).isVisible().catch(() => false);
+    const headingVisible = await page.getByRole('heading', { name: /KYC Verification/i }).isVisible().catch(() => false);
+    const stage = retryVisible ? prefix + '-kyc-retry'
+      : headingVisible ? prefix + '-kyc-action-missing' : prefix + '-kyc-view-missing';
     setStage(stage);
     throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
   }
-  if (!(await startButton.isEnabled())) {
+  if (!(await action.isEnabled())) {
     const stage = prefix + '-start-disabled';
     setStage(stage);
     throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
   }
   setStage(prefix + '-start');
-  await startButton.click({ timeout: 15000 });
+  await action.click({ timeout: 15000 });
   setStage(prefix + '-slot');
   await page.getByTestId('kyc-doc-slot-passport').waitFor({ state: 'visible', timeout: 30000 });
 };
