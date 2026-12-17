@@ -128,7 +128,7 @@ jobs:
           node geezle-backend/scripts/kyc-browser-setup.mjs
           (cd geezle-backend && node dist/server.js) > "$RUNNER_TEMP/kyc-api-private.log" 2>&1 &
           api_pid=$!
-          (cd geezle && VITE_BACKEND_URL=http://127.0.0.1:5000 VITE_API_URL=http://127.0.0.1:5000/api VITE_SCROLITH_ENV=ci npx vite --host 127.0.0.1 --strictPort) > "$RUNNER_TEMP/kyc-web-private.log" 2>&1 &
+          (cd geezle && env -i PATH="$PATH" HOME="$HOME" CI=true VITE_BACKEND_URL=http://127.0.0.1:5000 VITE_API_URL=http://127.0.0.1:5000/api VITE_SCROLITH_ENV=ci npx vite --host 127.0.0.1 --strictPort) > "$RUNNER_TEMP/kyc-web-private.log" 2>&1 &
           web_pid=$!
           for service in api frontend; do
             if [[ "$service" == api ]]; then url=http://127.0.0.1:5000/api/readyz; logfile="$RUNNER_TEMP/kyc-api-private.log"; else url=http://127.0.0.1:3000/; logfile="$RUNNER_TEMP/kyc-web-private.log"; fi

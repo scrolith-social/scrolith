@@ -10,7 +10,8 @@ test('acceptance uses guarded loopback services and a real test server without a
   assert.match(workflow, /KYC_CLAMAV_FAIL_OPEN: 'false'/);
   assert.match(workflow, /CLAMAV_MODE: tcp/);
   assert.match(workflow, /CERT_BASE_URL: http:\/\/127\.0\.0\.1:3000/);
-  assert.match(workflow, /npx vite --host 127\.0\.0\.1 --strictPort/);
+  assert.match(workflow, /env -i PATH="\$PATH" HOME="\$HOME" CI=true VITE_BACKEND_URL=http:\/\/127\.0\.0\.1:5000 VITE_API_URL=http:\/\/127\.0\.0\.1:5000\/api VITE_SCROLITH_ENV=ci npx vite --host 127\.0\.0\.1 --strictPort/);
+  assert.doesNotMatch(workflow, /env -i[^\n]*(?:GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|AZURE_CLIENT_ID|DATABASE_URL|JWT_SECRET)/);
   assert.doesNotMatch(workflow, /127\.0\.0\.1:5173/);
   assert.match(workflow, /127\.0\.0\.1:3310:3310/);
   assert.match(workflow, /AZURE_STORAGE_CONNECTION_STRING: UseDevelopmentStorage=true/);
