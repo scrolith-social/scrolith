@@ -9,10 +9,10 @@ ARG ZLIB_RUNTIME_VERSION=1.4-r0
 RUN set -eux; \
     openssl_version='3.5.10-r0'; \
     package_repository='https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64'; \
-    busybox_version='1.37.0-r32'; \
-    busybox_sha512='4879e4e5da49448fb75283dbc78cae3b02457ed66d662c1be86da322f6059288496d0f7ee8f04b2c6cea2a821e7cbd2f748c68b77b9049856134997daf1ff203'; \
-    busybox_binsh_sha512='2b01d3e21109d73ac5ddb718ca6cbb7a1c92f82128e09db711b63ca076ca374cebdd2dd38881198d61ba13bce7612f4ecbd25e050bbeffe5fd9005465a18e6f6'; \
-    ssl_client_sha512='00bc11c55e69c16c7bcf2738ac3d69b6f0c65ff70b898e8ce2bcdc6aad0705dfe5342290729d66e896295d55a4bfc0cfb31bd5ecc979a9a23654b95efa5a941f'; \
+    busybox_version='1.37.0-r34'; \
+    busybox_sha512='26a8a3e17e45528c1c42c99317f604e44073b1b158c8c921a1d89a50e242079a0c65921b3d072ee293d3699c31acc1c632e808529a1d9be1e91748bc73931d0f'; \
+    busybox_binsh_sha512='e9f54a6ecdca0d1f1c9daa4c6de9180d6c3b8b2838938ad28cb17a5a854044ef2dc147614455b1177384bf2935c8cd26bef41b1240582cfdf192643f8efbb1be'; \
+    ssl_client_sha512='79dfdc2d06243ddfce41842da2263340da08395b2160a02c155bb5d041941f3d9b0279acff5cf7dc49eb977a18017ca28cff60106748f3ac9b4db5eca2554cf7'; \
     libcrypto3_sha512='120bf59132e9c31a55bb04ca520621d1a521f3f3936aaa5ccece9de4ed43b7e71326db91b2e5b4cc359e9486b7a526ae0b56bb9971c210ca0371de8ac7f78e17'; \
     libssl3_sha512='aaabf6a796c42ebe151492b1ac122a839cddb44b5c499bdaaebbb6e9ab11ad744ad43559cd3be9b8ff57c0a97328819447253b16e1cc7e1f6e7473a24533d616'; \
     test "$(apk --print-arch)" = x86_64; \
