@@ -60,12 +60,14 @@ test('startup diagnostic emits an allowlisted failure summary to the runner temp
   }
 });
 
-test('acceptance failures expose only allowlisted check names and safe categories', async () => {
-  const { classifyAcceptanceFailure, isKnownAcceptanceCheck } = await import('./kyc-browser-log-summary.mjs');
+test('acceptance failures expose only allowlisted check names, categories, and stages', async () => {
+  const { classifyAcceptanceFailure, isKnownAcceptanceCheck, isKnownAcceptanceStage } = await import('./kyc-browser-log-summary.mjs');
   const expected = Object.assign(new Error('clean_upload_accepted'), { name: 'AssertionError' });
   assert.equal(classifyAcceptanceFailure(expected), 'check_failed:clean_upload_accepted');
   assert.equal(isKnownAcceptanceCheck('clean_upload_accepted'), true);
   assert.equal(isKnownAcceptanceCheck('password=secret'), false);
+  assert.equal(isKnownAcceptanceStage('initial-form-start'), true);
+  assert.equal(isKnownAcceptanceStage('token=secret'), false);
   const unsafe = Object.assign(new Error('token=secret /private/path'), { name: 'AssertionError' });
   assert.equal(classifyAcceptanceFailure(unsafe), 'unclassified');
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('raw url'), { name: 'TimeoutError' })), 'browser_timeout');

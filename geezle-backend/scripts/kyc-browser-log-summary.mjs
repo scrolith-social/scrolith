@@ -34,8 +34,25 @@ const acceptanceChecks = new Set([
   'scanner_recovered', 'upload_after_recovery', 'unauthenticated_access_denied'
 ]);
 
+const acceptanceStages = new Set([
+  'configuration', 'load-storage-state', 'connect-database', 'create-synthetic-image',
+  'count-existing-documents', 'list-existing-blobs', 'initial-form-route',
+  'initial-form-start', 'initial-form-slot', 'select-clean-file', 'wait-clean-upload',
+  'select-retry-file', 'wait-retry-upload', 'select-eicar-file', 'wait-eicar-upload',
+  'select-outage-file', 'wait-outage-upload', 'select-recovery-file', 'wait-recovery-upload',
+  'wait-clean-saved-label', 'reload-kyc-page', 'reloaded-form-route',
+  'reloaded-form-start', 'reloaded-form-slot', 'read-retry-key', 'replay-clean-file',
+  'verify-no-duplicate', 'second-account-isolation', 'eicar-upload', 'scanner-stop',
+  'scanner-outage-upload', 'scanner-restart', 'scanner-health', 'post-recovery-upload',
+  'verify-unauthenticated-access', 'persist-acceptance-summary'
+]);
+
 export function isKnownAcceptanceCheck(name) {
   return typeof name === 'string' && acceptanceChecks.has(name);
+}
+
+export function isKnownAcceptanceStage(name) {
+  return typeof name === 'string' && acceptanceStages.has(name);
 }
 
 export function classifyAcceptanceFailure(error) {

@@ -26,6 +26,8 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(workflow, /"failureCategory":"scanner-not-ready"/);
   assert.match(harness, /KYC_ACCEPTANCE_CHECK=/);
   assert.match(harness, /KYC_ACCEPTANCE_FAILURE=/);
+  assert.match(harness, /KYC_ACCEPTANCE_FAILURE_STAGE=/);
+  assert.match(harness, /failureStage: currentStage/);
   assert.match(harness, /classifyAcceptanceFailure\(error\)/);
   assert.doesNotMatch(harness, /console\.(?:log|error)\([^\n]*error\.(?:message|stack)/);
   assert.doesNotMatch(workflow, /upload-artifact[\s\S]{0,400}kyc-(?:api|web)-private\.log/);
