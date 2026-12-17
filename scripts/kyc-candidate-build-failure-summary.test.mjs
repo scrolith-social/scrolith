@@ -134,3 +134,10 @@ test('CLI writes only the allowlisted summary and fails without echoing private 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('a missing download is distinguished without revealing its URL', () => {
+  const summary = summarizeBuildFailure({ image: 'frontend', commandCategory: 'buildx-build',
+    exitCode: 1, logText: 'wget: server returned error: HTTP/1.1 404 Not Found https://private.invalid/secret' });
+  assert.equal(summary.classification, 'download-not-found');
+  assert.doesNotMatch(JSON.stringify(summary), /private|secret/);
+});
