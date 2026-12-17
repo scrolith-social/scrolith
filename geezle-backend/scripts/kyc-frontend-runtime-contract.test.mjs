@@ -47,8 +47,8 @@ test('frontend runtime uses the pinned Alpine base and signed, hash-pinned Nginx
       'F62D0F11946845D5D1D43FF9A14D1ED69CE5601742CD65783D060ACEBF55999A2813A701C794C47FC25FFA0E03B39481302FD2A20EDB22340E672A9F80795C5A',
     ],
     [
-      'xz-libs-5.8.4-r0.apk',
-      '1B44037E6C5A974B579F17165A61425E1CA9B8B7B4908E8FE03A3C7F993728C2AD7D2E2BB28EEB9BE6DF94FD7870A7EF00BAC72EA5E176A387EF743A1E0EBC71',
+      'xz-libs-5.8.5-r0.apk',
+      'EDF7E8F77611D6EAA4C05495A00A50DDEB8BB0797B2945AC1EEDDAD451C978E2AE1BBD1C5003B85BBB2885B3C910A34831CDD0298BE65E0D012CEBE7A8639E41',
     ],
     [
       'libssl3-3.5.10-r0.apk',
@@ -59,16 +59,16 @@ test('frontend runtime uses the pinned Alpine base and signed, hash-pinned Nginx
       '120BF59132E9C31A55BB04CA520621D1A521F3F3936AAA5CCECE9DE4ED43B7E71326DB91B2E5B4CC359E9486B7A526AE0B56BB9971C210CA0371DE8AC7F78E17',
     ],
     [
-      'busybox-1.37.0-r32.apk',
-      '4879E4E5DA49448FB75283DBC78CAE3B02457ED66D662C1BE86DA322F6059288496D0F7EE8F04B2C6CEA2A821E7CBD2F748C68B77B9049856134997DAF1FF203',
+      'busybox-1.37.0-r34.apk',
+      '26A8A3E17E45528C1C42C99317F604E44073B1B158C8C921A1D89A50E242079A0C65921B3D072EE293D3699C31ACC1C632E808529A1D9BE1E91748BC73931D0F',
     ],
     [
-      'busybox-binsh-1.37.0-r32.apk',
-      '2B01D3E21109D73AC5DDB718CA6CBB7A1C92F82128E09DB711B63CA076CA374CEBDD2DD38881198D61BA13BCE7612F4ECBD25E050BBEFFE5FD9005465A18E6F6',
+      'busybox-binsh-1.37.0-r34.apk',
+      'E9F54A6ECDCA0D1F1C9DAA4C6DE9180D6C3B8B2838938AD28CB17A5A854044EF2DC147614455B1177384BF2935C8CD26BEF41B1240582CFDF192643F8EFBB1BE',
     ],
     [
-      'ssl_client-1.37.0-r32.apk',
-      '00BC11C55E69C16C7BCF2738AC3D69B6F0C65FF70B898E8CE2BCDC6AAD0705DFE5342290729D66E896295D55A4BFC0CFB31BD5ECC979A9A23654B95EFA5A941F',
+      'ssl_client-1.37.0-r34.apk',
+      '79DFDC2D06243DDFCE41842DA2263340DA08395B2160A02C155BB5D041941F3D9B0279ACFF5CF7DC49EB977A18017CA28CFF60106748F3AC9B4DB5ECA2554CF7',
     ],
   ]);
 
@@ -87,12 +87,12 @@ test('frontend runtime uses the pinned Alpine base and signed, hash-pinned Nginx
     );
   }
 
-  assert.match(dockerfile, /apk list -I \| grep -F 'xz-libs-5\.8\.4-r0 '/);
+  assert.match(dockerfile, /apk list -I \| grep -F 'xz-libs-5\.8\.5-r0 '/);
   assert.match(dockerfile, /apk list -I \| grep -F 'libssl3-3\.5\.10-r0 '/);
   assert.match(dockerfile, /apk list -I \| grep -F 'libcrypto3-3\.5\.10-r0 '/);
-  assert.match(dockerfile, /apk list -I \| grep -F 'busybox-1\.37\.0-r32 '/);
-  assert.match(dockerfile, /apk list -I \| grep -F 'busybox-binsh-1\.37\.0-r32 '/);
-  assert.match(dockerfile, /apk list -I \| grep -F 'ssl_client-1\.37\.0-r32 '/);
+  assert.match(dockerfile, /apk list -I \| grep -F 'busybox-1\.37\.0-r34 '/);
+  assert.match(dockerfile, /apk list -I \| grep -F 'busybox-binsh-1\.37\.0-r34 '/);
+  assert.match(dockerfile, /apk list -I \| grep -F 'ssl_client-1\.37\.0-r34 '/);
 });
 
 test('Alpine Nginx loads the site config and retains the unprivileged health contract', () => {
