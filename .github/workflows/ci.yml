@@ -73,6 +73,7 @@ jobs:
           test -f package.json
           node --test scripts/ci-workflow-secret-boundary.test.mjs
           npm run test:cert:unit
+          node --import tsx --test tests/unit/guestMarketplacePreviewStatus.test.tsx
 
   e2e-production:
     name: Run manually requested Cypress checks after production approval
