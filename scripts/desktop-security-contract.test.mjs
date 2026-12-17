@@ -90,6 +90,9 @@ test('PR CI validates unsigned Windows packaging without release credentials or 
   assert.match(job, /npm ci --no-audit --no-fund/);
   assert.match(job, /npm explain \$package/);
   assert.match(job, /npm audit --audit-level=moderate/);
+  assert.match(job, /\$electronOutput/);
+  assert.match(job, /Select-Object -Last 1/);
+  assert.match(job, /v45\.8\.0/);
   assert.match(job, /CSC_IDENTITY_AUTO_DISCOVERY:\s*'false'/);
   assert.match(job, /--publish never/);
   assert.doesNotMatch(job, /\b(id-token:\s*write|contents:\s*write|secrets\.)/);
