@@ -135,6 +135,7 @@ export function classifyKycApiDiagnostic(log) {
     ['P2024', 'database-pool-timeout'], ['P2028', 'database-transaction-error'],
     ['P2034', 'database-transaction-conflict'],
     ['P2002', 'database-unique-constraint'], ['P2003', 'database-foreign-key-constraint'],
+    ['P2004', 'database-constraint-failure'], ['P2010', 'database-raw-query-failure'],
     ['P2014', 'database-required-relation'], ['P2021', 'database-table-missing'],
     ['P2022', 'database-column-missing'], ['P2025', 'database-record-missing'],
     ['TypeError', 'application-type-error'], ['ReferenceError', 'application-reference-error']
