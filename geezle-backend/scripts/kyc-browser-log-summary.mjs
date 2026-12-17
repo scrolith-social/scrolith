@@ -44,6 +44,7 @@ const acceptanceStages = new Set([
   'initial-form-auth-redirect', 'initial-form-login-form', 'initial-form-update-action',
   'initial-form-start-missing', 'initial-form-start-disabled',
   'initial-form-kyc-retry', 'initial-form-kyc-action-missing', 'initial-form-kyc-view-missing',
+  'scanner-eicar-signature-preflight',
   'initial-follow-onboarding-language', 'initial-follow-onboarding-follow',
   'initial-follow-onboarding-continue', 'reloaded-form-follow-onboarding-required',
   'initial-form-auth-state', 'reloaded-form-auth-state',

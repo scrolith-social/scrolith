@@ -73,6 +73,7 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   assert.equal(isKnownAcceptanceStage('initial-follow-onboarding-language'), true);
   assert.equal(isKnownAcceptanceStage('initial-form-auth-state'), true);
   assert.equal(isKnownAcceptanceStage('reloaded-form-follow-onboarding-required'), true);
+  assert.equal(isKnownAcceptanceStage('scanner-eicar-signature-preflight'), true);
   assert.equal(isKnownAcceptanceStage('token=secret'), false);
   const unsafe = Object.assign(new Error('token=secret /private/path'), { name: 'AssertionError' });
   assert.equal(classifyAcceptanceFailure(unsafe), 'unclassified');
