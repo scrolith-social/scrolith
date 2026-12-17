@@ -28,3 +28,14 @@ test('production semver parents resolve only to the patched same-major release',
   assert.equal(packageJson.overrides['app-builder-lib']?.semver, '7.8.6');
   assert.equal(packageLock.packages['node_modules/app-builder-lib/node_modules/semver']?.version, '7.8.6');
 });
+
+test('Socket.IO acknowledgement timeout cleanup fix stays on the patched 4.8.4 line', () => {
+  for (const name of ['socket.io', 'socket.io-client']) {
+    assert.equal(packageJson.dependencies[name], '^4.8.4');
+    const locked = packageLock.packages[`node_modules/${name}`]?.version;
+    assert.ok(locked, `${name} must remain present in the root lockfile`);
+    const [major, minor, patch] = locked.split('.').map(Number);
+    assert.ok(major > 4 || (major === 4 && (minor > 8 || (minor === 8 && patch >= 4))),
+      `${name} must resolve to 4.8.4 or newer within the declared major`);
+  }
+});
