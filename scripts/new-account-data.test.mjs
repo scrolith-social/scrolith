@@ -44,3 +44,16 @@ test('Redis requires encrypted transport, EnterpriseCluster and Entra access', (
   assert.equal(db.properties.clusteringPolicy, 'EnterpriseCluster');
   assert.equal(db.properties.port, 10000);
 });
+
+test('data networking adds PostgreSQL delegation and a private Redis endpoint', () => {
+  const arm = compile('data-network');
+  const resources = Object.values(arm.resources);
+  assert.equal(resources.length, 5);
+  const subnet = resources.find((r) => r.type === 'Microsoft.Network/virtualNetworks/subnets');
+  assert.equal(subnet.properties.delegations[0].properties.serviceName, 'Microsoft.DBforPostgreSQL/flexibleServers');
+  const endpoint = resources.find((r) => r.type === 'Microsoft.Network/privateEndpoints');
+  const link = endpoint.properties.privateLinkServiceConnections[0].properties;
+  assert.deepEqual(link.groupIds, ['redisEnterprise']);
+  assert.match(link.privateLinkServiceId, /^\[resourceId\(/);
+  assert.ok(resources.some((r) => r.type === 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups'));
+});
