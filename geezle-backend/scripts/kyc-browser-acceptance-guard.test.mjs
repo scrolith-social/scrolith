@@ -26,7 +26,7 @@ for (const [name, override] of [
   test('rejects ' + name + ' before loading application dependencies', () => {
     const r = spawnSync(process.execPath, [script], { env: { ...baseline, ...override }, encoding: 'utf8' });
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /Refusing a non-disposable KYC acceptance environment/);
+    assert.equal(r.stderr, 'KYC_ACCEPTANCE_FAILURE=refused_environment\n');
     assert.doesNotMatch(r.stderr, /synthetic-secret|db.invalid|scanner.invalid/);
   });
 }

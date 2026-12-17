@@ -23,3 +23,16 @@ test('CLI emits only a fixed category for an unreadable path', () => {
   assert.equal(r.stdout, 'startup_failure_category=unclassified\n');
   assert.equal(r.stderr, '');
 });
+
+test('acceptance failures expose only allowlisted check names and safe categories', async () => {
+  const { classifyAcceptanceFailure, isKnownAcceptanceCheck } = await import('./kyc-browser-log-summary.mjs');
+  const expected = Object.assign(new Error('clean_upload_accepted'), { name: 'AssertionError' });
+  assert.equal(classifyAcceptanceFailure(expected), 'check_failed:clean_upload_accepted');
+  assert.equal(isKnownAcceptanceCheck('clean_upload_accepted'), true);
+  assert.equal(isKnownAcceptanceCheck('password=secret'), false);
+  const unsafe = Object.assign(new Error('token=secret /private/path'), { name: 'AssertionError' });
+  assert.equal(classifyAcceptanceFailure(unsafe), 'unclassified');
+  assert.equal(classifyAcceptanceFailure(Object.assign(new Error('raw url'), { name: 'TimeoutError' })), 'browser_timeout');
+  assert.equal(classifyAcceptanceFailure(Object.assign(new Error('secret'), { code: 'ECONNREFUSED' })), 'runtime_ECONNREFUSED');
+  assert.equal(classifyAcceptanceFailure(new Error('Refusing a non-disposable KYC acceptance environment')), 'refused_environment');
+});

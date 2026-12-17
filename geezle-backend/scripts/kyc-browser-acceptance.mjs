@@ -1,9 +1,30 @@
-process.on('unhandledRejection', () => { process.stderr.write('Synthetic browser acceptance failed.\n'); process.exitCode = 1; });
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { basename, dirname, resolve } from 'node:path';
+import { classifyAcceptanceFailure, isKnownAcceptanceCheck } from './kyc-browser-log-summary.mjs';
+
+const outcomes = [];
+let failureReported = false;
+async function reportAcceptanceFailure(error) {
+  if (failureReported) return;
+  failureReported = true;
+  const category = classifyAcceptanceFailure(error);
+  const destination = process.env.KYC_ACCEPTANCE_EVIDENCE;
+  const runnerTemp = process.env.RUNNER_TEMP;
+  try {
+    if (destination && runnerTemp && resolve(dirname(destination)) === resolve(runnerTemp) &&
+        basename(destination) === 'kyc-acceptance-summary.json') {
+      await writeFile(destination, JSON.stringify({ schemaVersion: 1, checks: outcomes, failureCategory: category }, null, 2));
+    }
+  } catch { process.stderr.write('KYC_ACCEPTANCE_SUMMARY_WRITE=failed\n'); }
+  process.stderr.write('KYC_ACCEPTANCE_FAILURE=' + category + '\n');
+  process.exitCode = 1;
+}
+process.on('unhandledRejection', (error) => { void reportAcceptanceFailure(error); });
+process.on('uncaughtException', (error) => { void reportAcceptanceFailure(error); });
 
 const isLoopback = (value) => {
   try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value).hostname); }
@@ -41,8 +62,12 @@ const pg = new Client({ connectionString: process.env.DATABASE_URL });
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ storageState: statePath });
 const page = await context.newPage();
-const outcomes = [];
-const record = (name, ok) => { assert.equal(ok, true, name); outcomes.push({ check: name, result: 'passed' }); };
+const record = (name, ok) => {
+  if (!isKnownAcceptanceCheck(name)) throw new Error('Unknown acceptance check');
+  outcomes.push({ check: name, result: ok ? 'passed' : 'failed' });
+  process.stdout.write('KYC_ACCEPTANCE_CHECK=' + name + ':' + (ok ? 'passed' : 'failed') + '\n');
+  assert.equal(ok, true, name);
+};
 const listBlobs = async () => {
   const names = [];
   if (!(await blob.exists())) return names;
@@ -122,7 +147,7 @@ try {
   record('upload_after_recovery', recovered.status() === 201 && await countDocs() === baseline + 2);
   const unauth = await fetch(api + '/kyc/me');
   record('unauthenticated_access_denied', unauth.status === 401);
-  await writeFile(evidencePath, JSON.stringify({ schemaVersion: 1, executionId: randomUUID(), checks: outcomes }, null, 2));
+  await writeFile(evidencePath, JSON.stringify({ schemaVersion: 1, executionId: randomUUID(), checks: outcomes, failureCategory: null }, null, 2));
 } finally {
   await page.close().catch(() => {});
   await context.close().catch(() => {});

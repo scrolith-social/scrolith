@@ -17,6 +17,30 @@ export function classifyStartup(log) {
   return categories.find(([, re]) => re.test(log))?.[0] ?? 'unclassified';
 }
 
+const acceptanceChecks = new Set([
+  'clean_upload_accepted', 'response_private', 'document_row_persisted',
+  'private_blob_persisted', 'session_and_document_restored_after_reload',
+  'duplicate_retry_replayed', 'duplicate_not_retained_twice',
+  'second_account_cannot_see_first_document', 'eicar_rejected',
+  'infected_not_retained', 'scanner_outage_rejected', 'outage_not_retained',
+  'scanner_recovered', 'upload_after_recovery', 'unauthenticated_access_denied'
+]);
+
+export function isKnownAcceptanceCheck(name) {
+  return typeof name === 'string' && acceptanceChecks.has(name);
+}
+
+export function classifyAcceptanceFailure(error) {
+  if (error?.message === 'Refusing a non-disposable KYC acceptance environment') return 'refused_environment';
+  if (error?.name === 'AssertionError' && acceptanceChecks.has(error.message)) {
+    return 'check_failed:' + error.message;
+  }
+  if (error?.name === 'TimeoutError') return 'browser_timeout';
+  const codes = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EACCES', 'EPERM', 'ENOSPC', 'ENOMEM', 'EAI_AGAIN', 'ENOENT']);
+  if (typeof error?.code === 'string' && codes.has(error.code)) return 'runtime_' + error.code;
+  return 'unclassified';
+}
+
 async function main(args) {
   if (args.length !== 1) throw new Error('invalid arguments');
   let log = '';
