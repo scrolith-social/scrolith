@@ -1,0 +1,524 @@
+name: KYC candidate frontend image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kyc-candidate-frontend-image
+  cancel-in-progress: false
+
+jobs:
+  build-and-scan:
+    if: github.repository == 'scrolith-social/scrolith' && github.ref == 'refs/heads/main'
+    name: Build and scan pinned candidate frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      REGISTRY: scrolithkycpr179cand20261203.azurecr.io
+      IMAGE_REPOSITORY: scrolith/kyc-frontend-candidate
+      SOURCE_ROOT_SHA: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb
+      SOURCE_FRONTEND_SHA: 4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e
+
+    outputs:
+      local_image_tag: ${{ steps.source.outputs.local_image_tag }}
+      registry_image_tag: ${{ steps.source.outputs.image_tag }}
+      image_artifact_name: ${{ steps.source.outputs.image_artifact_name }}
+      local_image_id: ${{ steps.local-image.outputs.local_image_id }}
+      source_root_sha: ${{ steps.source.outputs.source_root_sha }}
+      source_frontend_sha: ${{ steps.source.outputs.source_frontend_sha }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out workflow tools for scan report redaction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+
+      - name: Check out the exact approved source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: eee4fa18f3a84d554aadea5ac0b2073f0dd51efb
+          path: source
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify source and initialize the pinned frontend
+        id: source
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kyc-candidate-evidence"
+          actual_root="$(git rev-parse HEAD)"
+          test "$actual_root" = "$SOURCE_ROOT_SHA"
+          gitlink="$(git ls-tree "$SOURCE_ROOT_SHA" geezle | awk '$1 == "160000" { print $3 }')"
+          test "$gitlink" = "$SOURCE_FRONTEND_SHA"
+          git submodule update --init --depth 1 geezle
+          actual_frontend="$(git -C geezle rev-parse HEAD)"
+          test "$actual_frontend" = "$SOURCE_FRONTEND_SHA"
+          root_parents="$(git show -s --format=%P "$SOURCE_ROOT_SHA")"
+          dockerfile_sha256="$(sha256sum deploy/docker/frontend.Dockerfile | cut -c1-64)"
+          source_short="${SOURCE_ROOT_SHA:0:8}"
+          local_image_tag="kyc-candidate-local:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${source_short}"
+          image_tag="${REGISTRY}/${IMAGE_REPOSITORY}:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${source_short}"
+          image_artifact_name="kyc-candidate-frontend-image-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf 'local_image_tag=%s\nimage_tag=%s\nimage_artifact_name=%s\nsource_root_sha=%s\nsource_frontend_sha=%s\n' \
+            "$local_image_tag" "$image_tag" "$image_artifact_name" "$actual_root" "$actual_frontend" >> "$GITHUB_OUTPUT"
+          printf 'root_commit=%s\nroot_parents=%s\ngeezle_gitlink=%s\ngeezle_commit=%s\ndockerfile_sha256=%s\nlocal_image_tag=%s\nregistry_image_tag=%s\n' \
+            "$actual_root" "$root_parents" "$gitlink" "$actual_frontend" "$dockerfile_sha256" "$local_image_tag" "$image_tag" | tee "$RUNNER_TEMP/kyc-candidate-evidence/source-verification.txt"
+
+      - name: Prepare isolated runner evidence and Docker configuration
+        id: runner-state
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/kyc-candidate-evidence"
+          docker_config="$(mktemp -d "$RUNNER_TEMP/kyc-candidate-docker-config.XXXXXX")"
+          private_scan_dir="$(mktemp -d "$RUNNER_TEMP/kyc-candidate-private-scan.XXXXXX")"
+          chmod 700 "$docker_config"
+          chmod 700 "$private_scan_dir"
+          mkdir -p "$RUNNER_TEMP/kyc-candidate-trivy-cache-$GITHUB_RUN_ID"
+          printf 'EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
+          printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
+          printf 'PRIVATE_SCAN_DIR=%s\n' "$private_scan_dir" >> "$GITHUB_ENV"
+          printf 'TRIVY_CACHE_DIR=%s\n' "$RUNNER_TEMP/kyc-candidate-trivy-cache-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the exact candidate frontend locally before publication
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./source
+          file: ./source/deploy/docker/frontend.Dockerfile
+          platforms: linux/amd64
+          pull: true
+          no-cache: true
+          load: true
+          push: false
+          tags: ${{ steps.source.outputs.local_image_tag }}
+          build-args: |
+            VITE_API_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io/api
+            VITE_BACKEND_URL=https://ca-kyc-pr179-api-cand.greenstone-a48e47cf.southeastasia.azurecontainerapps.io
+            VITE_SCROLITH_ENV=staging
+            VITE_PUBLIC_APP_DOMAIN=kyc-candidate.invalid
+            VITE_MESSAGES_TRACE_DEBUG=false
+            VITE_INSTANT_GRAPH_ENABLED=false
+
+      - name: Save local build metadata and image identity
+        id: local-image
+        env:
+          BUILD_METADATA: ${{ steps.build.outputs.metadata }}
+          LOCAL_IMAGE_TAG: ${{ steps.source.outputs.local_image_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$BUILD_METADATA"
+          printf '%s\n' "$BUILD_METADATA" > "$EVIDENCE_DIR/build-metadata.json"
+          local_image_id="$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE_TAG")"
+          [[ "$local_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'local_image_tag=%s\nlocal_image_config_digest=%s\n' \
+            "$LOCAL_IMAGE_TAG" "$local_image_id" | tee "$EVIDENCE_DIR/local-image-identity.txt"
+          printf 'local_image_id=%s\n' "$local_image_id" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241 # v0.2.0
+        with:
+          version: v0.76.2
+          cache: false
+
+      - name: Refresh Trivy vulnerability data
+        run: |
+          set -euo pipefail
+          date -u +'%Y-%m-%dT%H:%M:%SZ' > "$EVIDENCE_DIR/trivy-db-download-started-utc.txt"
+          trivy --cache-dir "$TRIVY_CACHE_DIR" image --download-db-only \
+            2>&1 | tee "$EVIDENCE_DIR/trivy-db-update.log"
+          date -u +'%Y-%m-%dT%H:%M:%SZ' > "$EVIDENCE_DIR/trivy-db-download-completed-utc.txt"
+          cp "$TRIVY_CACHE_DIR/db/metadata.json" "$EVIDENCE_DIR/trivy-db-metadata.json"
+          trivy --version | tee "$EVIDENCE_DIR/trivy-version.txt"
+          python3 - "$EVIDENCE_DIR/trivy-db-metadata.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          metadata = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if not metadata:
+              raise SystemExit("Trivy vulnerability database metadata is empty")
+          print(json.dumps(metadata, sort_keys=True, indent=2))
+          PY
+
+      - name: Scan the verified immutable image without suppressions
+        id: scan
+        continue-on-error: true
+        env:
+          IMAGE_REF: ${{ steps.source.outputs.local_image_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$IMAGE_REF"
+          set +e
+          trivy --cache-dir "$TRIVY_CACHE_DIR" image \
+            --skip-db-update \
+            --timeout 30m \
+            --scanners vuln,misconfig,secret \
+            --image-config-scanners misconfig,secret \
+            --ignorefile /dev/null \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output "$PRIVATE_SCAN_DIR/image-scan.raw.json" \
+            "$IMAGE_REF" > "$PRIVATE_SCAN_DIR/image-scan.log" 2>&1
+          scan_status="$?"
+          printf 'exit_code=%s\nimage_ref=%s\n' "$scan_status" "$IMAGE_REF" > "$EVIDENCE_DIR/image-scan-status.txt"
+          echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
+          if [[ -s "$PRIVATE_SCAN_DIR/image-scan.raw.json" ]]; then
+            if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$PRIVATE_SCAN_DIR/image-scan-redacted.json" \
+              > "$PRIVATE_SCAN_DIR/image-scan-redaction.log" 2>&1 \
+              && [[ -s "$PRIVATE_SCAN_DIR/image-scan-redacted.json" ]] \
+              && mv -- "$PRIVATE_SCAN_DIR/image-scan-redacted.json" "$EVIDENCE_DIR/image-scan-redacted.json"; then
+              rm -f -- "$PRIVATE_SCAN_DIR/image-scan.raw.json" "$PRIVATE_SCAN_DIR/image-scan.log" "$PRIVATE_SCAN_DIR/image-scan-redaction.log"
+            else
+              printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+              echo "Trivy image report redaction failed or produced no sanitized summary; raw report and diagnostics remain private on the ephemeral runner."
+              exit 1
+            fi
+          else
+            printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+            echo "Trivy image scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
+            exit 1
+          fi
+          exit "$scan_status"
+
+      - name: Scan the pinned frontend Dockerfile for misconfiguration
+        id: config-scan
+        continue-on-error: true
+        working-directory: source
+        run: |
+          set -euo pipefail
+          set +e
+          trivy --cache-dir "$TRIVY_CACHE_DIR" config \
+            --timeout 30m \
+            --ignorefile /dev/null \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" \
+            deploy/docker/frontend.Dockerfile > "$PRIVATE_SCAN_DIR/dockerfile-config.log" 2>&1
+          scan_status="$?"
+          printf 'exit_code=%s\ntarget=deploy/docker/frontend.Dockerfile\n' \
+            "$scan_status" > "$EVIDENCE_DIR/dockerfile-config-scan-status.txt"
+          echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
+          if [[ -s "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" ]]; then
+            if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$PRIVATE_SCAN_DIR/dockerfile-config-scan-redacted.json" \
+              > "$PRIVATE_SCAN_DIR/dockerfile-config-redaction.log" 2>&1 \
+              && [[ -s "$PRIVATE_SCAN_DIR/dockerfile-config-scan-redacted.json" ]] \
+              && mv -- "$PRIVATE_SCAN_DIR/dockerfile-config-scan-redacted.json" "$EVIDENCE_DIR/dockerfile-config-scan-redacted.json"; then
+              rm -f -- "$PRIVATE_SCAN_DIR/dockerfile-config.raw.json" "$PRIVATE_SCAN_DIR/dockerfile-config.log" "$PRIVATE_SCAN_DIR/dockerfile-config-redaction.log"
+            else
+              printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+              echo "Trivy Dockerfile report redaction failed or produced no sanitized summary; raw report and diagnostics remain private on the ephemeral runner."
+              exit 1
+            fi
+          else
+            printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+            echo "Trivy Dockerfile scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
+            exit 1
+          fi
+          exit "$scan_status"
+
+      - name: Scan the exact pinned source for secrets
+        id: source-secret-scan
+        continue-on-error: true
+        working-directory: source
+        run: |
+          set -euo pipefail
+          set +e
+          trivy --cache-dir "$TRIVY_CACHE_DIR" fs \
+            --skip-db-update \
+            --timeout 30m \
+            --scanners secret \
+            --skip-dirs .git \
+            --ignorefile /dev/null \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output "$PRIVATE_SCAN_DIR/source-secrets.raw.json" \
+            . > "$PRIVATE_SCAN_DIR/source-secrets.log" 2>&1
+          scan_status="$?"
+          printf 'exit_code=%s\nsource_root_sha=%s\nsource_frontend_sha=%s\n' \
+            "$scan_status" "$SOURCE_ROOT_SHA" "$SOURCE_FRONTEND_SHA" > "$EVIDENCE_DIR/source-secret-scan-status.txt"
+          echo "exit_code=$scan_status" >> "$GITHUB_OUTPUT"
+          if [[ -s "$PRIVATE_SCAN_DIR/source-secrets.raw.json" ]]; then
+            if node "$GITHUB_WORKSPACE/workflow-tools/scripts/kyc-candidate-trivy-report.mjs" \
+              "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$PRIVATE_SCAN_DIR/source-secret-scan-redacted.json" \
+              > "$PRIVATE_SCAN_DIR/source-secrets-redaction.log" 2>&1 \
+              && [[ -s "$PRIVATE_SCAN_DIR/source-secret-scan-redacted.json" ]] \
+              && mv -- "$PRIVATE_SCAN_DIR/source-secret-scan-redacted.json" "$EVIDENCE_DIR/source-secret-scan-redacted.json"; then
+              rm -f -- "$PRIVATE_SCAN_DIR/source-secrets.raw.json" "$PRIVATE_SCAN_DIR/source-secrets.log" "$PRIVATE_SCAN_DIR/source-secrets-redaction.log"
+            else
+              printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+              echo "Trivy source secret report redaction failed or produced no sanitized summary; raw report and diagnostics remain private on the ephemeral runner."
+              exit 1
+            fi
+          else
+            printf 'KYC_SCAN_PRIVATE_FILES_RETAINED=true\n' >> "$GITHUB_ENV"
+            echo "Trivy source secret scan did not produce a report; scanner diagnostics are kept private on the ephemeral runner."
+            exit 1
+          fi
+          exit "$scan_status"
+
+      - name: Enforce all scan results
+        if: always()
+        env:
+          IMAGE_SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          CONFIG_SCAN_OUTCOME: ${{ steps.config-scan.outcome }}
+          SOURCE_SECRET_SCAN_OUTCOME: ${{ steps.source-secret-scan.outcome }}
+          IMAGE_SCAN_EXIT: ${{ steps.scan.outputs.exit_code }}
+          CONFIG_SCAN_EXIT: ${{ steps.config-scan.outputs.exit_code }}
+          SOURCE_SECRET_SCAN_EXIT: ${{ steps.source-secret-scan.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          test "$IMAGE_SCAN_OUTCOME" = success
+          test "$CONFIG_SCAN_OUTCOME" = success
+          test "$SOURCE_SECRET_SCAN_OUTCOME" = success
+          test "$IMAGE_SCAN_EXIT" = 0
+          test "$CONFIG_SCAN_EXIT" = 0
+          test "$SOURCE_SECRET_SCAN_EXIT" = 0
+          echo 'All unsuppressed Trivy scans completed with zero findings.'
+
+      - name: Archive the scanned image for the protected publisher
+        if: success()
+        env:
+          LOCAL_IMAGE_TAG: ${{ steps.source.outputs.local_image_tag }}
+        run: |
+          set -euo pipefail
+          docker save --output "$RUNNER_TEMP/kyc-candidate-image.tar" "$LOCAL_IMAGE_TAG"
+          test -s "$RUNNER_TEMP/kyc-candidate-image.tar"
+
+      - name: Upload redacted scan summaries and build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-candidate-frontend-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the scanned image for the approved publisher
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.source.outputs.image_artifact_name }}
+          path: ${{ runner.temp }}/kyc-candidate-image.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove temporary scan workspaces
+        if: always()
+        run: |
+          set +e
+          docker logout "$REGISTRY" >/dev/null 2>&1
+          if [[ -n "${DOCKER_CONFIG:-}" && "$DOCKER_CONFIG" == "$RUNNER_TEMP"/kyc-candidate-docker-config.* ]]; then
+            rm -f -- "$DOCKER_CONFIG/config.json"
+            rmdir -- "$DOCKER_CONFIG"
+          fi
+          if [[ -n "${PRIVATE_SCAN_DIR:-}" && "$PRIVATE_SCAN_DIR" == "$RUNNER_TEMP"/kyc-candidate-private-scan.* ]]; then
+            if [[ "${KYC_SCAN_PRIVATE_FILES_RETAINED:-false}" != "true" ]]; then
+              rm -f -- "$PRIVATE_SCAN_DIR"/*
+              rmdir -- "$PRIVATE_SCAN_DIR"
+            else
+              echo "Unredacted scan files remain private on the ephemeral runner and will be removed when the runner is destroyed."
+            fi
+          fi
+
+  publish-candidate-image:
+    needs: build-and-scan
+    if: github.repository == 'scrolith-social/scrolith' && github.ref == 'refs/heads/main'
+    name: Publish the scanned image to the KYC candidate registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: kyc-candidate-image
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      REGISTRY: scrolithkycpr179cand20261203.azurecr.io
+      IMAGE_REPOSITORY: scrolith/kyc-frontend-candidate
+      LOCAL_IMAGE_TAG: ${{ needs.build-and-scan.outputs.local_image_tag }}
+      LOCAL_IMAGE_ID: ${{ needs.build-and-scan.outputs.local_image_id }}
+      IMAGE_TAG: ${{ needs.build-and-scan.outputs.registry_image_tag }}
+      SOURCE_ROOT_SHA: ${{ needs.build-and-scan.outputs.source_root_sha }}
+      IMAGE_ARTIFACT_NAME: ${{ needs.build-and-scan.outputs.image_artifact_name }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Prepare isolated publisher Docker configuration
+        run: |
+          set -euo pipefail
+          docker_config="$(mktemp -d "$RUNNER_TEMP/kyc-candidate-publisher-docker-config.XXXXXX")"
+          chmod 700 "$docker_config"
+          printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
+          evidence_dir="$RUNNER_TEMP/kyc-candidate-published-evidence"
+          mkdir -p "$evidence_dir"
+          printf 'PUBLISHED_EVIDENCE_DIR=%s\n' "$evidence_dir" >> "$GITHUB_ENV"
+
+      - name: Download the image that passed all scans
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.IMAGE_ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/kyc-candidate-publish-input
+
+      - name: Verify the transferred image identity
+        run: |
+          set -euo pipefail
+          test -n "$LOCAL_IMAGE_TAG"
+          [[ "$LOCAL_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker load --input "$RUNNER_TEMP/kyc-candidate-publish-input/kyc-candidate-image.tar"
+          actual_image_id="$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE_TAG")"
+          test "$actual_image_id" = "$LOCAL_IMAGE_ID"
+          printf 'source_root_sha=%s\nsource_frontend_sha=%s\nlocal_image_tag=%s\nlocal_image_config_digest=%s\n' \
+            '${{ needs.build-and-scan.outputs.source_root_sha }}' \
+            '${{ needs.build-and-scan.outputs.source_frontend_sha }}' \
+            "$LOCAL_IMAGE_TAG" "$actual_image_id" > "$PUBLISHED_EVIDENCE_DIR/pre-publish-image-identity.txt"
+
+      - name: Set up Buildx for registry manifest verification
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Verify candidate OIDC configuration and immutable target
+        run: |
+          set -euo pipefail
+          test "$REGISTRY" = "scrolithkycpr179cand20261203.azurecr.io"
+          test "$IMAGE_REPOSITORY" = "scrolith/kyc-frontend-candidate"
+          test "$IMAGE_TAG" = "$REGISTRY/$IMAGE_REPOSITORY:kyc-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SOURCE_ROOT_SHA:0:8}"
+          test -n "$AZURE_CLIENT_ID"
+          test -n "$AZURE_TENANT_ID"
+          test -n "$AZURE_SUBSCRIPTION_ID"
+
+      - name: Authenticate to Azure with the protected candidate environment identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Exchange the Azure token for a candidate ACR token
+        env:
+          ACR_AAD_RESOURCE: https://containerregistry.azure.net
+        run: |
+          set -euo pipefail
+          set +x
+          aad_access_token="$(az account get-access-token \
+            --resource "$ACR_AAD_RESOURCE" \
+            --query accessToken --output tsv)"
+          test -n "$aad_access_token"
+          export AAD_ACCESS_TOKEN="$aad_access_token"
+          unset aad_access_token
+          acr_refresh_token="$(python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          registry = os.environ["REGISTRY"]
+          body = urlencode({
+              "grant_type": "access_token",
+              "service": registry,
+              "tenant": os.environ["AZURE_TENANT_ID"],
+              "access_token": os.environ["AAD_ACCESS_TOKEN"],
+          }).encode("utf-8")
+          request = Request(
+              f"https://{registry}/oauth2/exchange",
+              data=body,
+              headers={"Content-Type": "application/x-www-form-urlencoded"},
+              method="POST",
+          )
+          try:
+              with urlopen(request, timeout=30) as response:
+                  payload = json.load(response)
+          except HTTPError as error:
+              print(f"Candidate ACR token exchange failed with HTTP {error.code}; response body omitted.", file=sys.stderr)
+              raise SystemExit(1)
+          except (URLError, TimeoutError) as error:
+              print(f"Candidate ACR token exchange failed ({type(error).__name__}); details omitted.", file=sys.stderr)
+              raise SystemExit(1)
+
+          token = payload.get("refresh_token")
+          if not isinstance(token, str) or not token:
+              print("Candidate ACR token exchange returned no refresh token.", file=sys.stderr)
+              raise SystemExit(1)
+          sys.stdout.write(token)
+          PY
+          )"
+          unset AAD_ACCESS_TOKEN
+          test -n "$acr_refresh_token"
+          printf '%s' "$acr_refresh_token" | docker login "$REGISTRY" \
+            --username 00000000-0000-0000-0000-000000000000 --password-stdin
+          unset acr_refresh_token
+
+      - name: Publish the scanned image and verify its immutable digest
+        env:
+          PUSH_LOG: ${{ runner.temp }}/kyc-candidate-docker-push.log
+        run: |
+          set -euo pipefail
+          set +x
+          docker tag "$LOCAL_IMAGE_TAG" "$IMAGE_TAG"
+          umask 077
+          : > "$PUSH_LOG"
+          chmod 600 "$PUSH_LOG"
+          if ! docker push "$IMAGE_TAG" > "$PUSH_LOG" 2>&1; then
+            echo "Candidate image push failed; registry diagnostics are omitted from workflow logs." >&2
+            exit 1
+          fi
+          pushed_digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$PUSH_LOG" | tail -n 1)"
+          [[ "$pushed_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "$IMAGE_TAG" > "$PUBLISHED_EVIDENCE_DIR/registry-manifest-inspect.txt"
+          registry_digest="$(awk '$1 == "Digest:" { print $2; exit }' "$PUBLISHED_EVIDENCE_DIR/registry-manifest-inspect.txt")"
+          test "$registry_digest" = "$pushed_digest"
+          image_ref="$REGISTRY/$IMAGE_REPOSITORY@$registry_digest"
+          registry_config_digest="$(docker buildx imagetools inspect --raw "$image_ref" | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["digest"])')"
+          test "$registry_config_digest" = "$LOCAL_IMAGE_ID"
+          printf 'image_tag=%s\nimage_digest=%s\nimage_ref=%s\nlocal_image_config_digest=%s\nsource_root_sha=%s\nsource_frontend_sha=%s\n' \
+            "$IMAGE_TAG" "$registry_digest" "$image_ref" "$registry_config_digest" \
+            '${{ needs.build-and-scan.outputs.source_root_sha }}' \
+            '${{ needs.build-and-scan.outputs.source_frontend_sha }}' | tee "$PUBLISHED_EVIDENCE_DIR/image-identity.txt"
+          rm -f -- "$PUSH_LOG"
+
+      - name: Upload published image digest evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-candidate-published-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-candidate-published-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Remove temporary publisher credentials and image archive
+        if: always()
+        run: |
+          set +e
+          docker logout "$REGISTRY" >/dev/null 2>&1
+          if [[ -n "${DOCKER_CONFIG:-}" && "$DOCKER_CONFIG" == "$RUNNER_TEMP"/kyc-candidate-publisher-docker-config.* ]]; then
+            rm -f -- "$DOCKER_CONFIG/config.json"
+            rmdir -- "$DOCKER_CONFIG"
+          fi
+          rm -f -- "$RUNNER_TEMP/kyc-candidate-publish-input/kyc-candidate-image.tar" "$RUNNER_TEMP/kyc-candidate-docker-push.log"

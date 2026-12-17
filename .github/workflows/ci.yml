@@ -33,47 +33,26 @@ jobs:
     name: Build and validate frontend
     runs-on: ubuntu-latest
 
-    env:
-      BACKEND_URL: ${{ secrets.BACKEND_URL }}
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22'
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Build frontend
-        shell: bash
         env:
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
-          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
         run: |
           set -euo pipefail
-
-          # Ordinary CI builds must not require a live production backend.
-          # Use a deliberately inert target when no backend URL is configured.
-          #
-          # An explicitly authorized production deployment must fail closed
-          # rather than produce a deployable build using the inert target.
-          if [ -z "$VITE_BACKEND_URL" ] && [ -z "$BACKEND_URL" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "${DEPLOY_PRODUCTION:-false}" = "true" ]; then
-              echo "::error::BACKEND_URL must be configured before an authorized production deployment."
-              exit 1
-            fi
-
-            export VITE_BACKEND_URL="https://backend.invalid"
-            export BACKEND_URL="https://backend.invalid"
-          else
-            export VITE_BACKEND_URL="${VITE_BACKEND_URL:-$BACKEND_URL}"
-            export BACKEND_URL="${BACKEND_URL:-$VITE_BACKEND_URL}"
-          fi
-
           npm run build
 
       - name: Upload build artifact
@@ -86,63 +65,170 @@ jobs:
       - name: Run frontend unit tests
         shell: bash
         env:
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
+          VITE_BACKEND_URL: https://backend.invalid
+          BACKEND_URL: https://backend.invalid
         run: |
           set -euo pipefail
-
-          export VITE_BACKEND_URL="${VITE_BACKEND_URL:-https://backend.invalid}"
-          export BACKEND_URL="${BACKEND_URL:-https://backend.invalid}"
 
           npm run test --if-present
+          node --import tsx --test tests/unit/guestMarketplacePreviewStatus.test.tsx
 
-      - name: Validate requested E2E configuration
-        if: >-
-          ${{
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true
-          }}
+  e2e-production:
+    name: Run manually requested Cypress checks after production approval
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main' &&
+        inputs.run_e2e == true
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install frontend dependencies without deployment secrets
+        run: npm ci
+
+      - name: Validate approved E2E target configuration
         shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
         run: |
           set -euo pipefail
-
           if [ -z "$BACKEND_URL" ]; then
-            echo "::error::BACKEND_URL must be configured when run_e2e=true."
+            echo "::error::BACKEND_URL must be configured before the approved E2E run."
             exit 1
           fi
 
-      - name: Run Cypress E2E
-        if: >-
-          ${{
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true &&
-            env.BACKEND_URL != ''
-          }}
+      - name: Run Cypress against the approved backend
         shell: bash
         env:
-          CYPRESS_apiUrl: ${{ env.BACKEND_URL }}
-          VITE_BACKEND_URL: ${{ env.BACKEND_URL }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          CYPRESS_apiUrl: ${{ secrets.BACKEND_URL }}
         run: |
           set -euo pipefail
-
           npx cypress run --config baseUrl="$BACKEND_URL"
 
       - name: Upload Cypress artifacts
-        if: >-
-          ${{
-            always() &&
-            github.event_name == 'workflow_dispatch' &&
-            inputs.run_e2e == true &&
-            env.BACKEND_URL != ''
-          }}
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cypress-artifacts
+          name: cypress-artifacts-${{ github.run_id }}
           path: |
             cypress/videos
             cypress/screenshots
             cypress/results
             cypress/report
           if-no-files-found: ignore
+
+  root-dependency-security-contract:
+    name: Verify root dependency security contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Fail on production dependency advisories
+        run: npm audit --omit=dev --audit-level=moderate --registry=https://registry.npmjs.org/
+
+      - name: Validate root dependency and favicon contracts
+        run: >-
+          node --test
+          scripts/root-production-semver-overrides.test.mjs
+          scripts/generate-favicon.test.cjs
+          scripts/generate-desktop-icon.test.cjs
+          scripts/desktop-security-contract.test.mjs
+
+  desktop-packaging-validation:
+    name: Validate unsigned Windows desktop packages
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install exact locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Record desktop dependency paths
+        shell: pwsh
+        run: |
+          foreach ($package in @('electron', '@electron-internal/extract-zip', 'tar', '@electron/asar', '@electron/universal', 'glob', 'minimatch', 'semver', 'rimraf')) {
+            Write-Output "Dependency path: $package"
+            npm explain $package
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Enforce complete dependency audit gate
+        run: npm audit --audit-level=low --registry=https://registry.npmjs.org/
+
+      - name: Validate desktop dependency and permission contracts
+        run: node --test scripts/desktop-security-contract.test.mjs scripts/generate-desktop-icon.test.cjs
+
+      - name: Verify Electron binary
+        shell: pwsh
+        run: |
+          $electronOutput = @(& .\node_modules\.bin\electron.cmd --version)
+          if ($LASTEXITCODE -ne 0) { throw 'Electron binary version command failed.' }
+          $version = $electronOutput | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -Last 1
+          if ($version -ne 'v45.8.0') { throw 'Electron binary version did not match the reviewed pin.' }
+
+      - name: Build unsigned Windows packages without publishing
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run desktop:dist:nsis -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:dist:portable -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify both local package outputs
+        shell: pwsh
+        run: |
+          $outputs = @(Get-ChildItem desktop-dist -File)
+          $executables = @($outputs | Where-Object { $_.Extension -eq '.exe' })
+          if ($executables.Count -lt 2) { throw 'Both Windows executable packages were not produced.' }
+          if (-not ($executables.Name | Where-Object { $_ -match 'Setup.*\.exe$' })) {
+            throw 'The NSIS installer output is missing.'
+          }
+          if (-not ($executables.Name | Where-Object { $_ -match 'Portable.*\.exe$' })) {
+            throw 'The portable output is missing.'
+          }
+          Write-Output "Verified $($outputs.Count) local packaging outputs; no artifact upload or release step is configured."
 
   deploy:
     name: Deploy frontend to production (manual authorization required)
@@ -159,20 +245,34 @@ jobs:
     environment:
       name: production
 
-    env:
-      S3_BUCKET: ${{ secrets.S3_BUCKET }}
-      AWS_ACCESS_KEY_ID_VALUE: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY_VALUE: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_REGION_VALUE: ${{ secrets.AWS_REGION }}
-      CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
-
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Validate deployment configuration
         shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID_VALUE: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY_VALUE: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION_VALUE: ${{ secrets.AWS_REGION }}
         run: |
           set -euo pipefail
 
           missing=0
+
+          if [ -z "$BACKEND_URL" ]; then
+            echo "::error::BACKEND_URL is not configured in the protected production environment."
+            missing=1
+          fi
 
           if [ -z "$S3_BUCKET" ]; then
             echo "::error::S3_BUCKET is not configured."
@@ -200,21 +300,34 @@ jobs:
 
           echo "Production frontend deployment configuration is present."
 
-      - name: Download frontend build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist
+      - name: Install dependencies for approved production build
+        run: npm ci
+
+      - name: Build frontend after production approval
+        shell: bash
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          VITE_BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          DEPLOY_PRODUCTION: 'true'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$DEPLOY_PRODUCTION" = true
+          test -n "$BACKEND_URL"
+          npm run build
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v2
         with:
-          aws-access-key-id: ${{ env.AWS_ACCESS_KEY_ID_VALUE }}
-          aws-secret-access-key: ${{ env.AWS_SECRET_ACCESS_KEY_VALUE }}
-          aws-region: ${{ env.AWS_REGION_VALUE }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
 
       - name: Sync frontend build to S3
         shell: bash
+        env:
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
         run: |
           set -euo pipefail
 
@@ -233,10 +346,16 @@ jobs:
             --acl public-read
 
       - name: Invalidate CloudFront cache
-        if: ${{ env.CLOUDFRONT_DISTRIBUTION_ID != '' }}
         shell: bash
+        env:
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}
         run: |
           set -euo pipefail
+
+          if [ -z "$CLOUDFRONT_DISTRIBUTION_ID" ]; then
+            echo "CloudFront invalidation is not configured; skipping invalidation."
+            exit 0
+          fi
 
           aws cloudfront create-invalidation \
             --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \

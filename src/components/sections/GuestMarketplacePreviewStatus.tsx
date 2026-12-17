@@ -4,9 +4,10 @@ import { Link } from 'react-router-dom';
 type GuestMarketplacePreviewStatusProps = {
   error: boolean;
   onRetry: () => void;
+  retryAfterSeconds?: number | null;
 };
 
-const GuestMarketplacePreviewStatus: React.FC<GuestMarketplacePreviewStatusProps> = ({ error, onRetry }) => (
+const GuestMarketplacePreviewStatus: React.FC<GuestMarketplacePreviewStatusProps> = ({ error, onRetry, retryAfterSeconds }) => (
   <div
     className="grid h-full min-h-[12rem] place-items-center rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 text-center"
     role="status"
@@ -14,8 +15,8 @@ const GuestMarketplacePreviewStatus: React.FC<GuestMarketplacePreviewStatusProps
   >
     {error ? (
       <div>
-        <p className="text-sm font-semibold text-slate-800">Marketplace preview is temporarily unavailable.</p>
-        <p className="mt-1 text-xs leading-5 text-slate-500">Please try again in a moment.</p>
+        <p className="text-sm font-semibold text-slate-800">{retryAfterSeconds ? 'Marketplace preview is temporarily busy.' : 'Marketplace preview is temporarily unavailable.'}</p>
+        <p className="mt-1 text-xs leading-5 text-slate-500">{retryAfterSeconds ? 'Try again in about ' + retryAfterSeconds + ' seconds. You can continue browsing Scrolith.' : 'Please try again in a moment.'}</p>
         <button
           type="button"
           onClick={onRetry}

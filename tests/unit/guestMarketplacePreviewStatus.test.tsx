@@ -36,12 +36,19 @@ test('successful empty marketplace response keeps the truthful empty state witho
 });
 
 test('marketplace request failures stay distinct, retain fallback attempts, and retry resets loading', () => {
-  assert.match(showcaseSource, /sort: 'recommended'[\s\S]*?catch \{\s*requestFailed = true;\s*\}/);
+  assert.match(showcaseSource, /sort: 'recommended'[\s\S]*?catch \(error: any\)[\s\S]*?requestFailed = true;/);
   assert.match(showcaseSource, /sort: 'popular'/);
-  assert.match(showcaseSource, /fetchGuestJson\("\/homepage\/guest"\)/);
+  assert.match(showcaseSource, /CMSService\.getGuestHomepage\(\)/);
   assert.match(showcaseSource, /requestFailed && previewItems\.length === 0/);
-  assert.match(showcaseSource, /setMarketplacePreview\(\{ loading: false, loaded: true, gigs: \[\], error: true \}\)/);
+  assert.match(showcaseSource, /setMarketplacePreview\(\{ loading: false, loaded: true, gigs: \[\], error: true,/);
   assert.match(showcaseSource, /error=\{marketplacePreview\.error\}/);
   assert.match(showcaseSource, /loaded: false, gigs: \[\], error: false/);
   assert.match(showcaseSource, /min-h-\[13rem\][\s\S]*?sm:min-h-\[16rem\]/);
+});
+
+test('rate-limited preview displays retry guidance', () => {
+  const markup = renderToStaticMarkup(<MemoryRouter><GuestMarketplacePreviewStatus error retryAfterSeconds={15} onRetry={() => undefined} /></MemoryRouter>);
+  assert.match(markup, /temporarily busy/);
+  assert.match(markup, /15 seconds/);
+  assert.match(markup, /Retry preview/);
 });
