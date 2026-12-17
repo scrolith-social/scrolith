@@ -59,3 +59,18 @@ export function embedEicarInPng(png) {
 export function makeEicarPngMagicPayload() {
   return Buffer.concat([PNG_SIGNATURE, Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')]);
 }
+
+export function makeEicarUploadPayload(kind) {
+  const prefixes = {
+    png: { bytes: PNG_SIGNATURE, filename: 'synthetic-eicar.png', mimeType: 'image/png' },
+    jpeg: { bytes: Buffer.from([0xff, 0xd8, 0xff]), filename: 'synthetic-eicar.jpg', mimeType: 'image/jpeg' },
+    pdf: { bytes: Buffer.from('%PDF-1.4\n', 'ascii'), filename: 'synthetic-eicar.pdf', mimeType: 'application/pdf' }
+  };
+  const prefix = prefixes[kind];
+  if (!prefix) throw new TypeError('Unsupported synthetic EICAR payload kind');
+  return {
+    kind,
+    ...prefix,
+    buffer: Buffer.concat([prefix.bytes, Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')])
+  };
+}
