@@ -1,0 +1,17 @@
+{
+  "tenantId": "UNVERIFIED",
+  "subscriptionId": "UNVERIFIED",
+  "resourceGroup": "UNVERIFIED",
+  "registryName": "UNVERIFIED",
+  "apiAppName": "UNVERIFIED",
+  "publisherClientId": "UNVERIFIED",
+  "deployerClientId": "UNVERIFIED",
+  "apiImage": "UNVERIFIED",
+  "sourceCommit": "UNVERIFIED",
+  "dataDecision": {
+    "mode": "UNVERIFIED",
+    "ownerDecisionReference": "UNVERIFIED",
+    "recoveryAssessmentReference": "UNVERIFIED",
+    "restoreEvidenceReference": "UNVERIFIED"
+  }
+}
