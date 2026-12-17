@@ -32,17 +32,12 @@ The Windows packaging path now derives a separate multi-size ICO, including a
 256×256 entry, from the tracked `public/icon-512.png`. The website favicon is
 not overwritten or used as the desktop application icon.
 
-Exact-head workflow run
+Historical exact-head workflow run
 [`49948711033`](https://github.com/scrolith-social/scrolith/actions/runs/49948711033)
-on `bfa8575867a63d7bccf56783fdcc917e06749bd6` passed: locked installs,
-production dependency audit, root dependency/security contracts, frontend
-build/tests, full desktop audit at the configured moderate threshold,
-desktop dependency-path checks, Electron binary version check, icon
-generation, unsigned NSIS and portable packaging, and local output
-verification. The Cypress and production deployment jobs were skipped. This
-is credential-free packaging validation, not signing, publication, or a
-production release. The configured audit threshold does not make claims about
-findings below that threshold.
+on `bfa8575867a63d7bccf56783fdcc917e06749bd6` passed its then-configured
+moderate-severity audit and Windows package checks. A later refreshed audit
+identified the Low finding below, so that historical run is not evidence that
+the current full dependency graph was clean.
 
 After that run, a refreshed audit identified the Low-severity
 `minimatch` 11.0.8 advisory GHSA-3924-r96c-gp9w (CVE-2026-141514). The
@@ -51,9 +46,17 @@ packaging-only overrides now resolve affected `minimatch` 11.x consumers to
 the npmjs registry URL and integrity for 11.0.13. The full audit gate is
 therefore tightened to `--audit-level=low`. On the amended worktree,
 `npm audit --audit-level=low` and
-`npm audit --omit=dev --audit-level=low` each reported zero findings; fresh
-exact-head CI is required to validate the clean install and Windows package
-build after this amendment.
+`npm audit --omit=dev --audit-level=low` each reported zero findings.
+
+Exact-head workflow run
+[`49955250531`](https://github.com/scrolith-social/scrolith/actions/runs/49955250531)
+on `283a2504d01b7662f78035c969e83ae279e02808` passed the locked Windows
+install, dependency-path inspection, full audit at Low threshold, desktop and
+permission contracts, Electron binary check, unsigned NSIS/portable builds,
+and local output checks. The root production-security contract and frontend
+build/unit-test jobs also passed. Cypress and production deployment were
+skipped with both dispatch inputs false. This remains credential-free
+validation; no installer was uploaded, signed, or released.
 
 The local workstation still lacks enough free space for a clean full install
 and Windows package build. The focused icon/dependency/favicons tests passed
