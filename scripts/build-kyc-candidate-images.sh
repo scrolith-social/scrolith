@@ -258,7 +258,7 @@ build_and_scan_image() {
       "$effective_context/healthcheck/"
     effective_dockerfile="$tools_dir/deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile"
     effective_dockerfile_label='deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile'
-    source_record_image='golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586'
+    source_record_image='golang:1.27.5-alpine3.24@sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c'
   fi
 
   if [[ -n "$target" ]]; then build_args+=(--target "$target"); fi

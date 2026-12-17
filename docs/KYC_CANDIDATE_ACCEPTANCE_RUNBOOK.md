@@ -477,12 +477,19 @@ Container Apps' existing Redis command/arguments remain unchanged. This retains
 Redis 7 behavior while replacing the inherited vulnerable OS layers and unsafe
 image configuration from the old mirror-only approach.
 
-The bridge builder uses the official Go 1.27.4 Alpine 3.24 linux/amd64 digest
-`sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586`;
-the image build asserts `go version` is 1.27.4 before compiling the pinned bridge
-source. The digest was checked against Docker Hub's public tag metadata for
-`golang:1.27.4-alpine3.24`; it is a build-stage input and is not copied into the
-scratch runtime.
+The bridge builder now uses the official Go 1.27.5 Alpine 3.24 linux/amd64
+manifest digest `sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c`.
+The multi-platform OCI index is `sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868`.
+Docker Hub's manifest identifies the linux/amd64 child and the official-images
+source revision `6a281cfd65917e30ce60ab1398cf98e1e661c124`; the Dockerfile
+asserts `go version` is 1.27.5 before compiling the pinned bridge source. Go's
+[official release history](https://go.dev/doc/devel/release#go1.27.5) records
+security fixes in 1.27.5. The builder is a build-stage input and is not copied
+into the scratch runtime.
+The prior scan's 12 HIGH advisory rows came from the Go 1.27.4 builder and are
+historical evidence only; this update requires a fresh exact-image scan before
+any security disposition is changed. No image has been published by this source
+change.
 
 The credential-free build job also starts the rebuilt Redis image on an
 isolated Docker network using the same loopback bind, port, snapshot, and AOF
