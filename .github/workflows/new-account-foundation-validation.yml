@@ -1,0 +1,42 @@
+name: New account foundation offline validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/new-account/**'
+      - 'scripts/new-account-foundation.test.mjs'
+      - '.github/workflows/new-account-foundation-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.24.0'
+      - name: Obtain and verify the Bicep compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            https://github.com/Azure/bicep/releases/download/v0.50.24/bicep-linux-x64 \
+            --output "$RUNNER_TEMP/bicep"
+          printf '%s  %s\n' '34ed5bae619f0f3ed2a131ea8b297a4a7236ca848ff31118a36732b52885a01f' "$RUNNER_TEMP/bicep" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/bicep"
+          "$RUNNER_TEMP/bicep" --version
+      - name: Compile and inspect foundation
+        shell: bash
+        env:
+          BICEP_BIN: ${{ runner.temp }}/bicep
+        run: node --test scripts/new-account-foundation.test.mjs

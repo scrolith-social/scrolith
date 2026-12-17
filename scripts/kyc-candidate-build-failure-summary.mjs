@@ -20,6 +20,7 @@ const classifications = [
   ['buildkit-worker-unavailable', /deadlineexceeded|failed to dial.*grpc|no worker found|worker.{0,40}unavailable/i],
   ['base-image-pull-failed', /failed to resolve source metadata|pull access denied|manifest unknown|no matching manifest/i],
   ['network-fetch-failed', /network is unreachable|connection reset|temporary failure in name resolution|i\/o timeout|unexpected eof/i],
+  ['download-not-found', /wget: server returned error: HTTP\/\d(?:\.\d)? 404 Not Found/i],
   ['apk-package-resolution-failed', /unsatisfiable constraints|unable to select packages|apk add.{0,80}(failed|error)/i],
   ['npm-install-failed', /npm error|npm err!|npm ci.{0,80}(failed|error)/i],
   ['go-build-or-test-failed', /go test.{0,80}failed|go build.{0,80}failed|undefined:|cannot find package/i],
