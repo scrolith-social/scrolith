@@ -119,9 +119,10 @@ jobs:
             docker rm --force scrolith-ci-kyc-scanner >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
+          export KYC_ACCEPTANCE_EVIDENCE="$RUNNER_TEMP/kyc-acceptance-summary.json"
           for attempt in $(seq 1 120); do
             if docker exec scrolith-ci-kyc-scanner sh -c 'echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG'; then break; fi
-            if [[ "$attempt" -eq 120 ]]; then echo 'Disposable scanner did not become ready' >&2; exit 1; fi
+            if [[ "$attempt" -eq 120 ]]; then printf '{"schemaVersion":1,"checks":[],"failureCategory":"scanner-not-ready"}\n' > "$KYC_ACCEPTANCE_EVIDENCE"; echo 'Disposable scanner did not become ready' >&2; exit 1; fi
             sleep 5
           done
           node geezle-backend/scripts/kyc-browser-setup.mjs
@@ -139,7 +140,6 @@ jobs:
           done
           export CERT_RESULTS_DIR="$RUNNER_TEMP/kyc-private-results"
           export CERT_STORAGE_STATE="$RUNNER_TEMP/kyc-synthetic-state.json"
-          export KYC_ACCEPTANCE_EVIDENCE="$RUNNER_TEMP/kyc-acceptance-summary.json"
           export SCROLITH_E2E_SIGNUP_EMAIL="kyc-synthetic-${GITHUB_RUN_ID}@example.invalid"
           export SCROLITH_E2E_SIGNUP_PASSWORD="Local-CI-${GITHUB_RUN_ID}-only"
           echo "::add-mask::$SCROLITH_E2E_SIGNUP_PASSWORD"

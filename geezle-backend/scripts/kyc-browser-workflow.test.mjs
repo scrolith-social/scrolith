@@ -21,6 +21,8 @@ test('acceptance retains only a redacted summary artifact on success and failure
   const workflow = await readFile(new URL('../../.github/workflows/kyc-isolated-browser-acceptance.yml', import.meta.url), 'utf8');
   const harness = await readFile(new URL('./kyc-browser-acceptance.mjs', import.meta.url), 'utf8');
   assert.match(workflow, /name: Upload synthetic acceptance summary[\s\S]*?if: always\(\)[\s\S]*?path: \$\{\{ runner\.temp \}\}\/kyc-acceptance-summary\.json/);
+  assert.match(workflow, /export KYC_ACCEPTANCE_EVIDENCE="\$RUNNER_TEMP\/kyc-acceptance-summary\.json"[\s\S]*?node geezle-backend\/scripts\/kyc-browser-log-summary\.mjs "\$logfile"/);
+  assert.match(workflow, /"failureCategory":"scanner-not-ready"/);
   assert.match(harness, /KYC_ACCEPTANCE_CHECK=/);
   assert.match(harness, /KYC_ACCEPTANCE_FAILURE=/);
   assert.match(harness, /classifyAcceptanceFailure\(error\)/);

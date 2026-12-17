@@ -1,12 +1,16 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 
 export function classifyStartup(log) {
   const categories = [
     ['missing-module', /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find (?:module|package)|Failed to resolve import|Could not resolve/i],
-    ['vite-config', /failed to load config from|error when starting (?:the )?dev server|invalid vite config/i],
     ['private-browser-env-refused', /Refusing to (?:build|start) with credential-like environment variables/i],
+    ['vite-config-esm-context', /__dirname is not defined|require is not defined in ES module scope|Cannot use require.{0,80}outside a module/i],
+    ['vite-config-syntax', /SyntaxError|Unexpected token|Parse error/i],
+    ['vite-config-plugin', /(?:failed to resolve|could not resolve).{0,100}plugin|plugin.{0,100}(?:not found|could not be resolved)/i],
+    ['vite-config-postcss', /(?:failed to load|cannot find|not found).{0,100}postcss|postcss.{0,100}(?:failed|not found|cannot find)/i],
+    ['vite-config', /failed to load config from|error when starting (?:the )?dev server|invalid vite config/i],
     ['missing-configuration', /missing (required )?(environment|config|variable)|required environment variable|environment variable .{0,80} (missing|required)/i],
     ['database-connection', /P1001|P1000|P1017|database.*(unavailable|connection|refused|authentication|failed)|ECONNREFUSED.{0,80}5432/i],
     ['redis-connection', /redis.{0,100}(connection|unavailable|refused|failed)|ECONNREFUSED.{0,80}6379/i],
@@ -49,7 +53,19 @@ async function main(args) {
   if (args.length !== 1) throw new Error('invalid arguments');
   let log = '';
   try { log = await readFile(resolve(args[0]), 'utf8'); } catch { /* no raw path is emitted */ }
-  process.stdout.write('startup_failure_category=' + classifyStartup(log) + '\n');
+  const category = classifyStartup(log);
+  const destination = process.env.KYC_ACCEPTANCE_EVIDENCE;
+  const runnerTemp = process.env.RUNNER_TEMP;
+  if (destination && runnerTemp && resolve(dirname(destination)) === resolve(runnerTemp) &&
+      basename(destination) === 'kyc-acceptance-summary.json') {
+    try {
+      await writeFile(destination, JSON.stringify({ schemaVersion: 1, checks: [], failureCategory: 'startup:' + category }, null, 2));
+    } catch {
+      process.stderr.write('KYC_ACCEPTANCE_SUMMARY_WRITE=failed\n');
+      process.exitCode = 1;
+    }
+  }
+  process.stdout.write('startup_failure_category=' + category + '\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main(process.argv.slice(2)).catch(() => { process.stderr.write('startup classification failed\n'); process.exitCode = 1; });

@@ -8,6 +8,10 @@ for (const [text, label] of [
   ['Error: Cannot find module fake-secret', 'missing-module'],
   ['Failed to resolve import /synthetic/private/path', 'missing-module'],
   ['failed to load config from /private/runner/vite.config.ts', 'vite-config'],
+  ['failed to load config from /private/runner/vite.config.ts\nReferenceError: __dirname is not defined in ES module scope', 'vite-config-esm-context'],
+  ['failed to load config from /private/runner/vite.config.ts\nSyntaxError: Unexpected token at /private/file', 'vite-config-syntax'],
+  ['failed to load config from /private/runner/vite.config.ts\nplugin package could not be resolved at /private/path', 'vite-config-plugin'],
+  ['failed to load config from /private/runner/vite.config.ts\nfailed to load PostCSS config /private/path', 'vite-config-postcss'],
   ['Refusing to build with credential-like environment variables: PRIVATE_KEY', 'private-browser-env-refused'],
   ['P1001: synthetic-secret-value', 'database-connection'],
   ['redis connection refused synthetic-token', 'redis-connection'],
@@ -29,6 +33,31 @@ test('CLI emits only a fixed category for an unreadable path', () => {
 
 test('classifies empty startup output without exposing the path', () => {
   assert.equal(classifyStartup(''), 'empty-log');
+});
+
+test('startup diagnostic emits an allowlisted failure summary to the runner temp directory', async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = await mkdtemp(join(tmpdir(), 'kyc-summary-'));
+  try {
+    const log = join(directory, 'private.log');
+    const evidence = join(directory, 'kyc-acceptance-summary.json');
+    await writeFile(log, 'failed to load config from /private/path\nUnknown private text: token=secret', 'utf8');
+    const script = fileURLToPath(new URL('./kyc-browser-log-summary.mjs', import.meta.url));
+    const r = spawnSync(process.execPath, [script, log], {
+      encoding: 'utf8',
+      env: { ...process.env, RUNNER_TEMP: directory, KYC_ACCEPTANCE_EVIDENCE: evidence }
+    });
+    assert.equal(r.status, 0, `summary subprocess stderr=${r.stderr}; stdout=${r.stdout}`);
+    assert.equal(r.stdout, 'startup_failure_category=vite-config\n');
+    assert.equal(r.stderr, '');
+    const summary = await readFile(evidence, 'utf8');
+    assert.match(summary, /"failureCategory": "startup:vite-config"/);
+    assert.doesNotMatch(summary, /private|secret|token|Unknown/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('acceptance failures expose only allowlisted check names and safe categories', async () => {
