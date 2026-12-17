@@ -159,6 +159,7 @@ jobs:
           node --test
           scripts/root-production-semver-overrides.test.mjs
           scripts/generate-favicon.test.cjs
+          scripts/generate-desktop-icon.test.cjs
           scripts/desktop-security-contract.test.mjs
 
   desktop-packaging-validation:
@@ -194,7 +195,7 @@ jobs:
         run: npm audit --audit-level=moderate --registry=https://registry.npmjs.org/
 
       - name: Validate desktop dependency and permission contracts
-        run: node --test scripts/desktop-security-contract.test.mjs
+        run: node --test scripts/desktop-security-contract.test.mjs scripts/generate-desktop-icon.test.cjs
 
       - name: Verify Electron binary
         shell: pwsh

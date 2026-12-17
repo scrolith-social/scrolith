@@ -28,6 +28,17 @@ test('desktop uses the patched Electron line and supported host Node', () => {
   assert.doesNotMatch(ciSecretsWorkflow, /node-version:\s*['\"]?18\b/);
 });
 
+test('Windows packaging uses a generated high-resolution app icon, not the web favicon', () => {
+  assert.equal(packageJson.build.win.icon, 'desktop-build-assets/scrolith-win.ico');
+  assert.equal(packageJson.scripts['desktop:dist:nsis'].startsWith('node scripts/generate-desktop-icon.cjs && electron-builder'), true);
+  assert.equal(packageJson.scripts['desktop:dist:portable'].startsWith('node scripts/generate-desktop-icon.cjs && electron-builder'), true);
+  assert.ok(!packageJson.build.files.includes('desktop-build-assets/**/*'));
+
+  const jobStart = ciWorkflow.indexOf('  desktop-packaging-validation:');
+  const job = ciWorkflow.slice(jobStart, ciWorkflow.indexOf('\n  deploy:', jobStart));
+  assert.match(job, /npm run desktop:dist:nsis[\s\S]*npm run desktop:dist:portable/);
+});
+
 test('tar remediation is scoped to Electron packaging consumers and resolves patched tar', () => {
   assert.equal(packageJson.overrides['app-builder-lib']?.tar, '8.1.9');
   assert.equal(packageJson.overrides['@electron/rebuild']?.['node-gyp']?.tar, '8.1.9');

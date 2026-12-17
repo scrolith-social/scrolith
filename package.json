@@ -14,8 +14,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "desktop:dist": "npm run desktop:dist:nsis && npm run desktop:dist:portable",
-    "desktop:dist:nsis": "electron-builder --win nsis --x64 -c.win.artifactName=Scrolith-Desktop-Setup-${version}-${arch}.${ext}",
-    "desktop:dist:portable": "electron-builder --win portable --x64 -c.win.artifactName=Scrolith-Desktop-Portable-${version}-${arch}.${ext}",
+    "desktop:dist:nsis": "node scripts/generate-desktop-icon.cjs && electron-builder --win nsis --x64 -c.win.artifactName=Scrolith-Desktop-Setup-${version}-${arch}.${ext}",
+    "desktop:dist:portable": "node scripts/generate-desktop-icon.cjs && electron-builder --win portable --x64 -c.win.artifactName=Scrolith-Desktop-Portable-${version}-${arch}.${ext}",
     "desktop:publish:gcs": "powershell -ExecutionPolicy Bypass -File scripts/publish-desktop-release.ps1",
     "test:mobile:unit": "node --import tsx --test tests/unit/**/*.test.ts",
     "test:mobile:release": "node scripts/mobile-release-gate.cjs",
@@ -114,7 +114,7 @@
       }
     ],
     "win": {
-      "icon": "public/favicon.ico",
+      "icon": "desktop-build-assets/scrolith-win.ico",
       "signtoolOptions": {
         "publisherName": "Scrolith"
       }
