@@ -76,3 +76,9 @@ test('deployment PR validation watches and executes this secret-boundary contrac
   assert.match(releaseValidation, /Check generic CI secret boundary and protected production build[\s\S]*?scripts\/ci-workflow-secret-boundary\.test\.mjs/);
   assert.match(releaseValidation, /Compile production API deployer proposal without Azure credentials/);
 });
+
+test('both workflows use immutable action revisions', () => {
+  for (const yaml of [workflow, read('../.github/workflows/ci-secrets.yml')]) {
+    for (const [, ref] of yaml.matchAll(/uses:\s*([^\s]+)/g)) assert.match(ref, /@[a-f0-9]{40}$/);
+  }
+});
