@@ -127,6 +127,8 @@ test('private KYC API log parser emits only fixed error categories', () => {
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document P2002'), 'database-unique-constraint');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document P2022'), 'database-column-missing');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document P2034'), 'database-transaction-conflict');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document PrismaClientInitializationError'), 'database-initialization-failure');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document PrismaClientUnknownRequestError'), 'database-request-failure');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document UPLOAD_RESERVATION_FAILED'), 'upload-processing-error');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document UPLOAD_IN_PROGRESS'), 'upload-state-conflict');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document ERR_INVALID_ARG_TYPE'), 'runtime-error');

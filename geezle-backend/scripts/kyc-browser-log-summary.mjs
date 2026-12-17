@@ -126,18 +126,23 @@ export function classifyKycApiDiagnostic(log) {
     ['ECONNRESET', 'dependency-connection-failure'],
     ['PrismaClientKnownRequestError', 'database-error'],
     ['PrismaClientValidationError', 'database-validation-error'],
+    ['PrismaClientInitializationError', 'database-initialization-failure'],
+    ['PrismaClientRustPanicError', 'database-engine-failure'],
+    ['PrismaClientUnknownRequestError', 'database-request-failure'],
     ['P1000', 'database-connection-failure'], ['P1001', 'database-connection-failure'],
     ['P1002', 'database-connection-failure'], ['P1003', 'database-connection-failure'],
     ['P1008', 'database-timeout'], ['P1017', 'database-connection-failure'],
+    ['P2024', 'database-pool-timeout'], ['P2028', 'database-transaction-error'],
+    ['P2034', 'database-transaction-conflict'],
     ['P2002', 'database-unique-constraint'], ['P2003', 'database-foreign-key-constraint'],
     ['P2014', 'database-required-relation'], ['P2021', 'database-table-missing'],
     ['P2022', 'database-column-missing'], ['P2025', 'database-record-missing'],
-    ['P2034', 'database-transaction-conflict'],
     ['TypeError', 'application-type-error'], ['ReferenceError', 'application-reference-error']
   ]);
   const exact = known.get(opaqueCode);
   if (exact) return exact;
-  if (/^P\d{4}$/.test(opaqueCode) || opaqueCode.startsWith('PrismaClient')) return 'database-query-error';
+  if (/^P\d{4}$/.test(opaqueCode)) return 'database-query-error';
+  if (opaqueCode.startsWith('PrismaClient')) return 'database-client-error';
   if (/^KYC_STORAGE_CLEANUP_/.test(opaqueCode)) return 'storage-cleanup-failure';
   if (/^KYC_STORAGE_/.test(opaqueCode)) return 'storage-failure';
   if (/^SCANNER_/.test(opaqueCode)) return 'scanner-failure';
