@@ -19,19 +19,35 @@ web security. The minimal preload uses only Electron's supported bridge and
 
 ## Validation boundary
 
-The PR adds a Windows-hosted, read-only-permission CI job that installs the
-locked dependency tree, runs the full dependency audit, verifies the Electron
-binary, and builds unsigned NSIS and portable packages with `--publish never`.
-It does not upload the installers or invoke the release workflow. Signing and
-publishing secrets are not referenced by the job.
+The Windows-hosted, read-only-permission CI job installs the locked dependency
+tree, records `npm explain` paths, runs the full dependency audit at the
+moderate-or-higher gate, verifies the Electron binary, and builds unsigned
+NSIS and portable packages with `--publish never`. It verifies that both
+executables exist locally; it does not upload them or invoke the release
+workflow. Signing and publishing secrets are not referenced by the job.
 
-The local workstation has insufficient free space for a clean full install.
-The exact lockfile audit request also returned HTTP 400 from the npm audit
-service during local validation. Therefore the lockfile's resolved package
-versions are verified, but the new full-tree audit and Windows packaging are
-not considered passed until the exact-head GitHub checks finish successfully.
-Any nonzero audit result remains a blocking finding; this change adds no
-suppression or exception.
+The first exact-head packaging attempt identified the concrete failure:
+`public/favicon.ico` is 128×128, below electron-builder's Windows icon minimum.
+The Windows packaging path now derives a separate multi-size ICO, including a
+256×256 entry, from the tracked `public/icon-512.png`. The website favicon is
+not overwritten or used as the desktop application icon.
+
+Exact-head workflow run
+[`49948711033`](https://github.com/scrolith-social/scrolith/actions/runs/49948711033)
+on `bfa8575867a63d7bccf56783fdcc917e06749bd6` passed: locked installs,
+production dependency audit, root dependency/security contracts, frontend
+build/tests, full desktop audit at the configured moderate threshold,
+desktop dependency-path checks, Electron binary version check, icon
+generation, unsigned NSIS and portable packaging, and local output
+verification. The Cypress and production deployment jobs were skipped. This
+is credential-free packaging validation, not signing, publication, or a
+production release. The configured audit threshold does not make claims about
+findings below that threshold.
+
+The local workstation still lacks enough free space for a clean full install
+and Windows package build. The focused icon/dependency/favicons tests passed
+locally using a clean temporary install of the exact `png-to-ico@3.0.2`
+dependency. No local full-tree audit result is claimed.
 
 ## Scope
 
