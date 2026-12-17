@@ -270,6 +270,7 @@ const applySessionGuards = () => {
       'notifications',
       'fullscreen',
       'clipboard-sanitized-write',
+      'display-capture',
       'media',
       'geolocation'
     ]);
@@ -283,6 +284,7 @@ const applySessionGuards = () => {
       'notifications',
       'fullscreen',
       'clipboard-sanitized-write',
+      'display-capture',
       'media',
       'geolocation'
     ]);
