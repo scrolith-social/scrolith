@@ -21,6 +21,7 @@ test('acceptance uses guarded loopback services and a real test server without a
 test('acceptance retains only a redacted summary artifact on success and failure', async () => {
   const workflow = await readFile(new URL('../../.github/workflows/kyc-isolated-browser-acceptance.yml', import.meta.url), 'utf8');
   const harness = await readFile(new URL('./kyc-browser-acceptance.mjs', import.meta.url), 'utf8');
+  const eicarFixture = await readFile(new URL('./kyc-browser-eicar-fixture.mjs', import.meta.url), 'utf8');
   assert.match(workflow, /name: Upload synthetic acceptance summary[\s\S]*?if: always\(\)[\s\S]*?path: \$\{\{ runner\.temp \}\}\/kyc-acceptance-summary\.json/);
   assert.match(workflow, /export KYC_ACCEPTANCE_EVIDENCE="\$RUNNER_TEMP\/kyc-acceptance-summary\.json"[\s\S]*?node geezle-backend\/scripts\/kyc-browser-log-summary\.mjs "\$logfile"/);
   assert.match(workflow, /"failureCategory":"scanner-not-ready"/);
@@ -41,7 +42,11 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /summarizeKycHttpResponse\(httpResponse\.status, httpResponse\.code\)/);
   assert.match(harness, /const infectedBody = await infected\.json\(\)\.catch\(\(\) => null\)/);
   assert.match(harness, /record\('eicar_rejected', infected\.status\(\) === 422, \{ status: infected\.status\(\), code: infectedBody\?\.code \}\)/);
-  assert.match(harness, /scanBufferWithClamAv\(Buffer\.from\('X5O!P%@AP\[4\\\\PZX54\(P\^\)7CC\)7\}\$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!\$H\+H\*'\)\)/);
+  assert.match(harness, /const eicarPng = embedEicarInPng\(png\)/);
+  assert.match(harness, /scanBufferWithClamAv\(eicarPng\)/);
+  assert.match(harness, /upload\('drivers_license', eicarPng, 'eicar'\)/);
+  assert.match(eicarFixture, /makeChunk\('tEXt', text\)/);
+  assert.match(eicarFixture, /PNG is missing a terminal IEND chunk/);
   assert.match(harness, /record\('scanner_eicar_signature_detected', eicarProbe\.infected && !eicarProbe\.clean && !eicarProbe\.unavailable\)/);
   assert.match(harness, /classifyKycApiDiagnostic\(await readFile\(apiLog, 'utf8'\)\.catch\(\(\) => ''\)\)/);
   assert.match(workflow, /export KYC_API_PRIVATE_LOG="\$RUNNER_TEMP\/kyc-api-private\.log"/);

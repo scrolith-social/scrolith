@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
+import { EICAR_TEST_SIGNATURE, embedEicarInPng } from './kyc-browser-eicar-fixture.mjs';
 import { classifyAcceptanceFailure, classifyKycApiDiagnostic, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
@@ -211,12 +212,14 @@ try {
   await readFile(statePath);
   await readFile(secondStatePath);
   setStage('scanner-eicar-signature-preflight');
-  const eicarProbe = await scanBufferWithClamAv(Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'));
-  record('scanner_eicar_signature_detected', eicarProbe.infected && !eicarProbe.clean && !eicarProbe.unavailable);
   setStage('connect-database');
   await pg.connect();
   setStage('create-synthetic-image');
   const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
+  const eicarPng = embedEicarInPng(png);
+  setStage('scanner-eicar-signature-preflight');
+  const eicarProbe = await scanBufferWithClamAv(eicarPng);
+  record('scanner_eicar_signature_detected', eicarProbe.infected && !eicarProbe.clean && !eicarProbe.unavailable);
   setStage('list-existing-blobs');
   const before = await listBlobs();
   setStage('count-existing-documents');
@@ -264,9 +267,9 @@ try {
     record('second_account_cannot_see_first_document', secondResult.status === 200 && !JSON.stringify(secondResult.payload).includes(body.data.documentId));
   } finally { await second.close(); }
 
-  const eicar = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
   setStage('eicar-upload');
-  const infected = await upload('drivers_license', Buffer.concat([png, eicar]), 'eicar');
+  assert.ok(eicarPng.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')));
+  const infected = await upload('drivers_license', eicarPng, 'eicar');
   const infectedBody = await infected.json().catch(() => null);
   record('eicar_rejected', infected.status() === 422, { status: infected.status(), code: infectedBody?.code });
   record('infected_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
