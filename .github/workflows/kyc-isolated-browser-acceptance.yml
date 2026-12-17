@@ -28,7 +28,7 @@ jobs:
       AZURE_STORAGE_CONTAINER: uploads
       DATABASE_URL: postgresql://scrolith_test:ci-only@127.0.0.1:5432/scrolith_test
       PG_ADMIN_URL: postgresql://scrolith_test:ci-only@127.0.0.1:5432/postgres
-      TEST_DB_KIND: disposable
+      TEST_DB_KIND: local-disposable
       TEST_DB_PROJECT: local-only
       TEST_DB_INSTANCE: local-disposable-postgres-test
       TEST_DB_NAME: scrolith_test
@@ -141,6 +141,8 @@ jobs:
           export SCROLITH_E2E_SIGNUP_PASSWORD="Local-CI-${GITHUB_RUN_ID}-only"
           echo "::add-mask::$SCROLITH_E2E_SIGNUP_PASSWORD"
           (cd geezle && npx playwright test --config tests/certification/playwright.config.ts --project=desktop-chrome tests/certification/specs/signup-human-verification.local.spec.ts)
+          export CERT_SECOND_STORAGE_STATE="$RUNNER_TEMP/kyc-synthetic-state-b.json"
+          (cd geezle && CERT_STORAGE_STATE="$CERT_SECOND_STORAGE_STATE" SCROLITH_E2E_SIGNUP_EMAIL="kyc-synthetic-b-${GITHUB_RUN_ID}@example.invalid" npx playwright test --config tests/certification/playwright.config.ts --project=desktop-chrome tests/certification/specs/signup-human-verification.local.spec.ts)
           node geezle-backend/scripts/kyc-browser-acceptance.mjs
       - name: Upload synthetic acceptance summary
         if: always()

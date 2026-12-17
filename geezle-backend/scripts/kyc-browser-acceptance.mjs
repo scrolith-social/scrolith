@@ -31,8 +31,10 @@ const { BlobServiceClient } = backendRequire('@azure/storage-blob');
 const { Client } = backendRequire('pg');
 const statePath = process.env.CERT_STORAGE_STATE;
 const evidencePath = process.env.KYC_ACCEPTANCE_EVIDENCE;
-if (!statePath || !evidencePath) throw new Error('Missing private state or evidence path');
+const secondStatePath = process.env.CERT_SECOND_STORAGE_STATE;
+if (!statePath || !secondStatePath || !evidencePath) throw new Error('Missing private state or evidence path');
 await readFile(statePath); // Created by supported signup flow, never printed.
+await readFile(secondStatePath);
 const blob = BlobServiceClient.fromConnectionString('UseDevelopmentStorage=true').getContainerClient('uploads');
 const pg = new Client({ connectionString: process.env.DATABASE_URL });
 const browser = await chromium.launch({ headless: true });
@@ -68,7 +70,7 @@ try {
   const accepted = await upload('passport', png);
   record('clean_upload_accepted', accepted.status() === 201);
   const body = await accepted.json();
-  record('response_private', body.success === true && !body.data?.url && !body.data?.fileUrl);
+  record('response_private', body.success === true && typeof body.data?.documentId === 'string' && body.data.documentId.length > 0 && !body.data?.url && !body.data?.fileUrl);
   await page.getByTestId('kyc-doc-slot-passport').getByText(/saved on form/i).waitFor({ timeout: 30000 });
   record('document_row_persisted', await countDocs() === baseline + 1);
   const after = await listBlobs();
@@ -77,6 +79,26 @@ try {
   await page.getByRole('button', { name: 'Start Verification' }).click({ timeout: 45000 });
   await page.getByTestId('kyc-doc-slot-passport').getByText(/saved on form/i).waitFor({ timeout: 30000 });
   record('session_and_document_restored_after_reload', true);
+
+  const idempotencyKey = (await accepted.request().allHeaders())['idempotency-key'];
+  assert.ok(idempotencyKey, 'the real upload must send an idempotency key');
+  const replayHandler = (route) => route.continue({ headers: { ...route.request().headers(), 'idempotency-key': idempotencyKey } });
+  await page.route('**/api/kyc/uploads', replayHandler);
+  const replay = await upload('passport', png);
+  const replayBody = await replay.json();
+  record('duplicate_retry_replayed', replay.status() === 200 && replayBody.data?.replayed === true);
+  await page.unroute('**/api/kyc/uploads', replayHandler);
+  record('duplicate_not_retained_twice', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
+
+  const second = await browser.newContext({ storageState: secondStatePath });
+  try {
+    const secondPage = await second.newPage();
+    const status = secondPage.waitForResponse((r) => r.url().includes('/api/kyc/me') && r.request().method() === 'GET', { timeout: 45000 });
+    await secondPage.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+    const secondResult = await status;
+    const secondBody = await secondResult.json();
+    record('second_account_cannot_see_first_document', secondResult.ok() && !JSON.stringify(secondBody).includes(body.data.documentId));
+  } finally { await second.close(); }
 
   const eicar = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
   const infected = await upload('drivers_license', Buffer.concat([png, eicar]));
@@ -88,6 +110,15 @@ try {
   record('scanner_outage_rejected', unavailable.status() >= 500);
   record('outage_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
 
+  execFileSync('docker', ['start', 'scrolith-ci-kyc-scanner'], { stdio: 'ignore', timeout: 15000 });
+  let ready = false;
+  for (let i = 0; i < 120 && !ready; i += 1) {
+    try { execFileSync('docker', ['exec', 'scrolith-ci-kyc-scanner', 'sh', '-c', 'echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG'], { stdio: 'ignore', timeout: 5000 }); ready = true; }
+    catch { await new Promise((resolve) => setTimeout(resolve, 2000)); }
+  }
+  record('scanner_recovered', ready);
+  const recovered = await upload('drivers_license', png);
+  record('upload_after_recovery', recovered.status() === 201 && await countDocs() === baseline + 2);
   const unauth = await fetch(api + '/kyc/me');
   record('unauthenticated_access_denied', unauth.status === 401);
   await writeFile(evidencePath, JSON.stringify({ schemaVersion: 1, executionId: randomUUID(), checks: outcomes }, null, 2));
