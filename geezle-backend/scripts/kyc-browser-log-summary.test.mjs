@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { classifyStartup, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
+import { classifySafeBrowserError, classifyStartup, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
 
 for (const [text, label] of [
   ['Error: Cannot find module fake-secret', 'missing-module'],
@@ -94,4 +94,20 @@ test('browser failure context keeps only fixed route and state categories', () =
     kycStatusMounted: true, retryActionVisible: true
   });
   assert.doesNotMatch(JSON.stringify(unsafe), /secret|token|private|123/);
+});
+
+test('navigation diagnostics classify only known errors and never return message contents', () => {
+  for (const [message, category] of [
+    ['page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:3000/?token=secret', 'navigation-connection-refused'],
+    ['page.goto: net::ERR_CONNECTION_RESET at http://127.0.0.1:3000', 'navigation-connection-reset'],
+    ['page.goto: net::ERR_ABORTED; private value', 'navigation-aborted'],
+    ['page.goto: net::ERR_NAME_NOT_RESOLVED', 'navigation-name-resolution'],
+    ['Target page, context or browser has been closed', 'browser-target-closed'],
+    ['opaque credential-bearing message', 'unclassified-browser-error']
+  ]) {
+    const result = classifySafeBrowserError(new Error(message));
+    assert.equal(result, category);
+    assert.doesNotMatch(result, /secret|token|private|credential/);
+  }
+  assert.equal(classifySafeBrowserError(Object.assign(new Error('Timeout 45000ms exceeded'), { name: 'TimeoutError' })), 'browser-timeout');
 });

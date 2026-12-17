@@ -82,6 +82,17 @@ export function summarizeBrowserContext(pathname, authState, followRequired, kyc
   };
 }
 
+export function classifySafeBrowserError(error) {
+  const message = typeof error?.message === 'string' ? error.message : '';
+  if (error?.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(message)) return 'browser-timeout';
+  if (/net::ERR_CONNECTION_REFUSED/i.test(message)) return 'navigation-connection-refused';
+  if (/net::ERR_CONNECTION_RESET/i.test(message)) return 'navigation-connection-reset';
+  if (/net::ERR_ABORTED/i.test(message)) return 'navigation-aborted';
+  if (/net::ERR_NAME_NOT_RESOLVED/i.test(message)) return 'navigation-name-resolution';
+  if (/Target (?:page|context|browser).*closed|Target closed/i.test(message)) return 'browser-target-closed';
+  return 'unclassified-browser-error';
+}
+
 export function classifyAcceptanceFailure(error) {
   if (error?.message === 'Refusing a non-disposable KYC acceptance environment') return 'refused_environment';
   if (error?.name === 'KycAcceptanceStateError' && acceptanceStages.has(error.message)) {

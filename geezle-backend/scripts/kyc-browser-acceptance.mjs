@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { classifyAcceptanceFailure, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
+import { classifyAcceptanceFailure, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
 let failureReported = false;
@@ -125,7 +125,15 @@ const waitForAuthenticatedRouteState = async (prefix) => {
 };
 const openForm = async (prefix) => {
   setStage(prefix + '-route');
-  await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+  try {
+    await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+  } catch (error) {
+    failureContext = {
+      ...summarizeBrowserContext(new URL(page.url()).pathname, null, null, false, false),
+      navigationError: classifySafeBrowserError(error)
+    };
+    throw error;
+  }
   await waitForAuthenticatedRouteState(prefix + '-form');
   let route = new URL(page.url()).pathname;
   if (route === '/auth/follow-onboarding') {

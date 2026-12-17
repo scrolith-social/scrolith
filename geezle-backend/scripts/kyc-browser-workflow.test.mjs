@@ -39,6 +39,7 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /context\.storageState\(\{ path: statePath \}\)/);
   assert.match(harness, /data-follow-onboarding-required/);
   assert.match(harness, /summarizeBrowserContext\(/);
+  assert.match(harness, /classifySafeBrowserError\(error\)/);
   assert.doesNotMatch(harness, /AuthService\.completeFollowOnboarding|fetch\([^\n]*follow-onboarding\/complete/);
   assert.match(harness, /localStorage\.getItem\('token'\).*localStorage\.getItem\('accessToken'\)/);
   assert.match(harness, /second_account_cannot_see_first_document/);
