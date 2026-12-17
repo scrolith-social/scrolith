@@ -43,6 +43,15 @@ test('pull-request build has no secret-bearing environment or secret references'
   assert.doesNotMatch(workflow, /pull_request_target:/, 'privileged pull_request_target is not allowed');
 });
 
+test('build validates the repository root with supported Node and executes real tests', () => {
+  assert.match(buildJob, /node-version:\s*'22\.24\.0'/);
+  assert.match(buildJob, /Install dependencies[\s\S]*?run:\s*npm ci/);
+  assert.match(buildJob, /Build root application[\s\S]*?test -f package\.json[\s\S]*?npm run build/);
+  assert.match(buildJob, /Run required frontend certification unit tests[\s\S]*?test -f package\.json[\s\S]*?npm run test:cert:unit/);
+  assert.doesNotMatch(buildJob, /--if-present/);
+  assert.doesNotMatch(buildJob, /cd geezle-backend/);
+});
+
 test('workflow and jobs grant read-only repository access without cloud identity', () => {
   assert.match(beforeJobs, /^permissions:\s*\n  contents:\s*read\s*$/m);
   assert.match(buildJob, /permissions:\s*\n      contents:\s*read/);
