@@ -1,0 +1,152 @@
+name: Isolated KYC browser acceptance
+
+on:
+  pull_request:
+    branches: [backend/main]
+    paths:
+      - '.github/workflows/kyc-isolated-browser-acceptance.yml'
+      - 'geezle-backend/scripts/kyc-browser-*.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+      NODE_ENV: test
+      APP_RUNTIME: test
+      KYC_ACCEPTANCE_DISPOSABLE: 'true'
+      KYC_CLAMAV_FAIL_OPEN: 'false'
+      CLAMAV_MODE: tcp
+      CLAMAV_HOST: 127.0.0.1
+      CLAMAV_PORT: '3310'
+      AZURE_STORAGE_CONNECTION_STRING: UseDevelopmentStorage=true
+      AZURE_STORAGE_CONTAINER: uploads
+      DATABASE_URL: postgresql://scrolith_test:ci-only@127.0.0.1:5432/scrolith_test
+      PG_ADMIN_URL: postgresql://scrolith_test:ci-only@127.0.0.1:5432/postgres
+      TEST_DB_KIND: disposable
+      TEST_DB_PROJECT: local-only
+      TEST_DB_INSTANCE: local-disposable-postgres-test
+      TEST_DB_NAME: scrolith_test
+      TEST_DB_PORT: '5432'
+      JWT_SECRET: local_ci_only_jwt_secret
+      REDIS_URL: redis://127.0.0.1:6379
+      REDIS_TEST_MODE: local
+      REDIS_RATE_LIMIT_FAIL_CLOSED: 'true'
+      DISABLE_BACKGROUND_WORKERS: 'true'
+      SCROLITH_MONEY_MOVEMENT_ENABLED: 'false'
+      EXTERNAL_PLATFORM_API_ENABLED: 'false'
+      UPLOAD_DRIVER: local
+      SCROLITHA_PROVIDER: disabled
+      CERT_BASE_URL: http://127.0.0.1:5173
+      CERT_API_BASE: http://127.0.0.1:5000/api
+      CERT_LOCAL_HV_SOLVER: 'true'
+    services:
+      postgres:
+        image: postgres:17.12-bookworm@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
+        env:
+          POSTGRES_USER: scrolith_test
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: scrolith_test
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scrolith_test -d scrolith_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.35.0@sha256:647c63a91102a9d8e8000aab803436e1fc85fbb285e7ce830a82ee5d6661cf37
+        ports:
+          - 127.0.0.1:10000:10000
+    steps:
+      - name: Check out exact PR source and frontend gitlink
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Verify frontend gitlink
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git ls-tree HEAD geezle | awk '$1 == "160000" {print $3}')" = "$(git -C geezle rev-parse HEAD)"
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.24.0'
+      - name: Test local-only acceptance guards
+        run: node --test geezle-backend/scripts/kyc-browser-acceptance-guard.test.mjs
+      - name: Install and build backend
+        working-directory: geezle-backend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx prisma generate
+          npm run test:db:prepare
+          npm run build:prod
+      - name: Install browser and frontend dependencies
+        working-directory: geezle
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Build the scanner and run isolated acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --file geezle-backend/deploy/clamav/Dockerfile --tag scrolith-ci-kyc-scanner geezle-backend/deploy/clamav
+          docker run -d --name scrolith-ci-kyc-scanner --publish 127.0.0.1:3310:3310 scrolith-ci-kyc-scanner > /dev/null
+          api_pid=''
+          web_pid=''
+          cleanup() {
+            if [[ -n "$api_pid" ]]; then kill "$api_pid" 2>/dev/null || true; fi
+            if [[ -n "$web_pid" ]]; then kill "$web_pid" 2>/dev/null || true; fi
+            docker rm --force scrolith-ci-kyc-scanner >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 120); do
+            if docker exec scrolith-ci-kyc-scanner sh -c 'echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG'; then break; fi
+            if [[ "$attempt" -eq 120 ]]; then echo 'Disposable scanner did not become ready' >&2; exit 1; fi
+            sleep 5
+          done
+          node geezle-backend/scripts/kyc-browser-setup.mjs
+          (cd geezle-backend && node dist/server.js) > "$RUNNER_TEMP/kyc-api-private.log" 2>&1 &
+          api_pid=$!
+          (cd geezle && VITE_BACKEND_URL=http://127.0.0.1:5000 VITE_API_URL=http://127.0.0.1:5000/api VITE_SCROLITH_ENV=ci npx vite --host 127.0.0.1 --port 5173 --strictPort) > "$RUNNER_TEMP/kyc-web-private.log" 2>&1 &
+          web_pid=$!
+          for url in http://127.0.0.1:5000/api/readyz http://127.0.0.1:5173/; do
+            for attempt in $(seq 1 60); do
+              if curl --fail --silent "$url" --output /dev/null; then break; fi
+              if [[ "$attempt" -eq 60 ]]; then echo 'Loopback application did not become ready' >&2; exit 1; fi
+              sleep 2
+            done
+          done
+          export CERT_RESULTS_DIR="$RUNNER_TEMP/kyc-private-results"
+          export CERT_STORAGE_STATE="$RUNNER_TEMP/kyc-synthetic-state.json"
+          export KYC_ACCEPTANCE_EVIDENCE="$RUNNER_TEMP/kyc-acceptance-summary.json"
+          export SCROLITH_E2E_SIGNUP_EMAIL="kyc-synthetic-${GITHUB_RUN_ID}@example.invalid"
+          export SCROLITH_E2E_SIGNUP_PASSWORD="Local-CI-${GITHUB_RUN_ID}-only"
+          echo "::add-mask::$SCROLITH_E2E_SIGNUP_PASSWORD"
+          (cd geezle && npx playwright test --config tests/certification/playwright.config.ts --project=desktop-chrome tests/certification/specs/signup-human-verification.local.spec.ts)
+          node geezle-backend/scripts/kyc-browser-acceptance.mjs
+      - name: Upload synthetic acceptance summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyc-isolated-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kyc-acceptance-summary.json
+          if-no-files-found: warn
+          retention-days: 14

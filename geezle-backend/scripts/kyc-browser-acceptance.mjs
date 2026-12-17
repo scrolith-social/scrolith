@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+
+const isLoopback = (value) => {
+  try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value).hostname); }
+  catch { return false; }
+};
+let database;
+try { database = new URL(process.env.DATABASE_URL ?? ''); } catch { throw new Error('Refusing a non-disposable KYC acceptance environment'); }
+const app = process.env.CERT_BASE_URL;
+const api = process.env.CERT_API_BASE;
+if (process.env.CI !== 'true' || process.env.KYC_ACCEPTANCE_DISPOSABLE !== 'true' ||
+    !isLoopback(app) || !isLoopback(api) || new URL(app).origin !== 'http://127.0.0.1:5173' ||
+    new URL(api).origin !== 'http://127.0.0.1:5000' ||
+    database.protocol !== 'postgresql:' || database.hostname !== '127.0.0.1' ||
+    database.port !== '5432' || database.pathname !== '/scrolith_test' ||
+    database.username !== 'scrolith_test' ||
+    process.env.AZURE_STORAGE_CONNECTION_STRING !== 'UseDevelopmentStorage=true' ||
+    process.env.CLAMAV_MODE !== 'tcp' || process.env.CLAMAV_HOST !== '127.0.0.1' ||
+    process.env.KYC_CLAMAV_FAIL_OPEN !== 'false') {
+  throw new Error('Refusing a non-disposable KYC acceptance environment');
+}
+const frontendRequire = createRequire(new URL('../../geezle/package.json', import.meta.url));
+const backendRequire = createRequire(import.meta.url);
+const { chromium } = frontendRequire('playwright');
+const sharp = backendRequire('sharp');
+const { BlobServiceClient } = backendRequire('@azure/storage-blob');
+const { Client } = backendRequire('pg');
+const statePath = process.env.CERT_STORAGE_STATE;
+const evidencePath = process.env.KYC_ACCEPTANCE_EVIDENCE;
+if (!statePath || !evidencePath) throw new Error('Missing private state or evidence path');
+await readFile(statePath); // Created by supported signup flow, never printed.
+const blob = BlobServiceClient.fromConnectionString('UseDevelopmentStorage=true').getContainerClient('uploads');
+const pg = new Client({ connectionString: process.env.DATABASE_URL });
+const browser = await chromium.launch({ headless: true });
+const context = await browser.newContext({ storageState: statePath });
+const page = await context.newPage();
+const outcomes = [];
+const record = (name, ok) => { assert.equal(ok, true, name); outcomes.push({ check: name, result: 'passed' }); };
+const listBlobs = async () => {
+  const names = [];
+  if (!(await blob.exists())) return names;
+  for await (const item of blob.listBlobsFlat({ prefix: 'kyc/' })) names.push(item.name);
+  return names.sort();
+};
+const countDocs = async () => Number((await pg.query('SELECT count(*) AS n FROM "KYCDocument"')).rows[0].n);
+const openForm = async () => {
+  await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Start Verification' }).click({ timeout: 45000 });
+  await page.getByTestId('kyc-doc-slot-passport').waitFor({ state: 'visible', timeout: 30000 });
+};
+const upload = async (slot, content) => {
+  const selected = page.getByTestId('kyc-doc-slot-' + slot);
+  const request = page.waitForResponse((r) => r.url().includes('/api/kyc/uploads') && r.request().method() === 'POST', { timeout: 120000 });
+  await selected.locator('button').first().click();
+  await page.locator('input[type=file]').last().setInputFiles({ name: 'synthetic.png', mimeType: 'image/png', buffer: content });
+  return request;
+};
+try {
+  await pg.connect();
+  const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
+  const before = await listBlobs();
+  const baseline = await countDocs();
+  await openForm();
+  const accepted = await upload('passport', png);
+  record('clean_upload_accepted', accepted.status() === 201);
+  const body = await accepted.json();
+  record('response_private', body.success === true && !body.data?.url && !body.data?.fileUrl);
+  await page.getByTestId('kyc-doc-slot-passport').getByText(/saved on form/i).waitFor({ timeout: 30000 });
+  record('document_row_persisted', await countDocs() === baseline + 1);
+  const after = await listBlobs();
+  record('private_blob_persisted', after.filter((x) => x.startsWith('kyc/clean/')).length === before.filter((x) => x.startsWith('kyc/clean/')).length + 1);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Start Verification' }).click({ timeout: 45000 });
+  await page.getByTestId('kyc-doc-slot-passport').getByText(/saved on form/i).waitFor({ timeout: 30000 });
+  record('session_and_document_restored_after_reload', true);
+
+  const eicar = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
+  const infected = await upload('drivers_license', Buffer.concat([png, eicar]));
+  record('eicar_rejected', infected.status() === 422);
+  record('infected_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
+
+  execFileSync('docker', ['stop', '--time', '3', 'scrolith-ci-kyc-scanner'], { stdio: 'ignore', timeout: 15000 });
+  const unavailable = await upload('national_id', png);
+  record('scanner_outage_rejected', unavailable.status() >= 500);
+  record('outage_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
+
+  const unauth = await fetch(api + '/kyc/me');
+  record('unauthenticated_access_denied', unauth.status === 401);
+  await writeFile(evidencePath, JSON.stringify({ schemaVersion: 1, executionId: randomUUID(), checks: outcomes }, null, 2));
+} finally {
+  await page.close().catch(() => {});
+  await context.close().catch(() => {});
+  await browser.close().catch(() => {});
+  await pg.end().catch(() => {});
+}
