@@ -7,6 +7,8 @@ on:
       - '.github/workflows/kyc-candidate-six-image-release.yml'
       - '.github/workflows/ci-secrets.yml'
       - 'deploy/docker/**'
+      - 'scripts/kyc-candidate-source-profiles.mjs'
+      - 'scripts/kyc-candidate-source-profiles.test.mjs'
       - 'scripts/build-kyc-candidate-images.sh'
       - 'scripts/publish-kyc-candidate-images.sh'
       - 'scripts/kyc-candidate-build-failure-summary.mjs'
@@ -111,6 +113,10 @@ jobs:
     needs: require-reviewed-frontend-source
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    env:
+      KYC_SOURCE_PROFILE: ${{ github.event_name == 'pull_request' && 'final-source-scan-only' || 'approved-release' }}
+      SOURCE_ROOT_SHA: ${{ github.event_name == 'pull_request' && '345bd891d7512dfb2f0c1504e6bf4e5d9018a4df' || 'c45ae40c8f054abd35c8698f838056be9122663d' }}
+      SOURCE_FRONTEND_SHA: ${{ github.event_name == 'pull_request' && '97a00403fc2c95ca560731fa1bd8038b704ca391' || '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e' }}
     permissions:
       contents: read
     defaults:
@@ -127,12 +133,12 @@ jobs:
           persist-credentials: false
 
       - name: Run publisher evidence validator tests
-        run: node --test workflow-tools/scripts/kyc-candidate-oci-handoff.test.mjs
+        run: node --test workflow-tools/scripts/kyc-candidate-oci-handoff.test.mjs workflow-tools/scripts/kyc-candidate-source-profiles.test.mjs
 
-      - name: Check out the exact reviewed KYC candidate root source
+      - name: Check out the exact source for this validation profile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c45ae40c8f054abd35c8698f838056be9122663d
+          ref: ${{ env.SOURCE_ROOT_SHA }}
           path: source
           fetch-depth: 0
           submodules: false
@@ -145,7 +151,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_ROOT_SHA"
           gitlink="$(git ls-tree "$SOURCE_ROOT_SHA" geezle | awk '$1 == "160000" { print $3 }')"
           test "$gitlink" = "$SOURCE_FRONTEND_SHA"
-          git submodule update --init --depth 1 geezle
+          git submodule update --init geezle
           test "$(git -C geezle rev-parse HEAD)" = "$SOURCE_FRONTEND_SHA"
 
       - name: Set up Buildx
@@ -188,9 +194,16 @@ jobs:
         if: steps.build-scan.outcome == 'success'
         run: |
           set -euo pipefail
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$KYC_SOURCE_PROFILE" = final-source-scan-only
+            args+=(--final-source-scan-only)
+          else
+            test "$KYC_SOURCE_PROFILE" = approved-release
+          fi
           if node workflow-tools/scripts/kyc-candidate-oci-handoff.mjs \
             "$EVIDENCE_DIR" \
-            "$IMAGE_ARCHIVE_DIR"; then
+            "$IMAGE_ARCHIVE_DIR" "${args[@]}"; then
             :
           else
             status=$?
@@ -238,7 +251,7 @@ jobs:
           include-hidden-files: false
 
       - name: Upload exact scanned OCI archives for the separately approved publisher
-        if: steps.build-scan.outcome == 'success' && steps.validate-oci-handoff.outcome == 'success'
+        if: steps.build-scan.outcome == 'success' && steps.validate-oci-handoff.outcome == 'success' && github.event_name == 'workflow_dispatch' && env.KYC_SOURCE_PROFILE == 'approved-release'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kyc-candidate-six-image-oci-archives-${{ github.run_id }}-${{ github.run_attempt }}

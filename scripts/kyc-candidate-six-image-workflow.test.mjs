@@ -26,6 +26,7 @@ const repositories = [
 
 const workflow = (await read('../.github/workflows/kyc-candidate-six-image-release.yml')).replace(/\r\n/g, '\n');
 const builder = (await read('./build-kyc-candidate-images.sh')).replace(/\r\n/g, '\n');
+const sourceProfiles = (await read('./kyc-candidate-source-profiles.mjs')).replace(/\r\n/g, '\n');
 const acceptanceWrapper = await read('../deploy/azure/kyc-candidate-acceptance.bicep');
 const ociArchiveValidator = await read('./kyc-candidate-oci-archive.py');
 const ociLayoutValidator = await read('./kyc-candidate-oci-layout.mjs');
@@ -63,10 +64,14 @@ test('PR and manual branch validation are credential-free; publication stays man
 test('the build checks out the exact candidate root and frontend pin with both ancestry guards preserved', () => {
   assert.match(workflow, new RegExp(`SOURCE_ROOT_SHA: ${ROOT_SHA}`));
   assert.match(workflow, new RegExp(`SOURCE_FRONTEND_SHA: ${FRONTEND_SHA}`));
-  assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}`));
-  assert.match(workflow, new RegExp(`ref: ${ROOT_SHA}[\\s\\S]*fetch-depth: 0`));
+  assert.ok(workflow.includes("KYC_SOURCE_PROFILE: ${{ github.event_name == 'pull_request' && 'final-source-scan-only' || 'approved-release' }}"));
+  assert.ok(workflow.includes("SOURCE_ROOT_SHA: ${{ github.event_name == 'pull_request' && '345bd891d7512dfb2f0c1504e6bf4e5d9018a4df' || 'c45ae40c8f054abd35c8698f838056be9122663d' }}"));
+  assert.ok(workflow.includes("SOURCE_FRONTEND_SHA: ${{ github.event_name == 'pull_request' && '97a00403fc2c95ca560731fa1bd8038b704ca391' || '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e' }}"));
+  assert.match(workflow, /ref: \$\{\{ env\.SOURCE_ROOT_SHA \}\}\s+path: source\s+fetch-depth: 0/);
+  assert.match(workflow, /args\+=\(--final-source-scan-only\)/);
+  assert.ok(workflow.includes("steps.validate-oci-handoff.outcome == 'success' && github.event_name == 'workflow_dispatch' && env.KYC_SOURCE_PROFILE == 'approved-release'"));
   assert.match(workflow, /git ls-tree "\$SOURCE_ROOT_SHA" geezle/);
-  assert.match(workflow, /git submodule update --init --depth 1 geezle/);
+  assert.match(workflow, /git submodule update --init geezle/);
   assert.match(workflow, /test "\$\(git -C geezle rev-parse HEAD\)" = "\$SOURCE_FRONTEND_SHA"/);
   assert.equal((workflow.match(/persist-credentials: false/g) ?? []).length, 4);
   assert.match(workflow, /build-kyc-candidate-images\.sh/);
@@ -82,11 +87,17 @@ test('the build checks out the exact candidate root and frontend pin with both a
   assert.match(workflow, /'scripts\/kyc-candidate-oci-layout\.test\.mjs'/);
   assert.match(builder, /config_digest/);
   assert.match(builder, /source-image-provenance\.json/);
-  assert.match(builder, new RegExp(`readonly previous_root_sha='${PREVIOUS_ROOT_SHA}'`));
-  assert.match(builder, new RegExp(`readonly established_candidate_root_sha='${ESTABLISHED_CANDIDATE_ROOT_SHA}'`));
-  assert.match(builder, /merge-base --is-ancestor "\$established_candidate_root_sha" "\$expected_root_sha"/);
-  assert.match(builder, /merge-base --is-ancestor "\$previous_root_sha" "\$expected_root_sha"/);
-  assert.match(builder, new RegExp(`rootCommit: '${ROOT_SHA}'`));
+  assert.match(builder, /source_profile_name="\$\{KYC_SOURCE_PROFILE:-approved-release\}"/);
+  assert.match(builder, /kyc-candidate-source-profiles\.mjs/);
+  assert.match(builder, /requiredRootAncestors/);
+  assert.match(builder, /requiredFrontendAncestors/);
+  assert.match(builder, /rootCommit: process\.env\.ROOT_COMMIT/);
+  assert.match(builder, /frontendGitlink: process\.env\.FRONTEND_GITLINK/);
+  assert.match(builder, /sourceProfile: process\.env\.SOURCE_PROFILE/);
+  assert.match(sourceProfiles, new RegExp(`rootCommit: APPROVED_ROOT`));
+  assert.match(sourceProfiles, new RegExp(`frontendGitlink: APPROVED_FRONTEND`));
+  assert.match(sourceProfiles, new RegExp(`'18b574e454f6d48e4eb7c79656a87d822bef3c5b'`));
+  assert.match(sourceProfiles, new RegExp(`'${PREVIOUS_ROOT_SHA}'`));
 });
 
 test('build job passes the evidence directory variable required by the image builder', () => {
@@ -261,7 +272,7 @@ test('Redis is rebuilt from a pinned official Redis 7.4.12 source with fixed sig
   assert.match(builder, /redis:7\.4\.12-alpine3\.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446/);
   assert.match(builder, /kyc-candidate-redis\.Dockerfile/);
   assert.match(redisDockerfile, /redis:7\.4\.12-alpine3\.22@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446/);
-  for (const version of ['libssl3-3.5.10-r0', 'libcrypto3-3.5.10-r0', 'busybox-1.37.0-r32', 'busybox-binsh-1.37.0-r32', 'ssl_client-1.37.0-r32', 'zlib-1.4-r0']) {
+  for (const version of ['libssl3-3.5.10-r0', 'libcrypto3-3.5.10-r0', 'busybox-1.37.0-r34', 'busybox-binsh-1.37.0-r34', 'ssl_client-1.37.0-r34', 'zlib-1.4-r0']) {
     assert.ok(redisDockerfile.includes(version), version);
   }
   assert.match(redisDockerfile, /sha512sum -c -/);
@@ -276,11 +287,14 @@ test('the TLS bridge image uses a tested scanner-aware health check and the exac
   const bridgeDockerfile = readFileSync(new URL('../deploy/docker/kyc-candidate-clamav-tlsbridge.Dockerfile', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const healthMain = readFileSync(new URL('../deploy/docker/clamav-tlsbridge-healthcheck/main.go', import.meta.url), 'utf8');
   const healthTest = readFileSync(new URL('../deploy/docker/clamav-tlsbridge-healthcheck/main_test.go', import.meta.url), 'utf8');
+  const bridgeSource = 'golang:1.27.5-alpine3.24@sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c';
   assert.match(builder, /kyc-candidate-clamav-tlsbridge\.Dockerfile/);
   assert.match(builder, /tlsbridge\/go\.mod/);
   assert.match(builder, /tlsbridge\/main\.go/);
-  assert.match(bridgeDockerfile, /golang:1\.27\.4-alpine3\.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586/);
-  assert.match(bridgeDockerfile, /go version \| grep -F 'go1\.27\.4'/);
+  assert.ok(bridgeDockerfile.includes(bridgeSource));
+  assert.ok(builder.includes(`source_record_image='${bridgeSource}'`));
+  assert.ok(publisher.includes(`clamav-tls-bridge:${bridgeSource})`));
+  assert.match(bridgeDockerfile, /go version \| grep -F 'go1\.27\.5'/);
   assert.match(bridgeDockerfile, /go test -count=1 \.\/\.\.\./);
   assert.match(bridgeDockerfile, /FROM scratch AS runtime/);
   assert.match(bridgeDockerfile, /USER 65532:65532/);
@@ -373,7 +387,7 @@ test('publisher validates downloaded archive evidence before Azure login and aga
   assert.match(publisher, /kyc-candidate-local:\$\{key\}-\$\{run_id\}-\$\{run_attempt\}-\$\{source_tag_suffix\}/);
   assert.match(publisher, /readonly_tag="kyc-\$\{run_id\}-\$\{run_attempt\}-\$\{key\}-\$\{source_tag_suffix\}"/);
   assert.doesNotMatch(publisher, /readonly_tag=.*18b574e4/);
-  assert.match(ociHandoff, /sourceImageLocalTag\(expectedKey, localTagParts\[2\], localTagParts\[3\], expectedRootSha\)/);
+  assert.match(ociHandoff, /sourceImageLocalTag\(expectedKey, localTagParts\[2\], localTagParts\[3\], sourceProfile\.rootCommit\)/);
   assert.doesNotMatch(ociHandoff, /local_tag.*18b574e4/);
   assert.match(ociHandoff, /scan_summary_sha256/);
   assert.match(ociHandoff, /scan_input_identity_sha256/);
