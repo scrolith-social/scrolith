@@ -124,6 +124,11 @@ test('KYC HTTP evidence retains status and only allowlisted response codes', () 
 
 test('private KYC API log parser emits only fixed error categories', () => {
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document P1001'), 'database-connection-failure');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document P2002'), 'database-error');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document UPLOAD_RESERVATION_FAILED'), 'upload-processing-error');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document UPLOAD_IN_PROGRESS'), 'upload-state-conflict');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document ERR_INVALID_ARG_TYPE'), 'runtime-error');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document error'), 'application-error');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document KYC_STORAGE_TIMEOUT'), 'storage-timeout');
   assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document SCANNER_UNAVAILABLE'), 'scanner-unavailable');
   const malicious = classifyKycApiDiagnostic('[kyc] Failed to upload KYC document password=secret\nother private value');

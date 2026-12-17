@@ -131,7 +131,19 @@ export function classifyKycApiDiagnostic(log) {
     ['P1008', 'database-timeout'], ['P1017', 'database-connection-failure'],
     ['TypeError', 'application-type-error'], ['ReferenceError', 'application-reference-error']
   ]);
-  return known.get(opaqueCode) || 'unclassified-backend-error';
+  const exact = known.get(opaqueCode);
+  if (exact) return exact;
+  if (/^P\d{4}$/.test(opaqueCode) || opaqueCode.startsWith('PrismaClient')) return 'database-error';
+  if (/^KYC_STORAGE_CLEANUP_/.test(opaqueCode)) return 'storage-cleanup-failure';
+  if (/^KYC_STORAGE_/.test(opaqueCode)) return 'storage-failure';
+  if (/^SCANNER_/.test(opaqueCode)) return 'scanner-failure';
+  if (/^UPLOAD_(?:IN_PROGRESS|STATE_CONFLICT|IDEMPOTENCY_CONFLICT|LEASE_EXPIRED)$/.test(opaqueCode)) return 'upload-state-conflict';
+  if (/^UPLOAD_/.test(opaqueCode)) return 'upload-processing-error';
+  if (/^E(?:CONN|PIPE|HOST|NET|AI_AGAIN|TIMEDOUT|RESET|REFUSED|UNREACH|ADDR)/.test(opaqueCode)) return 'dependency-connection-failure';
+  if (/^ERR_/.test(opaqueCode)) return 'runtime-error';
+  if (opaqueCode === 'KycValidationError') return 'validation-error';
+  if (opaqueCode === 'Error' || opaqueCode === 'error') return 'application-error';
+  return 'unclassified-backend-error';
 }
 
 export function classifyAcceptanceFailure(error) {
