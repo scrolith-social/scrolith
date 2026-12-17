@@ -41,6 +41,7 @@ jest.mock('../kyc.upload-idempotency.service', () => ({
 
 import prisma from '../../../utils/prismaClient';
 import { scanBufferWithClamAv } from '../kyc.clamav.service';
+import { writeKycAuditEvent } from '../kyc.audit.service';
 import { deleteKycObject, moveToRejectedNamespace, promoteKycObject, uploadKycObject } from '../kyc.storage.service';
 import { ownsKycUploadLease, reserveKycUpload, updateKycUploadWithLease } from '../kyc.upload-idempotency.service';
 import { processKycSecureUpload } from '../kyc.upload.service';
@@ -119,7 +120,7 @@ describe('production KYC upload persists bytes only after a clean scanner verdic
     expect(moveToRejectedNamespace).not.toHaveBeenCalled();
   });
 
-  test('infected content is rejected and never written to quarantine or rejected storage', async () => {
+  test('supported PDF with a controlled infected verdict is rejected before reservation, persistence, or clean-state audit', async () => {
     (scanBufferWithClamAv as jest.Mock).mockResolvedValue({
       clean: false,
       infected: true,
@@ -129,19 +130,31 @@ describe('production KYC upload persists bytes only after a clean scanner verdic
       signature: 'Eicar-Test-Signature'
     });
 
+    const supportedPdfFixture = Buffer.from('%PDF-1.4\nsynthetic scanner-positive fixture\n%%EOF\n');
     await expect(processKycSecureUpload({
       userId: 'synthetic-user',
       documentType: 'identity-document',
-      buffer: Buffer.from('%PDF-1.4\nsynthetic EICAR fixture\n%%EOF\n'),
+      buffer: supportedPdfFixture,
       claimedMime: 'application/pdf',
       originalName: 'synthetic-eicar.pdf'
     })).rejects.toMatchObject({ code: 'MALWARE_DETECTED', status: 422 });
 
+    expect(scanBufferWithClamAv).toHaveBeenCalledTimes(1);
+    expect(scanBufferWithClamAv).toHaveBeenCalledWith(supportedPdfFixture);
+    expect(reserveKycUpload).not.toHaveBeenCalled();
     expect(uploadKycObject).not.toHaveBeenCalled();
     expect(prisma.kYCDocument.create).not.toHaveBeenCalled();
     expect(prisma.kYCDocument.update).not.toHaveBeenCalled();
     expect(moveToRejectedNamespace).not.toHaveBeenCalled();
     expect(promoteKycObject).not.toHaveBeenCalled();
+
+    const auditEvents = (writeKycAuditEvent as jest.Mock).mock.calls.map(([event]) => event);
+    expect(auditEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'MALWARE_SCAN_STARTED' }),
+      expect.objectContaining({ action: 'MALWARE_DETECTED', resultingState: 'INFECTED', reasonCode: 'MALWARE_DETECTED' })
+    ]));
+    expect(auditEvents.some((event) => ['MALWARE_SCAN_COMPLETED', 'FILE_PROMOTED_CLEAN'].includes(event.action))).toBe(false);
+    expect(auditEvents.some((event) => ['CLEAN', 'CLEAN_SCAN'].includes(event.resultingState))).toBe(false);
   });
 
   test('clean content follows the existing private quarantine, promotion, and document flow', async () => {
