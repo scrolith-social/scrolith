@@ -6,6 +6,7 @@ import test from 'node:test';
 const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8').replaceAll('\r\n', '\n');
 const workflow = read('../.github/workflows/ci.yml');
 const releaseValidation = read('../.github/workflows/backend-api-production-release.yml');
+const packageManifest = JSON.parse(read('../package.json'));
 const lines = workflow.split('\n');
 
 function job(name) {
@@ -27,6 +28,10 @@ test('pull request build and tests receive only the inert backend URL', () => {
   assert.match(build, /BACKEND_URL:\s*https:\/\/backend\.invalid/);
   assert.match(build, /npm ci/);
   assert.match(build, /npm run build/);
+  assert.match(build, /node-version:\s*'22\.24\.0'/);
+  assert.match(build, /Run required frontend certification unit tests[\s\S]*?test -f package\.json[\s\S]*?npm run test:cert:unit/);
+  assert.equal(typeof packageManifest.scripts?.['test:cert:unit'], 'string');
+  assert.doesNotMatch(build, /npm run test(?:\s|$).*--if-present/);
   assert.match(build, /uses:\s*actions\/checkout@[^\n]+[\s\S]*?persist-credentials: false/);
   assert.doesNotMatch(build, /Cypress|run_e2e/);
   assert.match(workflow, /pull_request:\s*\n\s+branches: \[ main, master \]/);
@@ -38,6 +43,7 @@ test('Cypress access is manual, main-only, and protected by production approval'
   assert.match(e2e, /github\.ref == 'refs\/heads\/main'/);
   assert.match(e2e, /inputs\.run_e2e == true/);
   assert.match(e2e, /environment:\s*\n\s+name: production/);
+  assert.match(e2e, /node-version:\s*'22\.24\.0'/);
   assert.match(e2e, /uses:\s*actions\/checkout@[^\n]+[\s\S]*?persist-credentials: false/);
   assert.match(e2e, /Install frontend dependencies without deployment secrets[\s\S]*?npm ci/);
   assert.match(e2e, /Run Cypress against the approved backend[\s\S]*?BACKEND_URL:\s*\$\{\{\s*secrets\.BACKEND_URL\s*\}\}/);
@@ -49,6 +55,7 @@ test('production frontend build occurs only after manual main dispatch and produ
   assert.match(deploy, /github\.ref == 'refs\/heads\/main'/);
   assert.match(deploy, /inputs\.deploy_production == true/);
   assert.match(deploy, /environment:\s*\n\s+name: production/);
+  assert.match(deploy, /node-version:\s*'22\.24\.0'/);
   const installStep = deploy.slice(deploy.indexOf('- name: Install dependencies for approved production build'), deploy.indexOf('- name: Build frontend after production approval'));
   assert.match(installStep, /npm ci/);
   assert.doesNotMatch(installStep, /\$\{\{\s*secrets\./);

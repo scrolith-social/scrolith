@@ -42,7 +42,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22.24.0'
 
       - name: Install frontend dependencies
         run: npm ci
@@ -62,7 +62,7 @@ jobs:
           path: dist
           if-no-files-found: error
 
-      - name: Run frontend unit tests
+      - name: Run required frontend certification unit tests
         shell: bash
         env:
           VITE_BACKEND_URL: https://backend.invalid
@@ -70,7 +70,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          npm run test --if-present
+          test -f package.json
+          node --test scripts/ci-workflow-secret-boundary.test.mjs
+          npm run test:cert:unit
 
   e2e-production:
     name: Run manually requested Cypress checks after production approval
@@ -94,7 +96,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: '22.24.0'
 
       - name: Install frontend dependencies without deployment secrets
         run: npm ci
@@ -155,7 +157,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: '22.24.0'
 
       - name: Validate deployment configuration
         shell: bash
