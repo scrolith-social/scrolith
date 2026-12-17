@@ -263,7 +263,8 @@ try {
   const eicar = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
   setStage('eicar-upload');
   const infected = await upload('drivers_license', Buffer.concat([png, eicar]), 'eicar');
-  record('eicar_rejected', infected.status() === 422);
+  const infectedBody = await infected.json().catch(() => null);
+  record('eicar_rejected', infected.status() === 422, { status: infected.status(), code: infectedBody?.code });
   record('infected_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
 
   setStage('scanner-stop');
