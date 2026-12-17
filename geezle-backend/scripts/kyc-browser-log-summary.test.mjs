@@ -6,6 +6,9 @@ import { classifyStartup } from './kyc-browser-log-summary.mjs';
 
 for (const [text, label] of [
   ['Error: Cannot find module fake-secret', 'missing-module'],
+  ['Failed to resolve import /synthetic/private/path', 'missing-module'],
+  ['failed to load config from /private/runner/vite.config.ts', 'vite-config'],
+  ['Refusing to build with credential-like environment variables: PRIVATE_KEY', 'private-browser-env-refused'],
   ['P1001: synthetic-secret-value', 'database-connection'],
   ['redis connection refused synthetic-token', 'redis-connection'],
   ['server EADDRINUSE /private/path', 'port-conflict'],
@@ -20,8 +23,12 @@ test('CLI emits only a fixed category for an unreadable path', () => {
   const script = fileURLToPath(new URL('./kyc-browser-log-summary.mjs', import.meta.url));
   const r = spawnSync(process.execPath, [script, '/synthetic-secret-value/private'], { encoding: 'utf8' });
   assert.equal(r.status, 0);
-  assert.equal(r.stdout, 'startup_failure_category=unclassified\n');
+  assert.equal(r.stdout, 'startup_failure_category=empty-log\n');
   assert.equal(r.stderr, '');
+});
+
+test('classifies empty startup output without exposing the path', () => {
+  assert.equal(classifyStartup(''), 'empty-log');
 });
 
 test('acceptance failures expose only allowlisted check names and safe categories', async () => {

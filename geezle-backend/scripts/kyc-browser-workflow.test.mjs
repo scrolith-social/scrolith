@@ -9,6 +9,9 @@ test('acceptance uses guarded loopback services and a real test server without a
   assert.match(workflow, /ALLOW_DEV_AUTH_BYPASS: 'false'/);
   assert.match(workflow, /KYC_CLAMAV_FAIL_OPEN: 'false'/);
   assert.match(workflow, /CLAMAV_MODE: tcp/);
+  assert.match(workflow, /CERT_BASE_URL: http:\/\/127\.0\.0\.1:3000/);
+  assert.match(workflow, /npx vite --host 127\.0\.0\.1 --strictPort/);
+  assert.doesNotMatch(workflow, /127\.0\.0\.1:5173/);
   assert.match(workflow, /127\.0\.0\.1:3310:3310/);
   assert.match(workflow, /AZURE_STORAGE_CONNECTION_STRING: UseDevelopmentStorage=true/);
   assert.doesNotMatch(workflow, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\./);

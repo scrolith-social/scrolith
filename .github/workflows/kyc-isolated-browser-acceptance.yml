@@ -44,7 +44,7 @@ jobs:
       EXTERNAL_PLATFORM_API_ENABLED: 'false'
       UPLOAD_DRIVER: local
       SCROLITHA_PROVIDER: disabled
-      CERT_BASE_URL: http://127.0.0.1:5173
+      CERT_BASE_URL: http://127.0.0.1:3000
       CERT_API_BASE: http://127.0.0.1:5000/api
       CERT_LOCAL_HV_SOLVER: 'true'
     services:
@@ -127,10 +127,10 @@ jobs:
           node geezle-backend/scripts/kyc-browser-setup.mjs
           (cd geezle-backend && node dist/server.js) > "$RUNNER_TEMP/kyc-api-private.log" 2>&1 &
           api_pid=$!
-          (cd geezle && VITE_BACKEND_URL=http://127.0.0.1:5000 VITE_API_URL=http://127.0.0.1:5000/api VITE_SCROLITH_ENV=ci npx vite --host 127.0.0.1 --port 5173 --strictPort) > "$RUNNER_TEMP/kyc-web-private.log" 2>&1 &
+          (cd geezle && VITE_BACKEND_URL=http://127.0.0.1:5000 VITE_API_URL=http://127.0.0.1:5000/api VITE_SCROLITH_ENV=ci npx vite --host 127.0.0.1 --strictPort) > "$RUNNER_TEMP/kyc-web-private.log" 2>&1 &
           web_pid=$!
           for service in api frontend; do
-            if [[ "$service" == api ]]; then url=http://127.0.0.1:5000/api/readyz; logfile="$RUNNER_TEMP/kyc-api-private.log"; else url=http://127.0.0.1:5173/; logfile="$RUNNER_TEMP/kyc-web-private.log"; fi
+            if [[ "$service" == api ]]; then url=http://127.0.0.1:5000/api/readyz; logfile="$RUNNER_TEMP/kyc-api-private.log"; else url=http://127.0.0.1:3000/; logfile="$RUNNER_TEMP/kyc-web-private.log"; fi
             for attempt in $(seq 1 60); do
               if curl --fail --silent "$url" --output /dev/null; then break; fi
               if [[ "$attempt" -eq 60 ]]; then echo "Local service did not become ready: $service" >&2; node geezle-backend/scripts/kyc-browser-log-summary.mjs "$logfile"; exit 1; fi

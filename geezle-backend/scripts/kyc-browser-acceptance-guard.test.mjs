@@ -6,7 +6,7 @@ import test from 'node:test';
 const script = fileURLToPath(new URL('./kyc-browser-acceptance.mjs', import.meta.url));
 const baseline = {
   CI: 'true', KYC_ACCEPTANCE_DISPOSABLE: 'true',
-  CERT_BASE_URL: 'http://127.0.0.1:5173', CERT_API_BASE: 'http://127.0.0.1:5000/api',
+  CERT_BASE_URL: 'http://127.0.0.1:3000', CERT_API_BASE: 'http://127.0.0.1:5000/api',
   DATABASE_URL: 'postgresql://scrolith_test:ci-only@127.0.0.1:5432/scrolith_test',
   AZURE_STORAGE_CONNECTION_STRING: 'UseDevelopmentStorage=true',
   CLAMAV_MODE: 'tcp', CLAMAV_HOST: '127.0.0.1', KYC_CLAMAV_FAIL_OPEN: 'false'

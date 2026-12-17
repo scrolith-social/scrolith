@@ -35,7 +35,7 @@ try { database = new URL(process.env.DATABASE_URL ?? ''); } catch { throw new Er
 const app = process.env.CERT_BASE_URL;
 const api = process.env.CERT_API_BASE;
 if (process.env.CI !== 'true' || process.env.KYC_ACCEPTANCE_DISPOSABLE !== 'true' ||
-    !isLoopback(app) || !isLoopback(api) || new URL(app).origin !== 'http://127.0.0.1:5173' ||
+    !isLoopback(app) || !isLoopback(api) || new URL(app).origin !== 'http://127.0.0.1:3000' ||
     new URL(api).origin !== 'http://127.0.0.1:5000' ||
     database.protocol !== 'postgresql:' || database.hostname !== '127.0.0.1' ||
     database.port !== '5432' || database.pathname !== '/scrolith_test' ||
