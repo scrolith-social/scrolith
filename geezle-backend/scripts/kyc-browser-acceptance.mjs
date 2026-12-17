@@ -108,9 +108,25 @@ const completeFollowOnboarding = async () => {
   record('follow_onboarding_completed', await authState.getAttribute('data-follow-onboarding-required') === 'false');
   await context.storageState({ path: statePath });
 };
+const waitForAuthenticatedRouteState = async (prefix) => {
+  setStage(prefix + '-auth-state');
+  await page.waitForFunction(() => {
+    const marker = document.querySelector('[data-testid="scrolith-auth-state"]');
+    if (!marker) return false;
+    const state = marker.getAttribute('data-auth-state');
+    const pathname = window.location.pathname;
+    if (state === 'anonymous') return /^\/auth\/(?:login|signup)\/?$/.test(pathname);
+    if (state !== 'authenticated') return false;
+    const required = marker.getAttribute('data-follow-onboarding-required');
+    if (required === 'true') return pathname === '/auth/follow-onboarding';
+    if (required === 'false') return pathname !== '/auth/follow-onboarding';
+    return false;
+  }, undefined, { timeout: 45000 });
+};
 const openForm = async (prefix) => {
   setStage(prefix + '-route');
   await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+  await waitForAuthenticatedRouteState(prefix + '-form');
   let route = new URL(page.url()).pathname;
   if (route === '/auth/follow-onboarding') {
     if (prefix !== 'initial-form') {
@@ -120,8 +136,11 @@ const openForm = async (prefix) => {
     }
     await completeFollowOnboarding();
     await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+    await waitForAuthenticatedRouteState(prefix + '-form');
     route = new URL(page.url()).pathname;
   }
+  const authState = await page.getByTestId('scrolith-auth-state').getAttribute('data-auth-state');
+  if (prefix === 'initial-form') record('signup_session_authenticated', authState === 'authenticated');
   if (/^\/auth\/(?:login|signup)\/?$/.test(route)) {
     const stage = prefix + '-auth-redirect';
     setStage(stage);

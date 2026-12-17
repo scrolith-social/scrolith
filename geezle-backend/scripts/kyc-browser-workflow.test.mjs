@@ -30,6 +30,9 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /failureStage: currentStage/);
   assert.match(harness, /classifyAcceptanceFailure\(error\)/);
   assert.match(harness, /completeFollowOnboarding = async \(\) =>/);
+  assert.match(harness, /waitForAuthenticatedRouteState = async \(prefix\) =>/);
+  assert.match(harness, /data-auth-state/);
+  assert.match(harness, /signup_session_authenticated/);
   assert.match(harness, /getByTestId\('language-multi-select'\)/);
   assert.match(harness, /getByRole\('button', \{ name: \/\^Follow \/ \}\)/);
   assert.match(harness, /getByRole\('button', \{ name: 'Continue to feed' \}\)/);
