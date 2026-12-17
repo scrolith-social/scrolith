@@ -88,7 +88,7 @@ jobs:
         with:
           node-version: '22.24.0'
       - name: Test local-only acceptance guards
-        run: node --test geezle-backend/scripts/kyc-browser-acceptance-guard.test.mjs
+        run: node --test geezle-backend/scripts/kyc-browser-acceptance-guard.test.mjs geezle-backend/scripts/kyc-browser-log-summary.test.mjs
       - name: Install and build backend
         working-directory: geezle-backend
         run: |
@@ -127,10 +127,11 @@ jobs:
           api_pid=$!
           (cd geezle && VITE_BACKEND_URL=http://127.0.0.1:5000 VITE_API_URL=http://127.0.0.1:5000/api VITE_SCROLITH_ENV=ci npx vite --host 127.0.0.1 --port 5173 --strictPort) > "$RUNNER_TEMP/kyc-web-private.log" 2>&1 &
           web_pid=$!
-          for url in http://127.0.0.1:5000/api/readyz http://127.0.0.1:5173/; do
+          for service in api frontend; do
+            if [[ "$service" == api ]]; then url=http://127.0.0.1:5000/api/readyz; logfile="$RUNNER_TEMP/kyc-api-private.log"; else url=http://127.0.0.1:5173/; logfile="$RUNNER_TEMP/kyc-web-private.log"; fi
             for attempt in $(seq 1 60); do
               if curl --fail --silent "$url" --output /dev/null; then break; fi
-              if [[ "$attempt" -eq 60 ]]; then echo 'Loopback application did not become ready' >&2; exit 1; fi
+              if [[ "$attempt" -eq 60 ]]; then echo "Local service did not become ready: $service" >&2; node geezle-backend/scripts/kyc-browser-log-summary.mjs "$logfile"; exit 1; fi
               sleep 2
             done
           done

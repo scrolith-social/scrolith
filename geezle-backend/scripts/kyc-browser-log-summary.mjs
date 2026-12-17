@@ -1,0 +1,28 @@
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+
+export function classifyStartup(log) {
+  const categories = [
+    ['missing-module', /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find module/i],
+    ['missing-configuration', /missing (required )?(environment|config|variable)|required environment variable|environment variable .{0,80} (missing|required)/i],
+    ['database-connection', /P1001|P1000|P1017|database.*(unavailable|connection|refused|authentication|failed)|ECONNREFUSED.{0,80}5432/i],
+    ['redis-connection', /redis.{0,100}(connection|unavailable|refused|failed)|ECONNREFUSED.{0,80}6379/i],
+    ['storage-configuration', /AZURE_STORAGE.{0,100}(invalid|missing|required|unavailable)|blob.{0,80}(invalid|configuration|unavailable)/i],
+    ['port-conflict', /EADDRINUSE/i],
+    ['permission-denied', /EACCES|EPERM/i],
+    ['process-out-of-memory', /heap out of memory|allocation failed|JavaScript heap out of memory/i]
+  ];
+  if (typeof log !== 'string') return 'unclassified';
+  return categories.find(([, re]) => re.test(log))?.[0] ?? 'unclassified';
+}
+
+async function main(args) {
+  if (args.length !== 1) throw new Error('invalid arguments');
+  let log = '';
+  try { log = await readFile(resolve(args[0]), 'utf8'); } catch { /* no raw path is emitted */ }
+  process.stdout.write('startup_failure_category=' + classifyStartup(log) + '\n');
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main(process.argv.slice(2)).catch(() => { process.stderr.write('startup classification failed\n'); process.exitCode = 1; });
+}
