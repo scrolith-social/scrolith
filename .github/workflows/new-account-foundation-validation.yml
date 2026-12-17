@@ -6,6 +6,7 @@ on:
     paths:
       - 'infra/new-account/**'
       - 'scripts/new-account-foundation.test.mjs'
+      - 'scripts/new-account-data.test.mjs'
       - '.github/workflows/new-account-foundation-validation.yml'
   workflow_dispatch:
 
@@ -39,4 +40,4 @@ jobs:
         shell: bash
         env:
           BICEP_BIN: ${{ runner.temp }}/bicep
-        run: node --test scripts/new-account-foundation.test.mjs
+        run: node --test scripts/new-account-foundation.test.mjs scripts/new-account-data.test.mjs
