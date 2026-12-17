@@ -117,6 +117,7 @@ test('navigation diagnostics classify only known errors and never return message
 test('KYC HTTP evidence retains status and only allowlisted response codes', () => {
   assert.deepEqual(summarizeKycHttpResponse(201, undefined), { httpStatus: 201, responseCode: null });
   assert.deepEqual(summarizeKycHttpResponse(503, 'SCANNER_UNAVAILABLE'), { httpStatus: 503, responseCode: 'SCANNER_UNAVAILABLE' });
+  assert.deepEqual(summarizeKycHttpResponse(400, 'UNSUPPORTED_TYPE'), { httpStatus: 400, responseCode: 'UNSUPPORTED_TYPE' });
   const unsafe = summarizeKycHttpResponse(500, 'password=secret');
   assert.deepEqual(unsafe, { httpStatus: 500, responseCode: 'other' });
   assert.doesNotMatch(JSON.stringify(unsafe), /secret|password/);
