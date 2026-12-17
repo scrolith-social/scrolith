@@ -39,7 +39,7 @@ describe('KYC upload reservation idempotency', () => {
   test('creates one hashed private reservation and uses a transaction-scoped advisory lock', async () => {
     const result = await reserveKycUpload(baseInput);
     expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(
-      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      'WITH acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) SELECT 1 AS locked FROM acquired',
       expect.stringContaining('synthetic-user')
     );
     expect(result.document).toMatchObject({

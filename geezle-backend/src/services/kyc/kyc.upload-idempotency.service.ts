@@ -72,7 +72,13 @@ export const reserveKycUpload = async (input: {
   const lockKey = 'scrolith:kyc-upload:' + input.userId + ':' + objectId;
 
   return prisma.$transaction(async (tx: any) => {
-    await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', lockKey);
+    // Prisma raw queries must return a supported scalar/record. The lock function
+    // returns PostgreSQL void, so select a scalar from a materialized CTE after
+    // acquiring it; the transaction-scoped lock still protects the reservation.
+    await tx.$queryRawUnsafe(
+      'WITH acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) SELECT 1 AS locked FROM acquired',
+      lockKey
+    );
     const existing = await tx.kYCDocument.findFirst({ where: { userId: input.userId, fileId } });
     if (!existing) {
       const document = await tx.kYCDocument.create({
