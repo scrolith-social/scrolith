@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { classifyAcceptanceFailure, classifySafeBrowserError, classifyStartup, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
+import { classifyAcceptanceFailure, classifyKycApiDiagnostic, classifySafeBrowserError, classifyStartup, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 for (const [text, label] of [
   ['Error: Cannot find module fake-secret', 'missing-module'],
@@ -120,4 +120,14 @@ test('KYC HTTP evidence retains status and only allowlisted response codes', () 
   assert.doesNotMatch(JSON.stringify(unsafe), /secret|password/);
   assert.deepEqual(summarizeKycHttpResponse(999, null), { httpStatus: null, responseCode: null });
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('clean_upload_accepted'), { name: 'KycAcceptanceCheckError' })), 'check_failed:clean_upload_accepted');
+});
+
+test('private KYC API log parser emits only fixed error categories', () => {
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document P1001'), 'database-connection-failure');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document KYC_STORAGE_TIMEOUT'), 'storage-timeout');
+  assert.equal(classifyKycApiDiagnostic('[kyc] Failed to upload KYC document SCANNER_UNAVAILABLE'), 'scanner-unavailable');
+  const malicious = classifyKycApiDiagnostic('[kyc] Failed to upload KYC document password=secret\nother private value');
+  assert.equal(malicious, 'unclassified-backend-error');
+  assert.doesNotMatch(malicious, /secret|password|private/);
+  assert.equal(classifyKycApiDiagnostic('unrelated error secret'), null);
 });

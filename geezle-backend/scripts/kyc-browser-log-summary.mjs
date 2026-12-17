@@ -109,6 +109,31 @@ export function summarizeKycHttpResponse(status, code) {
   };
 }
 
+export function classifyKycApiDiagnostic(log) {
+  if (typeof log !== 'string' || !log) return null;
+  const marker = '[kyc] Failed to upload KYC document ';
+  const line = log.split(/\r?\n/).reverse().find((entry) => entry.includes(marker));
+  if (!line) return null;
+  const opaqueCode = line.slice(line.indexOf(marker) + marker.length).trim();
+  const known = new Map([
+    ['SCANNER_UNAVAILABLE', 'scanner-unavailable'],
+    ['MALWARE_DETECTED', 'malware-detected'],
+    ['KYC_STORAGE_UNAVAILABLE', 'storage-unavailable'],
+    ['KYC_STORAGE_TIMEOUT', 'storage-timeout'],
+    ['KYC_STORAGE_FAILED', 'storage-failure'],
+    ['UPLOAD_PERSISTENCE_FAILED', 'storage-persistence-failure'],
+    ['ECONNREFUSED', 'dependency-connection-failure'],
+    ['ECONNRESET', 'dependency-connection-failure'],
+    ['PrismaClientKnownRequestError', 'database-error'],
+    ['PrismaClientValidationError', 'database-validation-error'],
+    ['P1000', 'database-connection-failure'], ['P1001', 'database-connection-failure'],
+    ['P1002', 'database-connection-failure'], ['P1003', 'database-connection-failure'],
+    ['P1008', 'database-timeout'], ['P1017', 'database-connection-failure'],
+    ['TypeError', 'application-type-error'], ['ReferenceError', 'application-reference-error']
+  ]);
+  return known.get(opaqueCode) || 'unclassified-backend-error';
+}
+
 export function classifyAcceptanceFailure(error) {
   if (error?.message === 'Refusing a non-disposable KYC acceptance environment') return 'refused_environment';
   if (error?.name === 'KycAcceptanceStateError' && acceptanceStages.has(error.message)) {

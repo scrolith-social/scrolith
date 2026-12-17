@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { classifyAcceptanceFailure, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
+import { classifyAcceptanceFailure, classifyKycApiDiagnostic, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
 let failureReported = false;
@@ -23,7 +23,12 @@ async function reportAcceptanceFailure(error) {
   try {
     if (destination && runnerTemp && resolve(dirname(destination)) === resolve(runnerTemp) &&
         basename(destination) === 'kyc-acceptance-summary.json') {
-      await writeFile(destination, JSON.stringify({ schemaVersion: 1, checks: outcomes, failureCategory: category, failureStage: currentStage, failureContext }, null, 2));
+      let apiFailureCategory = null;
+      const apiLog = process.env.KYC_API_PRIVATE_LOG;
+      if (apiLog && resolve(dirname(apiLog)) === resolve(runnerTemp) && basename(apiLog) === 'kyc-api-private.log') {
+        apiFailureCategory = classifyKycApiDiagnostic(await readFile(apiLog, 'utf8').catch(() => ''));
+      }
+      await writeFile(destination, JSON.stringify({ schemaVersion: 1, checks: outcomes, failureCategory: category, failureStage: currentStage, failureContext, apiFailureCategory }, null, 2));
     }
   } catch { process.stderr.write('KYC_ACCEPTANCE_SUMMARY_WRITE=failed\n'); }
   process.stderr.write('KYC_ACCEPTANCE_FAILURE=' + category + '\n');

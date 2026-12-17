@@ -120,6 +120,7 @@ jobs:
           }
           trap cleanup EXIT
           export KYC_ACCEPTANCE_EVIDENCE="$RUNNER_TEMP/kyc-acceptance-summary.json"
+          export KYC_API_PRIVATE_LOG="$RUNNER_TEMP/kyc-api-private.log"
           for attempt in $(seq 1 120); do
             if docker exec scrolith-ci-kyc-scanner sh -c 'echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG'; then break; fi
             if [[ "$attempt" -eq 120 ]]; then printf '{"schemaVersion":1,"checks":[],"failureCategory":"scanner-not-ready"}\n' > "$KYC_ACCEPTANCE_EVIDENCE"; echo 'Disposable scanner did not become ready' >&2; exit 1; fi
