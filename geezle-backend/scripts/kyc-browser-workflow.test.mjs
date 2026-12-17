@@ -31,6 +31,8 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /classifyAcceptanceFailure\(error\)/);
   assert.match(harness, /completeFollowOnboarding = async \(\) =>/);
   assert.match(harness, /waitForAuthenticatedRouteState = async \(prefix\) =>/);
+  assert.match(harness, /waitForAuthenticatedRouteState\(prefix\)/);
+  assert.doesNotMatch(harness, /waitForAuthenticatedRouteState\(prefix \+ '-form'\)/);
   assert.match(harness, /data-auth-state/);
   assert.match(harness, /signup_session_authenticated/);
   assert.match(harness, /getByTestId\('language-multi-select'\)/);

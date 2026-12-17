@@ -134,7 +134,7 @@ const openForm = async (prefix) => {
     };
     throw error;
   }
-  await waitForAuthenticatedRouteState(prefix + '-form');
+  await waitForAuthenticatedRouteState(prefix);
   let route = new URL(page.url()).pathname;
   if (route === '/auth/follow-onboarding') {
     if (prefix !== 'initial-form') {
@@ -144,7 +144,7 @@ const openForm = async (prefix) => {
     }
     await completeFollowOnboarding();
     await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
-    await waitForAuthenticatedRouteState(prefix + '-form');
+    await waitForAuthenticatedRouteState(prefix);
     route = new URL(page.url()).pathname;
   }
   const authState = await page.getByTestId('scrolith-auth-state').getAttribute('data-auth-state');
