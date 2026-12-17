@@ -45,3 +45,15 @@ test('offline compiled foundation uses private services and creates no workload 
     if (key !== 'location') assert.equal(Object.hasOwn(parameter, 'defaultValue'), false, key);
   }
 });
+
+test('private connectivity compiles into scoped endpoints and DNS', () => {
+  const template = new URL('../infra/new-account/private-connectivity.bicep', import.meta.url);
+  const result = spawnSync(process.env.BICEP_BIN, ['build', template.pathname.replace(/^\/([A-Za-z]:)/, '$1'), '--stdout'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const arm = JSON.parse(result.stdout);
+  const types = Object.values(arm.resources).map((v) => v.type);
+  assert.deepEqual(types.sort(), ['Microsoft.Network/privateEndpoints','Microsoft.Network/privateEndpoints/privateDnsZoneGroups','Microsoft.Network/privateDnsZones','Microsoft.Network/privateDnsZones/virtualNetworkLinks'].sort());
+  const endpoints = arm.variables.endpoints;
+  assert.deepEqual(endpoints.map((v) => v.group), ['registry', 'blob', 'vault']);
+  for (const item of endpoints) assert.match(item.targetId, /^\[resourceId\(/);
+});
