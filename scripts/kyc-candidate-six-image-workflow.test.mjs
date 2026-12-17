@@ -65,7 +65,7 @@ test('the build checks out the exact candidate root and frontend pin with both a
   assert.match(workflow, new RegExp(`SOURCE_ROOT_SHA: ${ROOT_SHA}`));
   assert.match(workflow, new RegExp(`SOURCE_FRONTEND_SHA: ${FRONTEND_SHA}`));
   assert.ok(workflow.includes("KYC_SOURCE_PROFILE: ${{ github.event_name == 'pull_request' && 'final-source-scan-only' || 'approved-release' }}"));
-  assert.ok(workflow.includes("SOURCE_ROOT_SHA: ${{ github.event_name == 'pull_request' && '345bd891d7512dfb2f0c1504e6bf4e5d9018a4df' || 'c45ae40c8f054abd35c8698f838056be9122663d' }}"));
+  assert.ok(workflow.includes("SOURCE_ROOT_SHA: ${{ github.event_name == 'pull_request' && '4121a4cca87aa60adaf021f0d538243a03d48d31' || 'c45ae40c8f054abd35c8698f838056be9122663d' }}"));
   assert.ok(workflow.includes("SOURCE_FRONTEND_SHA: ${{ github.event_name == 'pull_request' && '97a00403fc2c95ca560731fa1bd8038b704ca391' || '4ba640f1ce7eb5fd6eda81030d4567e0ca4feb9e' }}"));
   assert.match(workflow, /ref: \$\{\{ env\.SOURCE_ROOT_SHA \}\}\s+path: source\s+fetch-depth: 0/);
   assert.match(workflow, /args\+=\(--final-source-scan-only\)/);
