@@ -22,8 +22,9 @@ test('production semver parents resolve only to the patched same-major release',
     assert.equal(semverPackage?.version, '7.8.6');
   }
 
-  // Keep this narrowly scoped: other semver consumers retain their own
-  // compatible version lines instead of receiving a global override.
+  // Keep this scoped to the audited parents: unrelated consumers retain their
+  // own compatible semver lines instead of receiving a global override.
   assert.equal(packageJson.overrides.semver, undefined);
-  assert.equal(packageLock.packages['node_modules/app-builder-lib/node_modules/semver']?.version, '7.7.4');
+  assert.equal(packageJson.overrides['app-builder-lib']?.semver, '7.8.6');
+  assert.equal(packageLock.packages['node_modules/app-builder-lib/node_modules/semver']?.version, '7.8.6');
 });

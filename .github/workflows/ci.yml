@@ -42,7 +42,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22'
 
       - name: Install frontend dependencies
         run: npm ci
@@ -94,7 +94,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: '22'
 
       - name: Install frontend dependencies without deployment secrets
         run: npm ci
@@ -159,6 +159,72 @@ jobs:
           node --test
           scripts/root-production-semver-overrides.test.mjs
           scripts/generate-favicon.test.cjs
+          scripts/desktop-security-contract.test.mjs
+
+  desktop-packaging-validation:
+    name: Validate unsigned Windows desktop packages
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install exact locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Record desktop dependency paths
+        shell: pwsh
+        run: |
+          foreach ($package in @('electron', '@electron-internal/extract-zip', 'tar', '@electron/asar', '@electron/universal', 'glob', 'minimatch', 'semver', 'rimraf')) {
+            Write-Output "Dependency path: $package"
+            npm explain $package
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Enforce complete dependency audit gate
+        run: npm audit --audit-level=moderate --registry=https://registry.npmjs.org/
+
+      - name: Validate desktop dependency and permission contracts
+        run: node --test scripts/desktop-security-contract.test.mjs
+
+      - name: Verify Electron binary
+        shell: pwsh
+        run: |
+          $version = (& .\node_modules\.bin\electron.cmd --version).Trim()
+          if ($version -ne 'v45.8.0') { throw "Unexpected Electron version: $version" }
+
+      - name: Build unsigned Windows packages without publishing
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run desktop:dist:nsis -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:dist:portable -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify both local package outputs
+        shell: pwsh
+        run: |
+          $outputs = @(Get-ChildItem desktop-dist -File)
+          $executables = @($outputs | Where-Object { $_.Extension -eq '.exe' })
+          if ($executables.Count -lt 2) { throw 'Both Windows executable packages were not produced.' }
+          if (-not ($executables.Name | Where-Object { $_ -match 'Setup.*\.exe$' })) {
+            throw 'The NSIS installer output is missing.'
+          }
+          if (-not ($executables.Name | Where-Object { $_ -match 'Portable.*\.exe$' })) {
+            throw 'The portable output is missing.'
+          }
+          Write-Output "Verified $($outputs.Count) local packaging outputs; no artifact upload or release step is configured."
 
   deploy:
     name: Deploy frontend to production (manual authorization required)
@@ -184,7 +250,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: '22'
 
       - name: Validate deployment configuration
         shell: bash
