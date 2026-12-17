@@ -131,6 +131,35 @@ jobs:
             cypress/report
           if-no-files-found: ignore
 
+  root-dependency-security-contract:
+    name: Verify root dependency security contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Fail on production dependency advisories
+        run: npm audit --omit=dev --audit-level=moderate --registry=https://registry.npmjs.org/
+
+      - name: Validate root dependency and favicon contracts
+        run: >-
+          node --test
+          scripts/root-production-semver-overrides.test.mjs
+          scripts/generate-favicon.test.cjs
+
   deploy:
     name: Deploy frontend to production (manual authorization required)
     needs: build
