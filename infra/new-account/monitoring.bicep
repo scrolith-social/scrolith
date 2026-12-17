@@ -5,7 +5,7 @@ targetScope = 'resourceGroup'
 param location string = resourceGroup().location
 param workspaceName string
 param privateLinkScopeName string
-param privateEndpointSubnetId string
+param vnetName string
 @minValue(30)
 @maxValue(730)
 param retentionInDays int
@@ -46,7 +46,7 @@ resource endpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   name: 'pe-azure-monitor'
   location: location
   properties: {
-    subnet: { id: privateEndpointSubnetId }
+    subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', vnetName, 'private-endpoints') }
     privateLinkServiceConnections: [
       {
         name: 'azure-monitor'

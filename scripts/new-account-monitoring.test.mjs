@@ -29,4 +29,5 @@ test('private monitoring template compiles with a scoped workspace and no secret
   assert.ok(find('Microsoft.Insights/privateLinkScopes/scopedResources'));
   const endpoint = find('Microsoft.Network/privateEndpoints');
   assert.deepEqual(endpoint.properties.privateLinkServiceConnections[0].properties.groupIds, ['azuremonitor']);
+  assert.match(endpoint.properties.subnet.id, /^\[resourceId\(/);
 });
