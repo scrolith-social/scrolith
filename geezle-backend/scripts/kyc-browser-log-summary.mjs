@@ -38,6 +38,10 @@ const acceptanceStages = new Set([
   'configuration', 'load-storage-state', 'connect-database', 'create-synthetic-image',
   'count-existing-documents', 'list-existing-blobs', 'initial-form-route',
   'initial-form-start', 'initial-form-slot', 'select-clean-file', 'wait-clean-upload',
+  'initial-form-auth-redirect', 'initial-form-login-form', 'initial-form-update-action',
+  'initial-form-start-missing', 'initial-form-start-disabled',
+  'reloaded-form-auth-redirect', 'reloaded-form-login-form', 'reloaded-form-update-action',
+  'reloaded-form-start-missing', 'reloaded-form-start-disabled',
   'select-retry-file', 'wait-retry-upload', 'select-eicar-file', 'wait-eicar-upload',
   'select-outage-file', 'wait-outage-upload', 'select-recovery-file', 'wait-recovery-upload',
   'wait-clean-saved-label', 'reload-kyc-page', 'reloaded-form-route',
@@ -57,6 +61,9 @@ export function isKnownAcceptanceStage(name) {
 
 export function classifyAcceptanceFailure(error) {
   if (error?.message === 'Refusing a non-disposable KYC acceptance environment') return 'refused_environment';
+  if (error?.name === 'KycAcceptanceStateError' && acceptanceStages.has(error.message)) {
+    return 'browser_state:' + error.message;
+  }
   if (error?.name === 'AssertionError' && acceptanceChecks.has(error.message)) {
     return 'check_failed:' + error.message;
   }

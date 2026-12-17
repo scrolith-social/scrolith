@@ -82,8 +82,29 @@ const countDocs = async () => Number((await pg.query('SELECT count(*) AS n FROM 
 const openForm = async (prefix) => {
   setStage(prefix + '-route');
   await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+  const route = new URL(page.url()).pathname;
+  if (/^\/auth\/(?:login|signup)\/?$/.test(route)) {
+    const stage = prefix + '-auth-redirect';
+    setStage(stage);
+    throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
+  }
+  const startButton = page.getByRole('button', { name: 'Start Verification' });
+  if (!(await startButton.isVisible().catch(() => false))) {
+    const updateButton = page.getByRole('button', { name: 'Update Information' });
+    const loginForm = page.locator('input[type="password"]');
+    const stage = await updateButton.isVisible().catch(() => false)
+      ? prefix + '-update-action'
+      : (await loginForm.count()) > 0 ? prefix + '-login-form' : prefix + '-start-missing';
+    setStage(stage);
+    throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
+  }
+  if (!(await startButton.isEnabled())) {
+    const stage = prefix + '-start-disabled';
+    setStage(stage);
+    throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
+  }
   setStage(prefix + '-start');
-  await page.getByRole('button', { name: 'Start Verification' }).click({ timeout: 45000 });
+  await startButton.click({ timeout: 15000 });
   setStage(prefix + '-slot');
   await page.getByTestId('kyc-doc-slot-passport').waitFor({ state: 'visible', timeout: 30000 });
 };

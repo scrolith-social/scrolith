@@ -73,4 +73,6 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('raw url'), { name: 'TimeoutError' })), 'browser_timeout');
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('secret'), { code: 'ECONNREFUSED' })), 'runtime_ECONNREFUSED');
   assert.equal(classifyAcceptanceFailure(new Error('Refusing a non-disposable KYC acceptance environment')), 'refused_environment');
+  assert.equal(classifyAcceptanceFailure(Object.assign(new Error('initial-form-auth-redirect'), { name: 'KycAcceptanceStateError' })), 'browser_state:initial-form-auth-redirect');
+  assert.equal(classifyAcceptanceFailure(Object.assign(new Error('token=secret'), { name: 'KycAcceptanceStateError' })), 'unclassified');
 });
