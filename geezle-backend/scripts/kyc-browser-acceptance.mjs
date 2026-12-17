@@ -4,11 +4,12 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { classifyAcceptanceFailure, isKnownAcceptanceCheck, isKnownAcceptanceStage } from './kyc-browser-log-summary.mjs';
+import { classifyAcceptanceFailure, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
 let failureReported = false;
 let currentStage = 'configuration';
+let failureContext = null;
 const setStage = (stage) => {
   if (!isKnownAcceptanceStage(stage)) throw new Error('Unknown acceptance stage');
   currentStage = stage;
@@ -22,7 +23,7 @@ async function reportAcceptanceFailure(error) {
   try {
     if (destination && runnerTemp && resolve(dirname(destination)) === resolve(runnerTemp) &&
         basename(destination) === 'kyc-acceptance-summary.json') {
-      await writeFile(destination, JSON.stringify({ schemaVersion: 1, checks: outcomes, failureCategory: category, failureStage: currentStage }, null, 2));
+      await writeFile(destination, JSON.stringify({ schemaVersion: 1, checks: outcomes, failureCategory: category, failureStage: currentStage, failureContext }, null, 2));
     }
   } catch { process.stderr.write('KYC_ACCEPTANCE_SUMMARY_WRITE=failed\n'); }
   process.stderr.write('KYC_ACCEPTANCE_FAILURE=' + category + '\n');
@@ -128,6 +129,16 @@ const openForm = async (prefix) => {
   }
   const startButton = page.getByRole('button', { name: 'Start Verification' });
   if (!(await startButton.isVisible().catch(() => false))) {
+    const authMarker = page.getByTestId('scrolith-auth-state');
+    const authState = await authMarker.getAttribute('data-auth-state').catch(() => null);
+    const followRequired = await authMarker.getAttribute('data-follow-onboarding-required').catch(() => null);
+    failureContext = summarizeBrowserContext(
+      new URL(page.url()).pathname,
+      authState,
+      followRequired,
+      (await page.getByTestId('kyc-docs-status').count()) > 0,
+      (await page.getByRole('button', { name: /retry/i }).count()) > 0
+    );
     const updateButton = page.getByRole('button', { name: 'Update Information' });
     const loginForm = page.locator('input[type="password"]');
     const stage = await updateButton.isVisible().catch(() => false)

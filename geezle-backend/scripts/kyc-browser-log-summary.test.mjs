@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { classifyStartup } from './kyc-browser-log-summary.mjs';
+import { classifyStartup, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
 
 for (const [text, label] of [
   ['Error: Cannot find module fake-secret', 'missing-module'],
@@ -79,4 +79,17 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('initial-form-auth-redirect'), { name: 'KycAcceptanceStateError' })), 'browser_state:initial-form-auth-redirect');
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('reloaded-form-follow-onboarding-required'), { name: 'KycAcceptanceStateError' })), 'browser_state:reloaded-form-follow-onboarding-required');
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('token=secret'), { name: 'KycAcceptanceStateError' })), 'unclassified');
+});
+
+test('browser failure context keeps only fixed route and state categories', () => {
+  assert.deepEqual(summarizeBrowserContext('/auth/follow-onboarding', 'authenticated', 'true', false, false), {
+    route: 'follow-onboarding', authState: 'authenticated', followOnboardingRequired: 'true',
+    kycStatusMounted: false, retryActionVisible: false
+  });
+  const unsafe = summarizeBrowserContext('/private/user/123?token=secret', 'token=secret', '/private', true, true);
+  assert.deepEqual(unsafe, {
+    route: 'other', authState: 'unknown', followOnboardingRequired: 'unknown',
+    kycStatusMounted: true, retryActionVisible: true
+  });
+  assert.doesNotMatch(JSON.stringify(unsafe), /secret|token|private|123/);
 });

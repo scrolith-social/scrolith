@@ -63,6 +63,24 @@ export function isKnownAcceptanceStage(name) {
   return typeof name === 'string' && acceptanceStages.has(name);
 }
 
+export function summarizeBrowserContext(pathname, authState, followRequired, kycStatusMounted, retryActionVisible) {
+  const route = pathname === '/auth/follow-onboarding' ? 'follow-onboarding'
+    : pathname === '/auth/login' ? 'login'
+      : pathname === '/auth/signup' ? 'signup'
+        : pathname === '/freelancer/dashboard' ? 'freelancer-dashboard'
+          : pathname === '/employer/dashboard' ? 'employer-dashboard'
+            : pathname === '/' ? 'root' : 'other';
+  const auth = new Set(['authenticated', 'anonymous', 'loading']).has(authState) ? authState : 'unknown';
+  const onboarding = followRequired === 'true' || followRequired === 'false' ? followRequired : 'unknown';
+  return {
+    route,
+    authState: auth,
+    followOnboardingRequired: onboarding,
+    kycStatusMounted: kycStatusMounted === true,
+    retryActionVisible: retryActionVisible === true
+  };
+}
+
 export function classifyAcceptanceFailure(error) {
   if (error?.message === 'Refusing a non-disposable KYC acceptance environment') return 'refused_environment';
   if (error?.name === 'KycAcceptanceStateError' && acceptanceStages.has(error.message)) {
