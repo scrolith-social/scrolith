@@ -1,3 +1,4 @@
+process.on('unhandledRejection', () => { process.stderr.write('Disposable fixture setup failed.\n'); process.exitCode = 1; });
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { BlobServiceClient } from '@azure/storage-blob';

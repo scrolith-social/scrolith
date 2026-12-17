@@ -1,3 +1,4 @@
+process.on('unhandledRejection', () => { process.stderr.write('Synthetic browser acceptance failed.\n'); process.exitCode = 1; });
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
