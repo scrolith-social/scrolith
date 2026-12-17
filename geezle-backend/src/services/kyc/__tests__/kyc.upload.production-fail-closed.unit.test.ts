@@ -42,6 +42,7 @@ jest.mock('../kyc.upload-idempotency.service', () => ({
 import prisma from '../../../utils/prismaClient';
 import { scanBufferWithClamAv } from '../kyc.clamav.service';
 import { writeKycAuditEvent } from '../kyc.audit.service';
+import { KYC_AUDIT_ACTIONS } from '../kyc.constants';
 import { deleteKycObject, moveToRejectedNamespace, promoteKycObject, uploadKycObject } from '../kyc.storage.service';
 import { ownsKycUploadLease, reserveKycUpload, updateKycUploadWithLease } from '../kyc.upload-idempotency.service';
 import { processKycSecureUpload } from '../kyc.upload.service';
@@ -150,10 +151,10 @@ describe('production KYC upload persists bytes only after a clean scanner verdic
 
     const auditEvents = (writeKycAuditEvent as jest.Mock).mock.calls.map(([event]) => event);
     expect(auditEvents).toEqual(expect.arrayContaining([
-      expect.objectContaining({ action: 'MALWARE_SCAN_STARTED' }),
-      expect.objectContaining({ action: 'MALWARE_DETECTED', resultingState: 'INFECTED', reasonCode: 'MALWARE_DETECTED' })
+      expect.objectContaining({ action: KYC_AUDIT_ACTIONS.MALWARE_SCAN_STARTED }),
+      expect.objectContaining({ action: KYC_AUDIT_ACTIONS.MALWARE_DETECTED, resultingState: 'INFECTED', reasonCode: 'MALWARE_DETECTED' })
     ]));
-    expect(auditEvents.some((event) => ['MALWARE_SCAN_COMPLETED', 'FILE_PROMOTED_CLEAN'].includes(event.action))).toBe(false);
+    expect(auditEvents.some((event) => [KYC_AUDIT_ACTIONS.MALWARE_SCAN_COMPLETED, KYC_AUDIT_ACTIONS.FILE_PROMOTED_CLEAN].includes(event.action))).toBe(false);
     expect(auditEvents.some((event) => ['CLEAN', 'CLEAN_SCAN'].includes(event.resultingState))).toBe(false);
   });
 
