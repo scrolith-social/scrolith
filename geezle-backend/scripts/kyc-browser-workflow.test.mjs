@@ -13,3 +13,14 @@ test('acceptance uses guarded loopback services and a real test server without a
   assert.match(workflow, /AZURE_STORAGE_CONNECTION_STRING: UseDevelopmentStorage=true/);
   assert.doesNotMatch(workflow, /id-token:\s*write|azure\/login|\$\{\{\s*secrets\./);
 });
+
+test('acceptance retains only a redacted summary artifact on success and failure', async () => {
+  const workflow = await readFile(new URL('../../.github/workflows/kyc-isolated-browser-acceptance.yml', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./kyc-browser-acceptance.mjs', import.meta.url), 'utf8');
+  assert.match(workflow, /name: Upload synthetic acceptance summary[\s\S]*?if: always\(\)[\s\S]*?path: \$\{\{ runner\.temp \}\}\/kyc-acceptance-summary\.json/);
+  assert.match(harness, /KYC_ACCEPTANCE_CHECK=/);
+  assert.match(harness, /KYC_ACCEPTANCE_FAILURE=/);
+  assert.match(harness, /classifyAcceptanceFailure\(error\)/);
+  assert.doesNotMatch(harness, /console\.(?:log|error)\([^\n]*error\.(?:message|stack)/);
+  assert.doesNotMatch(workflow, /upload-artifact[\s\S]{0,400}kyc-(?:api|web)-private\.log/);
+});
