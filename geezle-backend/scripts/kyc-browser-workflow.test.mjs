@@ -41,6 +41,8 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /summarizeKycHttpResponse\(httpResponse\.status, httpResponse\.code\)/);
   assert.match(harness, /const infectedBody = await infected\.json\(\)\.catch\(\(\) => null\)/);
   assert.match(harness, /record\('eicar_rejected', infected\.status\(\) === 422, \{ status: infected\.status\(\), code: infectedBody\?\.code \}\)/);
+  assert.match(harness, /scanBufferWithClamAv\(Buffer\.from\('X5O!P%@AP\[4\\\\PZX54\(P\^\)7CC\)7\}\$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!\$H\+H\*'\)\)/);
+  assert.match(harness, /record\('scanner_eicar_signature_detected', eicarProbe\.infected && !eicarProbe\.clean && !eicarProbe\.unavailable\)/);
   assert.match(harness, /classifyKycApiDiagnostic\(await readFile\(apiLog, 'utf8'\)\.catch\(\(\) => ''\)\)/);
   assert.match(workflow, /export KYC_API_PRIVATE_LOG="\$RUNNER_TEMP\/kyc-api-private\.log"/);
   assert.match(harness, /KycAcceptanceCheckError/);

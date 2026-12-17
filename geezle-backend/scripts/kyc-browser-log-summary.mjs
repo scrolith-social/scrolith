@@ -30,6 +30,7 @@ const acceptanceChecks = new Set([
   'private_blob_persisted', 'session_and_document_restored_after_reload',
   'follow_onboarding_language_selected', 'follow_onboarding_required_target_followed',
   'follow_onboarding_completed', 'signup_session_authenticated',
+  'scanner_eicar_signature_detected',
   'duplicate_retry_replayed', 'duplicate_not_retained_twice',
   'second_account_cannot_see_first_document', 'eicar_rejected',
   'infected_not_retained', 'scanner_outage_rejected', 'outage_not_retained',

@@ -63,6 +63,7 @@ const { chromium } = frontendRequire('playwright');
 const sharp = backendRequire('sharp');
 const { BlobServiceClient } = backendRequire('@azure/storage-blob');
 const { Client } = backendRequire('pg');
+const { scanBufferWithClamAv } = backendRequire('../dist/services/kyc/kyc.clamav.service.js');
 const statePath = process.env.CERT_STORAGE_STATE;
 const evidencePath = process.env.KYC_ACCEPTANCE_EVIDENCE;
 const secondStatePath = process.env.CERT_SECOND_STORAGE_STATE;
@@ -209,6 +210,9 @@ try {
   setStage('load-storage-state');
   await readFile(statePath);
   await readFile(secondStatePath);
+  setStage('scanner-eicar-signature-preflight');
+  const eicarProbe = await scanBufferWithClamAv(Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'));
+  record('scanner_eicar_signature_detected', eicarProbe.infected && !eicarProbe.clean && !eicarProbe.unavailable);
   setStage('connect-database');
   await pg.connect();
   setStage('create-synthetic-image');

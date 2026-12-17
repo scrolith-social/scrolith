@@ -67,6 +67,7 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   assert.equal(isKnownAcceptanceCheck('clean_upload_accepted'), true);
   assert.equal(isKnownAcceptanceCheck('follow_onboarding_completed'), true);
   assert.equal(isKnownAcceptanceCheck('signup_session_authenticated'), true);
+  assert.equal(isKnownAcceptanceCheck('scanner_eicar_signature_detected'), true);
   assert.equal(isKnownAcceptanceCheck('password=secret'), false);
   assert.equal(isKnownAcceptanceStage('initial-form-start'), true);
   assert.equal(isKnownAcceptanceStage('initial-follow-onboarding-language'), true);
