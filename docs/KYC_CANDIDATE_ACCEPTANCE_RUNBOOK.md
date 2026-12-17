@@ -1,5 +1,9 @@
 # KYC candidate image and acceptance runbook
 
+## Pull request validation only
+
+The six-image PR job checks 345bd891d7512dfb2f0c1504e6bf4e5d9018a4df with geezle 97a00403fc2c95ca560731fa1bd8038b704ca391. It verifies the integrated backend history through #248 and #249 and the earlier frontend ancestor. This is a separate source profile because the security integration used a squash. The profile produces local OCI, SBOM, provenance and scan evidence. Its output cannot be uploaded as publisher input. Manual release pins and the approval boundary remain unchanged. Historical publication and registry instructions are inactive while the account is retired. No publication, import or deployment is authorized.
+
 **Current decision (2026-12-08): Candidate acceptance is NO-GO.** PRs #229, #231, and #232 are merged: #229 at `c16e4a1a1a6b7cb132adb39b618b440418dec754`, #231 at `4443d68e78064dcb03af64f622bb8503bcd8c52b` into candidate branch `codex/image-upload-persistence-20261201`, and #232 at `44c5de943af6ebbf9f525ec643c0677e85a390fe`. GitHub still reports that candidate branch at `4443d68e78064dcb03af64f622bb8503bcd8c52b`; the reviewed root `c45ae40c8f054abd35c8698f838056be9122663d` is its ancestor. This does not make the candidate source part of `main` or `backend/main`. The exact-head Backend PR Verification runs passed for #229 ([#47813318370](https://github.com/scrolith-social/scrolith/actions/runs/47813318370), source `cc1f50626f96d6380609a1e2925652cf0e6ae82e`) and #231 ([#47829922305](https://github.com/scrolith-social/scrolith/actions/runs/47829922305), source `c45ae40c8f054abd35c8698f838056be9122663d`).
 
 PR #230 remains open and draft at reviewed head `469603a49277a4e41196d45b0f818f307c6fe4a3`. Its exact-head six-image run [#47759466687](https://github.com/scrolith-social/scrolith/actions/runs/47759466687) built and scanned six OCI archives from the corrected c45 source; publisher was skipped. The one-shot migrator's LOW `DS-0026` exception is candidate-only and expires after 2027-03-04. No c45 image was published or deployed.
@@ -477,12 +481,19 @@ Container Apps' existing Redis command/arguments remain unchanged. This retains
 Redis 7 behavior while replacing the inherited vulnerable OS layers and unsafe
 image configuration from the old mirror-only approach.
 
-The bridge builder uses the official Go 1.27.4 Alpine 3.24 linux/amd64 digest
-`sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586`;
-the image build asserts `go version` is 1.27.4 before compiling the pinned bridge
-source. The digest was checked against Docker Hub's public tag metadata for
-`golang:1.27.4-alpine3.24`; it is a build-stage input and is not copied into the
-scratch runtime.
+The bridge builder now uses the official Go 1.27.5 Alpine 3.24 linux/amd64
+manifest digest `sha256:36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c`.
+The multi-platform OCI index is `sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868`.
+Docker Hub's manifest identifies the linux/amd64 child and the official-images
+source revision `6a281cfd65917e30ce60ab1398cf98e1e661c124`; the Dockerfile
+asserts `go version` is 1.27.5 before compiling the pinned bridge source. Go's
+[official release history](https://go.dev/doc/devel/release#go1.27.5) records
+security fixes in 1.27.5. The builder is a build-stage input and is not copied
+into the scratch runtime.
+The prior scan's 12 HIGH advisory rows came from the Go 1.27.4 builder and are
+historical evidence only; this update requires a fresh exact-image scan before
+any security disposition is changed. No image has been published by this source
+change.
 
 The credential-free build job also starts the rebuilt Redis image on an
 isolated Docker network using the same loopback bind, port, snapshot, and AOF
