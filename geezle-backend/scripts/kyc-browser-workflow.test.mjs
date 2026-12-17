@@ -38,6 +38,8 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /const action = page\.getByRole\('button', \{ name: \/\^\(Start Verification\|Update Information\)\$\/ \}\)\.first\(\)/);
   assert.match(harness, /action\.waitFor\(\{ state: 'visible', timeout: 45000 \}\)/);
   assert.match(harness, /captureKycPageContext = async \(\) =>/);
+  assert.match(harness, /summarizeKycHttpResponse\(httpResponse\.status, httpResponse\.code\)/);
+  assert.match(harness, /KycAcceptanceCheckError/);
   assert.match(harness, /getByTestId\('language-multi-select'\)/);
   assert.match(harness, /getByRole\('button', \{ name: \/\^Follow \/ \}\)/);
   assert.match(harness, /getByRole\('button', \{ name: 'Continue to feed' \}\)/);

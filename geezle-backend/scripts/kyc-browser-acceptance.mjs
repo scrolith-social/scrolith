@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { classifyAcceptanceFailure, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
+import { classifyAcceptanceFailure, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
 let failureReported = false;
@@ -67,11 +67,13 @@ const pg = new Client({ connectionString: process.env.DATABASE_URL });
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ storageState: statePath });
 const page = await context.newPage();
-const record = (name, ok) => {
+const record = (name, ok, httpResponse = null) => {
   if (!isKnownAcceptanceCheck(name)) throw new Error('Unknown acceptance check');
-  outcomes.push({ check: name, result: ok ? 'passed' : 'failed' });
+  const outcome = { check: name, result: ok ? 'passed' : 'failed' };
+  if (httpResponse) Object.assign(outcome, summarizeKycHttpResponse(httpResponse.status, httpResponse.code));
+  outcomes.push(outcome);
   process.stdout.write('KYC_ACCEPTANCE_CHECK=' + name + ':' + (ok ? 'passed' : 'failed') + '\n');
-  assert.equal(ok, true, name);
+  if (!ok) throw Object.assign(new Error(name), { name: 'KycAcceptanceCheckError' });
 };
 const listBlobs = async () => {
   const names = [];
@@ -212,8 +214,8 @@ try {
   const baseline = await countDocs();
   await openForm('initial-form');
   const accepted = await upload('passport', png, 'clean');
-  record('clean_upload_accepted', accepted.status() === 201);
-  const body = await accepted.json();
+  const body = await accepted.json().catch(() => null);
+  record('clean_upload_accepted', accepted.status() === 201, { status: accepted.status(), code: body?.code });
   record('response_private', body.success === true && typeof body.data?.documentId === 'string' && body.data.documentId.length > 0 && !body.data?.url && !body.data?.fileUrl);
   await page.getByTestId('kyc-doc-slot-passport').getByText(/saved on form/i).waitFor({ timeout: 30000 });
   record('document_row_persisted', await countDocs() === baseline + 1);

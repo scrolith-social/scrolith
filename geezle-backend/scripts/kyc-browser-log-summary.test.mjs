@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { classifySafeBrowserError, classifyStartup, summarizeBrowserContext } from './kyc-browser-log-summary.mjs';
+import { classifyAcceptanceFailure, classifySafeBrowserError, classifyStartup, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 for (const [text, label] of [
   ['Error: Cannot find module fake-secret', 'missing-module'],
@@ -110,4 +110,14 @@ test('navigation diagnostics classify only known errors and never return message
     assert.doesNotMatch(result, /secret|token|private|credential/);
   }
   assert.equal(classifySafeBrowserError(Object.assign(new Error('Timeout 45000ms exceeded'), { name: 'TimeoutError' })), 'browser-timeout');
+});
+
+test('KYC HTTP evidence retains status and only allowlisted response codes', () => {
+  assert.deepEqual(summarizeKycHttpResponse(201, undefined), { httpStatus: 201, responseCode: null });
+  assert.deepEqual(summarizeKycHttpResponse(503, 'SCANNER_UNAVAILABLE'), { httpStatus: 503, responseCode: 'SCANNER_UNAVAILABLE' });
+  const unsafe = summarizeKycHttpResponse(500, 'password=secret');
+  assert.deepEqual(unsafe, { httpStatus: 500, responseCode: 'other' });
+  assert.doesNotMatch(JSON.stringify(unsafe), /secret|password/);
+  assert.deepEqual(summarizeKycHttpResponse(999, null), { httpStatus: null, responseCode: null });
+  assert.equal(classifyAcceptanceFailure(Object.assign(new Error('clean_upload_accepted'), { name: 'KycAcceptanceCheckError' })), 'check_failed:clean_upload_accepted');
 });

@@ -96,12 +96,28 @@ export function classifySafeBrowserError(error) {
   return 'unclassified-browser-error';
 }
 
+export function summarizeKycHttpResponse(status, code) {
+  const knownCodes = new Set([
+    'FILE_REQUIRED', 'SCANNER_UNAVAILABLE', 'MALWARE_DETECTED',
+    'KYC_STORAGE_UNAVAILABLE', 'KYC_STORAGE_TIMEOUT', 'KYC_STORAGE_FAILED',
+    'KYC_STORAGE_CLEANUP_FAILED', 'UNSUPPORTED_FILE_TYPE', 'FILE_TOO_LARGE',
+    'INVALID_DOCUMENT_TYPE', 'RATE_LIMITED'
+  ]);
+  return {
+    httpStatus: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
+    responseCode: typeof code === 'string' ? (knownCodes.has(code) ? code : 'other') : null
+  };
+}
+
 export function classifyAcceptanceFailure(error) {
   if (error?.message === 'Refusing a non-disposable KYC acceptance environment') return 'refused_environment';
   if (error?.name === 'KycAcceptanceStateError' && acceptanceStages.has(error.message)) {
     return 'browser_state:' + error.message;
   }
   if (error?.name === 'AssertionError' && acceptanceChecks.has(error.message)) {
+    return 'check_failed:' + error.message;
+  }
+  if (error?.name === 'KycAcceptanceCheckError' && acceptanceChecks.has(error.message)) {
     return 'check_failed:' + error.message;
   }
   if (error?.name === 'TimeoutError') return 'browser_timeout';
