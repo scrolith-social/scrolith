@@ -51,3 +51,11 @@ export function embedEicarInPng(png) {
   const chunk = makeChunk('tEXt', text);
   return Buffer.concat([png.subarray(0, iendOffset), chunk, png.subarray(iendOffset)]);
 }
+
+// The KYC service currently identifies supported upload types by their magic
+// prefix and scans before image decoding. This deliberately malformed PNG-like
+// synthetic payload lets the API's scanner path be exercised without retaining
+// or decoding an infected sample. It is never presented as a clean image.
+export function makeEicarPngMagicPayload() {
+  return Buffer.concat([PNG_SIGNATURE, Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')]);
+}

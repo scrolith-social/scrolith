@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import { test } from 'node:test';
-import { EICAR_TEST_SIGNATURE, embedEicarInPng } from './kyc-browser-eicar-fixture.mjs';
+import { EICAR_TEST_SIGNATURE, embedEicarInPng, makeEicarPngMagicPayload } from './kyc-browser-eicar-fixture.mjs';
 
 const crc32 = (buffer) => {
   let crc = 0xffffffff;
@@ -62,4 +62,11 @@ test('EICAR fixture rejects malformed or non-PNG input', () => {
   assert.throws(() => embedEicarInPng(Buffer.from('not a png')), /Expected a PNG buffer/);
   const truncated = Buffer.from(onePixelPng.subarray(0, -12));
   assert.throws(() => embedEicarInPng(truncated), /IEND/);
+});
+
+test('scanner-path EICAR payload has only the PNG magic prefix needed to reach pre-persistence scanning', () => {
+  const payload = makeEicarPngMagicPayload();
+  assert.deepEqual(payload.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  assert.deepEqual(payload.subarray(8), Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
+  assert.equal(payload.length, 8 + Buffer.byteLength(EICAR_TEST_SIGNATURE, 'latin1'));
 });

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { EICAR_TEST_SIGNATURE, embedEicarInPng } from './kyc-browser-eicar-fixture.mjs';
+import { EICAR_TEST_SIGNATURE, makeEicarPngMagicPayload } from './kyc-browser-eicar-fixture.mjs';
 import { classifyAcceptanceFailure, classifyKycApiDiagnostic, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
@@ -74,10 +74,14 @@ const pg = new Client({ connectionString: process.env.DATABASE_URL });
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ storageState: statePath });
 const page = await context.newPage();
-const record = (name, ok, httpResponse = null) => {
+const record = (name, ok, httpResponse = null, safeDetails = null) => {
   if (!isKnownAcceptanceCheck(name)) throw new Error('Unknown acceptance check');
   const outcome = { check: name, result: ok ? 'passed' : 'failed' };
   if (httpResponse) Object.assign(outcome, summarizeKycHttpResponse(httpResponse.status, httpResponse.code));
+  if (safeDetails && name === 'scanner_eicar_signature_detected' &&
+      ['CLEAN', 'INFECTED', 'UNAVAILABLE', 'ERROR'].includes(safeDetails.scannerStatus)) {
+    outcome.scannerStatus = safeDetails.scannerStatus;
+  }
   outcomes.push(outcome);
   process.stdout.write('KYC_ACCEPTANCE_CHECK=' + name + ':' + (ok ? 'passed' : 'failed') + '\n');
   if (!ok) throw Object.assign(new Error(name), { name: 'KycAcceptanceCheckError' });
@@ -216,10 +220,11 @@ try {
   await pg.connect();
   setStage('create-synthetic-image');
   const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
-  const eicarPng = embedEicarInPng(png);
+  const eicarPng = makeEicarPngMagicPayload();
   setStage('scanner-eicar-signature-preflight');
   const eicarProbe = await scanBufferWithClamAv(eicarPng);
-  record('scanner_eicar_signature_detected', eicarProbe.infected && !eicarProbe.clean && !eicarProbe.unavailable);
+  record('scanner_eicar_signature_detected', eicarProbe.infected && !eicarProbe.clean && !eicarProbe.unavailable,
+    null, { scannerStatus: eicarProbe.rawStatus });
   setStage('list-existing-blobs');
   const before = await listBlobs();
   setStage('count-existing-documents');
@@ -269,9 +274,21 @@ try {
 
   setStage('eicar-upload');
   assert.ok(eicarPng.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')));
-  const infected = await upload('drivers_license', eicarPng, 'eicar');
-  const infectedBody = await infected.json().catch(() => null);
-  record('eicar_rejected', infected.status() === 422, { status: infected.status(), code: infectedBody?.code });
+  const infected = await page.evaluate(async ({ requestUrl, payload, requestId }) => {
+    const token = localStorage.getItem('token') || localStorage.getItem('accessToken');
+    if (!token) return { status: 0, code: null };
+    const form = new FormData();
+    form.append('file', new File([Uint8Array.from(payload)], 'synthetic-eicar.png', { type: 'image/png' }));
+    form.append('type', 'drivers_license');
+    const response = await fetch(requestUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': requestId },
+      body: form
+    });
+    const result = await response.json().catch(() => null);
+    return { status: response.status, code: typeof result?.code === 'string' ? result.code : null };
+  }, { requestUrl: api + '/kyc/uploads', payload: [...eicarPng], requestId: randomUUID() });
+  record('eicar_rejected', infected.status === 422 && infected.code === 'MALWARE_DETECTED', infected);
   record('infected_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
 
   setStage('scanner-stop');
