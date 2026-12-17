@@ -65,8 +65,11 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   const expected = Object.assign(new Error('clean_upload_accepted'), { name: 'AssertionError' });
   assert.equal(classifyAcceptanceFailure(expected), 'check_failed:clean_upload_accepted');
   assert.equal(isKnownAcceptanceCheck('clean_upload_accepted'), true);
+  assert.equal(isKnownAcceptanceCheck('follow_onboarding_completed'), true);
   assert.equal(isKnownAcceptanceCheck('password=secret'), false);
   assert.equal(isKnownAcceptanceStage('initial-form-start'), true);
+  assert.equal(isKnownAcceptanceStage('initial-follow-onboarding-language'), true);
+  assert.equal(isKnownAcceptanceStage('reloaded-form-follow-onboarding-required'), true);
   assert.equal(isKnownAcceptanceStage('token=secret'), false);
   const unsafe = Object.assign(new Error('token=secret /private/path'), { name: 'AssertionError' });
   assert.equal(classifyAcceptanceFailure(unsafe), 'unclassified');
@@ -74,5 +77,6 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('secret'), { code: 'ECONNREFUSED' })), 'runtime_ECONNREFUSED');
   assert.equal(classifyAcceptanceFailure(new Error('Refusing a non-disposable KYC acceptance environment')), 'refused_environment');
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('initial-form-auth-redirect'), { name: 'KycAcceptanceStateError' })), 'browser_state:initial-form-auth-redirect');
+  assert.equal(classifyAcceptanceFailure(Object.assign(new Error('reloaded-form-follow-onboarding-required'), { name: 'KycAcceptanceStateError' })), 'browser_state:reloaded-form-follow-onboarding-required');
   assert.equal(classifyAcceptanceFailure(Object.assign(new Error('token=secret'), { name: 'KycAcceptanceStateError' })), 'unclassified');
 });

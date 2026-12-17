@@ -79,10 +79,48 @@ const listBlobs = async () => {
   return names.sort();
 };
 const countDocs = async () => Number((await pg.query('SELECT count(*) AS n FROM "KYCDocument"')).rows[0].n);
+const completeFollowOnboarding = async () => {
+  const languagePicker = page.getByTestId('language-multi-select');
+  const languageSearch = languagePicker.getByRole('searchbox', { name: 'Languages I understand' });
+  setStage('initial-follow-onboarding-language');
+  await languageSearch.fill('English');
+  const english = languagePicker.getByRole('button', { name: /^English(?:\s|$)/i });
+  await english.waitFor({ state: 'visible', timeout: 15000 });
+  if (await english.getAttribute('aria-pressed') !== 'true') await english.click();
+  record('follow_onboarding_language_selected', await english.getAttribute('aria-pressed') === 'true');
+
+  setStage('initial-follow-onboarding-follow');
+  const follow = page.getByRole('button', { name: /^Follow / }).first();
+  await follow.waitFor({ state: 'visible', timeout: 45000 });
+  await follow.click();
+  const following = page.getByRole('button', { name: /^Already following / }).first();
+  await following.waitFor({ state: 'visible', timeout: 30000 });
+  record('follow_onboarding_required_target_followed', true);
+
+  setStage('initial-follow-onboarding-continue');
+  const continueToFeed = page.getByRole('button', { name: 'Continue to feed' }).first();
+  await continueToFeed.waitFor({ state: 'visible', timeout: 30000 });
+  await continueToFeed.click();
+  await page.waitForFunction(() => window.location.pathname !== '/auth/follow-onboarding', undefined, { timeout: 30000 });
+  const authState = page.getByTestId('scrolith-auth-state');
+  await authState.waitFor({ state: 'visible', timeout: 15000 });
+  record('follow_onboarding_completed', await authState.getAttribute('data-follow-onboarding-required') === 'false');
+  await context.storageState({ path: statePath });
+};
 const openForm = async (prefix) => {
   setStage(prefix + '-route');
   await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
-  const route = new URL(page.url()).pathname;
+  let route = new URL(page.url()).pathname;
+  if (route === '/auth/follow-onboarding') {
+    if (prefix !== 'initial-form') {
+      const stage = prefix + '-follow-onboarding-required';
+      setStage(stage);
+      throw Object.assign(new Error(stage), { name: 'KycAcceptanceStateError' });
+    }
+    await completeFollowOnboarding();
+    await page.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
+    route = new URL(page.url()).pathname;
+  }
   if (/^\/auth\/(?:login|signup)\/?$/.test(route)) {
     const stage = prefix + '-auth-redirect';
     setStage(stage);
@@ -162,11 +200,14 @@ try {
   try {
     setStage('second-account-isolation');
     const secondPage = await second.newPage();
-    const status = secondPage.waitForResponse((r) => r.url().includes('/api/kyc/me') && r.request().method() === 'GET', { timeout: 45000 });
-    await secondPage.goto(app + '/freelancer/dashboard?tab=kyc', { waitUntil: 'domcontentloaded' });
-    const secondResult = await status;
-    const secondBody = await secondResult.json();
-    record('second_account_cannot_see_first_document', secondResult.ok() && !JSON.stringify(secondBody).includes(body.data.documentId));
+    await secondPage.goto(app + '/auth/follow-onboarding', { waitUntil: 'domcontentloaded' });
+    const secondResult = await secondPage.evaluate(async (requestUrl) => {
+      const token = localStorage.getItem('token') || localStorage.getItem('accessToken');
+      if (!token) return { status: 0, payload: null };
+      const response = await fetch(requestUrl, { headers: { Authorization: `Bearer ${token}` } });
+      return { status: response.status, payload: await response.json() };
+    }, api + '/kyc/me');
+    record('second_account_cannot_see_first_document', secondResult.status === 200 && !JSON.stringify(secondResult.payload).includes(body.data.documentId));
   } finally { await second.close(); }
 
   const eicar = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');

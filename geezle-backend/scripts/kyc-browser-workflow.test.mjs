@@ -29,6 +29,15 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /KYC_ACCEPTANCE_FAILURE_STAGE=/);
   assert.match(harness, /failureStage: currentStage/);
   assert.match(harness, /classifyAcceptanceFailure\(error\)/);
+  assert.match(harness, /completeFollowOnboarding = async \(\) =>/);
+  assert.match(harness, /getByTestId\('language-multi-select'\)/);
+  assert.match(harness, /getByRole\('button', \{ name: \/\^Follow \/ \}\)/);
+  assert.match(harness, /getByRole\('button', \{ name: 'Continue to feed' \}\)/);
+  assert.match(harness, /context\.storageState\(\{ path: statePath \}\)/);
+  assert.match(harness, /data-follow-onboarding-required/);
+  assert.doesNotMatch(harness, /AuthService\.completeFollowOnboarding|fetch\([^\n]*follow-onboarding\/complete/);
+  assert.match(harness, /localStorage\.getItem\('token'\).*localStorage\.getItem\('accessToken'\)/);
+  assert.match(harness, /second_account_cannot_see_first_document/);
   assert.doesNotMatch(harness, /console\.(?:log|error)\([^\n]*error\.(?:message|stack)/);
   assert.doesNotMatch(workflow, /upload-artifact[\s\S]{0,400}kyc-(?:api|web)-private\.log/);
 });

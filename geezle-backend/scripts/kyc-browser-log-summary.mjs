@@ -28,6 +28,8 @@ export function classifyStartup(log) {
 const acceptanceChecks = new Set([
   'clean_upload_accepted', 'response_private', 'document_row_persisted',
   'private_blob_persisted', 'session_and_document_restored_after_reload',
+  'follow_onboarding_language_selected', 'follow_onboarding_required_target_followed',
+  'follow_onboarding_completed',
   'duplicate_retry_replayed', 'duplicate_not_retained_twice',
   'second_account_cannot_see_first_document', 'eicar_rejected',
   'infected_not_retained', 'scanner_outage_rejected', 'outage_not_retained',
@@ -40,6 +42,8 @@ const acceptanceStages = new Set([
   'initial-form-start', 'initial-form-slot', 'select-clean-file', 'wait-clean-upload',
   'initial-form-auth-redirect', 'initial-form-login-form', 'initial-form-update-action',
   'initial-form-start-missing', 'initial-form-start-disabled',
+  'initial-follow-onboarding-language', 'initial-follow-onboarding-follow',
+  'initial-follow-onboarding-continue', 'reloaded-form-follow-onboarding-required',
   'reloaded-form-auth-redirect', 'reloaded-form-login-form', 'reloaded-form-update-action',
   'reloaded-form-start-missing', 'reloaded-form-start-disabled',
   'select-retry-file', 'wait-retry-upload', 'select-eicar-file', 'wait-eicar-upload',
