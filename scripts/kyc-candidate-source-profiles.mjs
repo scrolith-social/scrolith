@@ -19,15 +19,16 @@ export const SOURCE_PROFILES = Object.freeze({
   }),
   'final-source-scan-only': Object.freeze({
     name: 'final-source-scan-only',
-    rootCommit: '345bd891d7512dfb2f0c1504e6bf4e5d9018a4df',
+    rootCommit: '4121a4cca87aa60adaf021f0d538243a03d48d31',
     frontendGitlink: '97a00403fc2c95ca560731fa1bd8038b704ca391',
     requiredRootAncestors: Object.freeze([
       // The integrated branch contains the squashed security refresh and the inspector merge.
       '5f7a9276b22d4fc688ecfeb83e6fbf22998c1073',
       'ab145b9bdf6902f8d1b19d7d5f06843ab580d355',
+      '345bd891d7512dfb2f0c1504e6bf4e5d9018a4df',
     ]),
     requiredFrontendAncestors: Object.freeze([APPROVED_FRONTEND]),
-    archiveSuffix: '-345bd891',
+    archiveSuffix: '-4121a4cc',
     artifactDestination: 'local-oci-archive',
     publisherEligibleSource: false,
   }),
