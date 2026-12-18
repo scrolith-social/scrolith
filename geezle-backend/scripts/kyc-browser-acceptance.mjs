@@ -139,24 +139,30 @@ const getAuditEvents = async (correlationId) => {
 const isStructurallyValidEicarPdf = (buffer) => {
   const content = buffer.toString('latin1');
   const startXrefMatch = content.match(/startxref\n(\d+)\n%%EOF\n$/);
-  if (!content.startsWith('%PDF-1.4\n') || !startXrefMatch || !content.includes(EICAR_TEST_SIGNATURE)) return false;
+  if (!content.startsWith('%PDF-1.4\n') || !startXrefMatch) return false;
   const xrefOffset = Number(startXrefMatch[1]);
   if (!Number.isSafeInteger(xrefOffset) || content.slice(xrefOffset, xrefOffset + 4) !== 'xref') return false;
-  const xrefMatch = content.slice(xrefOffset).match(/^xref\n0 5\n([\s\S]*?)\ntrailer/);
+  const xrefMatch = content.slice(xrefOffset).match(/^xref\n0 7\n([\s\S]*?)\ntrailer/);
   if (!xrefMatch) return false;
   const entries = xrefMatch[1].split('\n');
-  if (entries.length !== 5) return false;
-  for (let objectNumber = 1; objectNumber <= 4; objectNumber += 1) {
+  if (entries.length !== 7) return false;
+  for (let objectNumber = 1; objectNumber <= 6; objectNumber += 1) {
     const objectOffset = Number(entries[objectNumber].slice(0, 10));
     if (!Number.isSafeInteger(objectOffset) || content.slice(objectOffset, objectOffset + 7) !== `${objectNumber} 0 obj`) return false;
   }
-  const streamMatch = content.match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n/);
-  if (!streamMatch) return false;
+  if (!/\/EmbeddedFiles << \/Names \[\(eicar\.com\) 5 0 R\] >>/.test(content) ||
+      !/5 0 obj\n<< \/Type \/Filespec \/F \(eicar\.com\) \/UF \(eicar\.com\) \/EF << \/F 6 0 R >> >>/.test(content)) return false;
+  const streamMatch = content.match(/6 0 obj\n<< \/Type \/EmbeddedFile \/Subtype \/application#2Foctet-stream \/Params << \/Size (\d+) >> \/Length (\d+) >>\nstream\n/);
+  if (!streamMatch || Number(streamMatch[1]) !== Buffer.byteLength(EICAR_TEST_SIGNATURE, 'latin1') || streamMatch[1] !== streamMatch[2]) return false;
   const streamStart = streamMatch.index + streamMatch[0].length;
-  const streamLength = Number(streamMatch[1]);
-  return Number.isSafeInteger(streamLength) &&
-    content.slice(streamStart, streamStart + streamLength).includes(EICAR_TEST_SIGNATURE) &&
-    content.slice(streamStart + streamLength, streamStart + streamLength + 9) === 'endstream';
+  const streamLength = Number(streamMatch[2]);
+  const embeddedStreamIsExactEicar = Number.isSafeInteger(streamLength) &&
+    content.slice(streamStart, streamStart + streamLength) === EICAR_TEST_SIGNATURE &&
+    content.slice(streamStart + streamLength, streamStart + streamLength + 10) === '\nendstream';
+  const pageContentMatch = content.match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n([\s\S]*?)endstream/);
+  return embeddedStreamIsExactEicar && Boolean(pageContentMatch) &&
+    Number(pageContentMatch[1]) === Buffer.byteLength(pageContentMatch[2], 'latin1') &&
+    !pageContentMatch[2].includes(EICAR_TEST_SIGNATURE);
 };
 const captureKycPageContext = async () => {
   const authMarker = page.getByTestId('scrolith-auth-state');

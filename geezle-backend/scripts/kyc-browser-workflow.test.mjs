@@ -46,6 +46,10 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /supportedEicarPngs\.map\(\(candidate\) => sharp\(candidate\.buffer\)\.metadata\(\)\)/);
   assert.match(harness, /record\('supported_eicar_png_valid', supportedEicarPngMetadata\.length === 2/);
   assert.match(harness, /record\('supported_eicar_pdf_valid', Boolean\(supportedEicarPdf && isStructurallyValidEicarPdf\(supportedEicarPdf\.buffer\)\)\)/);
+  assert.match(eicarFixture, /\/Type \/EmbeddedFile \/Subtype \/application#2Foctet-stream/);
+  assert.match(eicarFixture, /ClamAV's PDF scanner extracts embedded objects/);
+  assert.match(eicarFixture, /\/Names \[\(eicar\.com\) 5 0 R\]/);
+  assert.match(eicarFixture, /\/EF << \/F 6 0 R >>/);
   assert.match(harness, /supportedEicarPngs, supportedEicarPdf/);
   assert.match(harness, /scanBufferWithClamAv\(Buffer\.from\(EICAR_TEST_SIGNATURE, 'latin1'\)\)/);
   assert.match(harness, /scanBufferWithClamAv\(candidate\.buffer\)/);

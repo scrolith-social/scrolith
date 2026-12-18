@@ -61,7 +61,7 @@ test('supported PNG EICAR variants are structurally valid and preserve valid chu
   assert.ok(pixelChunks[1].data.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')), 'stored DEFLATE block retains the signature bytes in IDAT');
 });
 
-test('supported PDF EICAR fixture has a valid cross-reference and content stream', () => {
+test('supported PDF EICAR fixture has a valid cross-reference and embedded test file', () => {
   const payload = makeEicarUploadPayload('pdf');
   assert.equal(payload.filename, 'synthetic-eicar.pdf');
   assert.equal(payload.mimeType, 'application/pdf');
@@ -69,18 +69,26 @@ test('supported PDF EICAR fixture has a valid cross-reference and content stream
   assert.ok(payload.buffer.subarray(-6).equals(Buffer.from('%%EOF\n', 'ascii')));
   const startXref = Number(payload.buffer.toString('ascii').match(/startxref\n(\d+)\n%%EOF/)[1]);
   assert.equal(payload.buffer.toString('ascii', startXref, startXref + 4), 'xref');
-  const xrefText = payload.buffer.toString('ascii', startXref);
-  const xrefRows = xrefText.match(/xref\n0 5\n([\s\S]*?)\ntrailer/)[1].split('\n');
-  assert.equal(xrefRows.length, 5);
-  for (let objectNumber = 1; objectNumber <= 4; objectNumber += 1) {
+  const pdfText = payload.buffer.toString('latin1');
+  const xrefRows = pdfText.slice(startXref).match(/^xref\n0 7\n([\s\S]*?)\ntrailer/)[1].split('\n');
+  assert.equal(xrefRows.length, 7);
+  for (let objectNumber = 1; objectNumber <= 6; objectNumber += 1) {
     const offset = Number(xrefRows[objectNumber].slice(0, 10));
     assert.equal(payload.buffer.toString('ascii', offset, offset + 7), `${objectNumber} 0 obj`);
   }
-  const streamStart = payload.buffer.indexOf(Buffer.from('stream\n', 'ascii')) + Buffer.byteLength('stream\n');
-  const streamLength = Number(payload.buffer.toString('ascii').match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n/)[1]);
-  const stream = payload.buffer.subarray(streamStart, streamStart + streamLength);
-  assert.ok(stream.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')));
-  assert.equal(payload.buffer.toString('ascii', streamStart + streamLength, streamStart + streamLength + 9), 'endstream');
+  assert.match(pdfText, /\/EmbeddedFiles << \/Names \[\(eicar\.com\) 5 0 R\] >>/);
+  assert.match(pdfText, /5 0 obj\n<< \/Type \/Filespec \/F \(eicar\.com\) \/UF \(eicar\.com\) \/EF << \/F 6 0 R >> >>/);
+  const embeddedHeader = /6 0 obj\n<< \/Type \/EmbeddedFile \/Subtype \/application#2Foctet-stream \/Params << \/Size (\d+) >> \/Length (\d+) >>\nstream\n/;
+  const embeddedMatch = pdfText.match(embeddedHeader);
+  assert.ok(embeddedMatch);
+  assert.equal(Number(embeddedMatch[1]), 68);
+  assert.equal(Number(embeddedMatch[2]), 68);
+  const streamStart = embeddedMatch.index + embeddedMatch[0].length;
+  const embeddedStream = payload.buffer.subarray(streamStart, streamStart + Number(embeddedMatch[2]));
+  assert.deepEqual(embeddedStream, Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
+  assert.equal(pdfText.slice(streamStart + embeddedStream.length, streamStart + embeddedStream.length + 10), '\nendstream');
+  const pageContent = pdfText.match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n([\s\S]*?)endstream/)[2];
+  assert.equal(pageContent.includes(EICAR_TEST_SIGNATURE), false, 'the detection target is the extracted attachment, not PDF text');
 });
 
 test('JPEG diagnostic probe retains its fixed name, MIME type, and raw signature', () => {

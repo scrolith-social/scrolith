@@ -48,11 +48,26 @@ const makeSupportedEicarPng = (placement) => {
 };
 
 const makeSupportedEicarPdf = () => {
-  const stream = Buffer.from(`q\n0 0 1 1 re\nf\n%${EICAR_TEST_SIGNATURE}\nQ\n`, 'latin1');
+  // ClamAV's PDF scanner extracts embedded objects; it does not scan PDF page
+  // text as an arbitrary byte stream. Keep the page content clean and attach
+  // the exact harmless EICAR test file as a PDF EmbeddedFile object.
+  const pageStream = Buffer.from('q\n0 0 1 1 re\nf\nQ\n', 'ascii');
+  const embeddedEicar = Buffer.from(EICAR_TEST_SIGNATURE, 'latin1');
   const objects = [
-    Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'ascii'),
+    Buffer.from('<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(eicar.com) 5 0 R] >> >> >>', 'ascii'),
     Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'ascii'),
-    Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>', 'ascii')
+    Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>', 'ascii'),
+    Buffer.concat([
+      Buffer.from(`<< /Length ${pageStream.length} >>\nstream\n`, 'ascii'),
+      pageStream,
+      Buffer.from('endstream', 'ascii')
+    ]),
+    Buffer.from('<< /Type /Filespec /F (eicar.com) /UF (eicar.com) /EF << /F 6 0 R >> >>', 'ascii'),
+    Buffer.concat([
+      Buffer.from(`<< /Type /EmbeddedFile /Subtype /application#2Foctet-stream /Params << /Size ${embeddedEicar.length} >> /Length ${embeddedEicar.length} >>\nstream\n`, 'ascii'),
+      embeddedEicar,
+      Buffer.from('\nendstream', 'ascii')
+    ])
   ];
   let output = Buffer.from('%PDF-1.4\n', 'ascii');
   const offsets = [0];
@@ -60,13 +75,6 @@ const makeSupportedEicarPdf = () => {
     offsets.push(output.length);
     output = Buffer.concat([output, Buffer.from(`${index + 1} 0 obj\n`, 'ascii'), objects[index], Buffer.from('\nendobj\n', 'ascii')]);
   }
-  offsets.push(output.length);
-  output = Buffer.concat([
-    output,
-    Buffer.from(`4 0 obj\n<< /Length ${stream.length} >>\nstream\n`, 'ascii'),
-    stream,
-    Buffer.from('endstream\nendobj\n', 'ascii')
-  ]);
   const xrefOffset = output.length;
   const xrefRows = ['0000000000 65535 f ', ...offsets.slice(1).map((offset) => `${String(offset).padStart(10, '0')} 00000 n `)];
   output = Buffer.concat([
