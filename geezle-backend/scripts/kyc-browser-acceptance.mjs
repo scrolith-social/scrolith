@@ -98,6 +98,41 @@ const listBlobs = async () => {
   return names.sort();
 };
 const countDocs = async () => Number((await pg.query('SELECT count(*) AS n FROM "KYCDocument"')).rows[0].n);
+const syntheticEmail = process.env.SCROLITH_E2E_SIGNUP_EMAIL || '';
+const getSyntheticUserId = async () => {
+  if (!/^kyc-synthetic-\d+@example\.invalid$/.test(syntheticEmail)) {
+    throw new Error('Refusing a non-synthetic KYC acceptance account');
+  }
+  const result = await pg.query('SELECT "id" FROM "User" WHERE lower("email") = lower($1)', [syntheticEmail]);
+  if (result.rowCount !== 1) throw new Error('Expected exactly one isolated synthetic KYC account');
+  return result.rows[0].id;
+};
+const getAccountKycState = async (userId) => {
+  const result = await pg.query(`
+    SELECT
+      (SELECT count(*)::int FROM "KYCDocument" WHERE "userId" = $1) AS documents,
+      (SELECT count(*)::int FROM "KYCSubmission" WHERE "userId" = $1) AS submissions,
+      COALESCE((
+        SELECT jsonb_object_agg("status", status_count)
+        FROM (
+          SELECT "status", count(*)::int AS status_count
+          FROM "KYCSubmission"
+          WHERE "userId" = $1
+          GROUP BY "status"
+        ) AS submission_statuses
+      ), '{}'::jsonb)::text AS submission_statuses
+  `, [userId]);
+  return result.rows[0];
+};
+const getAuditEvents = async (correlationId) => {
+  const result = await pg.query(`
+    SELECT "action", "actorType", "actorUserId", "reasonCode", "resultingState",
+      "metadata"->>'engine' AS engine
+    FROM "KYCAuditEvent"
+    WHERE "correlationId" = $1
+  `, [correlationId]);
+  return result.rows;
+};
 const captureKycPageContext = async () => {
   const authMarker = page.getByTestId('scrolith-auth-state');
   const authState = await authMarker.getAttribute('data-auth-state').catch(() => null);
@@ -223,17 +258,22 @@ try {
   setStage('scanner-eicar-signature-preflight');
   setStage('connect-database');
   await pg.connect();
+  const syntheticUserId = await getSyntheticUserId();
   setStage('create-synthetic-image');
   const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
   setStage('scanner-eicar-signature-preflight');
   const rawEicarProbe = await scanBufferWithClamAv(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
   const eicarCandidates = ['png', 'jpeg', 'pdf'].map(makeEicarUploadPayload);
+  const supportedEicarPng = eicarCandidates.find((candidate) => candidate.kind === 'png');
+  const supportedEicarPngMetadata = await sharp(supportedEicarPng.buffer).metadata();
+  record('supported_eicar_png_valid', supportedEicarPngMetadata.format === 'png' &&
+    supportedEicarPngMetadata.width === 1 && supportedEicarPngMetadata.height === 1);
   const eicarProbes = { raw: rawEicarProbe.rawStatus };
   for (const candidate of eicarCandidates) {
     const result = await scanBufferWithClamAv(candidate.buffer);
     eicarProbes[candidate.kind] = result.rawStatus;
   }
-  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable,
+  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && eicarProbes.png === 'INFECTED',
     null, { scannerStatus: rawEicarProbe.rawStatus, scannerProbes: eicarProbes });
   setStage('list-existing-blobs');
   const before = await listBlobs();
@@ -283,6 +323,10 @@ try {
   } finally { await second.close(); }
 
   setStage('eicar-upload');
+  const infectedCorrelationId = randomUUID();
+  const infectedPayload = makeEicarUploadPayload('png');
+  const infectedStateBefore = await getAccountKycState(syntheticUserId);
+  const infectedBlobsBefore = await listBlobs();
   const infected = await page.evaluate(async ({ requestUrl, payload, requestId }) => {
     const token = localStorage.getItem('token') || localStorage.getItem('accessToken');
     if (!token) return { status: 0, code: null };
@@ -291,7 +335,7 @@ try {
     form.append('type', 'drivers_license');
     const response = await fetch(requestUrl, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': requestId },
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': requestId, 'x-request-id': requestId },
       body: form
     });
     const result = await response.json().catch(() => null);
@@ -299,14 +343,34 @@ try {
   }, {
     requestUrl: api + '/kyc/uploads',
     payload: {
-      bytes: [...Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')],
-      filename: 'synthetic-eicar.com',
-      mimeType: 'application/octet-stream'
+      bytes: [...infectedPayload.buffer],
+      filename: infectedPayload.filename,
+      mimeType: infectedPayload.mimeType
     },
-    requestId: randomUUID()
+    requestId: infectedCorrelationId
   });
-  record('eicar_rejected', infected.status === 400 && infected.code === 'UNSUPPORTED_TYPE', infected);
-  record('infected_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
+  record('eicar_rejected', infected.status === 422 && infected.code === 'MALWARE_DETECTED', infected);
+  setStage('verify-infected-audit');
+  const infectedAudit = await getAuditEvents(infectedCorrelationId);
+  const initiated = infectedAudit.find((event) => event.action === 'upload_initiated');
+  const scanStarted = infectedAudit.find((event) => event.action === 'malware_scan_started');
+  const malwareDetected = infectedAudit.find((event) => event.action === 'malware_detected');
+  const auditMatchesRealClamAvVerdict = infectedAudit.length === 3 &&
+    initiated?.actorType === 'USER' && initiated.actorUserId === syntheticUserId &&
+    scanStarted?.actorType === 'SYSTEM' && scanStarted.actorUserId === null &&
+    malwareDetected?.actorType === 'SYSTEM' && malwareDetected.actorUserId === null &&
+    malwareDetected.reasonCode === 'MALWARE_DETECTED' && malwareDetected.resultingState === 'INFECTED' &&
+    malwareDetected.engine === 'clamav';
+  record('infected_audit_events_persisted', auditMatchesRealClamAvVerdict);
+  setStage('verify-infected-persistence');
+  const infectedStateAfter = await getAccountKycState(syntheticUserId);
+  const infectedBlobsAfter = await listBlobs();
+  const noDocumentOrSubmission = JSON.stringify(infectedStateAfter) === JSON.stringify(infectedStateBefore);
+  const noBlobRetained = JSON.stringify(infectedBlobsAfter) === JSON.stringify(infectedBlobsBefore);
+  record('infected_no_document_or_submission', noDocumentOrSubmission);
+  record('infected_no_blob_retained', noBlobRetained);
+  record('infected_not_retained', noDocumentOrSubmission && noBlobRetained && auditMatchesRealClamAvVerdict &&
+    await countDocs() === baseline + 1 && JSON.stringify(infectedBlobsAfter) === JSON.stringify(after));
 
   setStage('scanner-stop');
   execFileSync('docker', ['stop', '--time', '3', 'scrolith-ci-kyc-scanner'], { stdio: 'ignore', timeout: 15000 });
