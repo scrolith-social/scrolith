@@ -1,6 +1,9 @@
 name: Backend PR Verification
 
 on:
+  push:
+    branches:
+      - backend/main
   pull_request:
     branches:
       - backend/main
@@ -68,13 +71,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: true
 
       - name: Checkout base workflow contract for exact-source CI
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
           path: .workflow-contract-base
           persist-credentials: false
           fetch-depth: 1
@@ -98,6 +101,7 @@ jobs:
           fi
           test -f "$contract_test"
           node --test "$contract_test"
+          node --test "$GITHUB_WORKSPACE/geezle-backend/scripts/backend-pr-verification-workflow.contract.test.mjs"
 
       - name: Check KYC frontend and ClamAV runtime Dockerfile contracts
         run: >-
@@ -210,7 +214,7 @@ jobs:
       - name: Verify production runtime role with disposable PostgreSQL 17
         env:
           SCROLITH_RUN_PRODUCTION_ROLE_PG17: '1'
-          SCROLITH_ROLE_TEST_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          SCROLITH_ROLE_TEST_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SCROLITH_PG17_TEST_IMAGE: postgres:17.12-bookworm@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
           SCROLITH_ROLE_VALIDATION_EVIDENCE_DIR: ${{ runner.temp }}/scrolith-role-pg17-evidence
         run: node --test --test-reporter=spec scripts/production-role-postgres17.test.mjs
@@ -448,7 +452,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          migration_statuses="$(git diff --name-status --find-renames "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" -- prisma/migrations)"
+          migration_statuses="$(git diff --name-status --find-renames "${{ github.event.pull_request.base.sha || github.event.before || github.sha }}" "${{ github.event.pull_request.head.sha || github.sha }}" -- prisma/migrations)"
           if [[ -n "$migration_statuses" ]]; then
             while IFS=$'\t' read -r status path; do
               [[ -n "$status" ]] || continue
@@ -458,7 +462,7 @@ jobs:
               esac
             done <<< "$migration_statuses"
           fi
-          git diff --check "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+          git diff --check "${{ github.event.pull_request.base.sha || github.event.before || github.sha }}" "${{ github.event.pull_request.head.sha || github.sha }}"
 
   dependency-remediation-compatibility:
     name: Dependency remediation standard install (${{ matrix.os }})
@@ -477,7 +481,7 @@ jobs:
       - name: Checkout exact PR source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 1
           submodules: false
