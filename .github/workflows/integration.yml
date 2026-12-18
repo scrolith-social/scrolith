@@ -1,6 +1,9 @@
 name: Integration Tests
 
 on:
+  push:
+    branches:
+      - backend/main
   pull_request:
     branches:
       - backend/main
@@ -249,6 +252,6 @@ jobs:
           fi
           echo "Historical Prisma migration immutability check passed."
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_MERGE_SHA: ${{ github.sha }}
