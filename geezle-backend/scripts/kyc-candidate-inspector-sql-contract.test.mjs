@@ -606,7 +606,7 @@ test('candidate inspector Dockerfile pins signed Alpine r35 BusyBox packages by 
     assert.match(dockerfile, new RegExp(`printf '%s  %s\\\\n' "\\$${name}"`));
   }
 
-  const packageInstall = dockerfile.match(/apk add --no-cache "postgresql17-client=[\\s\\S]*?;/)?.[0];
+  const packageInstall = dockerfile.match(/apk add --no-cache "postgresql17-client=[\s\S]*?;/)?.[0];
   assert.ok(packageInstall, 'the candidate client package install must be present');
   for (const packagePath of ['busybox.apk', 'busybox-binsh.apk', 'ssl_client.apk']) {
     assert.ok(packageInstall.includes(`"$apk_dir/${packagePath}"`), `package install must include ${packagePath}`);
