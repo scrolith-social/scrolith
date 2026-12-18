@@ -588,3 +588,31 @@ test('PostgreSQL 17 harness proves no app/KYC data access, writes, role assumpti
   assert.ok(harness.includes('if (testFailure) throw testFailure'));
   assert.ok(harness.includes('await rm(tempRoot, { recursive: true, force: true })'));
 });
+
+
+test('candidate inspector Dockerfile pins signed Alpine r35 BusyBox packages by SHA-512', async () => {
+  const dockerfile = await read(resolve(repositoryRoot, 'deploy/postgres/kyc-candidate-acceptance/inspector/Dockerfile'));
+  const packageHashes = {
+    busybox_sha512: 'df847edccc5161e004e9253ee97d001ab8e8b5c41436cbb6de997f6b85bc091a624328e01a6b5b85176d1a77187aa7ff67f4e4565b5357c805cd57ace5413fea',
+    busybox_binsh_sha512: '5f07a57e45edbcbf7dd59c6430189e43f10952965be10122187e9f5230192569750ac815bf0459f1f677fa64655d0ca00202977923fa64b207da9bc94ca32cbc',
+    ssl_client_sha512: '40baa2d935b9e6be083e14d1d7f42fee55f5fd618c3852272ca8da049e6ca4d5693dfffe9231d01b7dcf4083327fe8a1d0c1bdbe1118976e65974dbffb3b4705'
+  };
+
+  assert.match(dockerfile, /FROM alpine:3\.24\.4@sha256:[a-f0-9]{64}/);
+  assert.match(dockerfile, /package_repository='https:\/\/dl-cdn\.alpinelinux\.org\/alpine\/v3\.24\/main\/x86_64'/);
+  assert.match(dockerfile, /busybox_version='1\.37\.0-r35'/);
+  for (const [name, sha512] of Object.entries(packageHashes)) {
+    assert.match(dockerfile, new RegExp(`\\b${name}='${sha512}'`));
+    assert.match(dockerfile, new RegExp(`printf '%s  %s\\\\n' "\\$${name}"`));
+  }
+
+  const packageInstall = dockerfile.match(/apk add --no-cache "postgresql17-client=[\s\S]*?;/)?.[0];
+  assert.ok(packageInstall, 'the candidate client package install must be present');
+  for (const packagePath of ['busybox.apk', 'busybox-binsh.apk', 'ssl_client.apk']) {
+    assert.ok(packageInstall.includes(`"$apk_dir/${packagePath}"`), `package install must include ${packagePath}`);
+  }
+  assert.doesNotMatch(dockerfile, /--allow-untrusted|--no-check-certificate/);
+  for (const packageName of ['busybox', 'busybox-binsh', 'ssl_client']) {
+    assert.match(dockerfile, new RegExp(`assert_apk_version ${packageName} "\\$busybox_version"`));
+  }
+});
