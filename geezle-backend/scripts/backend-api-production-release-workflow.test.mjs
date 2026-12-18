@@ -55,9 +55,9 @@ test('runtime dependencies and Dockerfile pin scanner-fixed versions without wea
   const pinnedPackages = [
     ['libssl3-3.5.10-r0.apk', 'AAABF6A796C42EBE151492B1AC122A839CDDB44B5C499BDAAEBBB6E9AB11AD744AD43559CD3BE9B8FF57C0A97328819447253B16E1CC7E1F6E7473A24533D616', 'libssl3', '3.5.10-r0'],
     ['libcrypto3-3.5.10-r0.apk', '120BF59132E9C31A55BB04CA520621D1A521F3F3936AAA5CCECE9DE4ED43B7E71326DB91B2E5B4CC359E9486B7A526AE0B56BB9971C210CA0371DE8AC7F78E17', 'libcrypto3', '3.5.10-r0'],
-    ['busybox-1.37.0-r34.apk', '26A8A3E17E45528C1C42C99317F604E44073B1B158C8C921A1D89A50E242079A0C65921B3D072EE293D3699C31ACC1C632E808529A1D9BE1E91748BC73931D0F', 'busybox', '1.37.0-r34'],
-    ['busybox-binsh-1.37.0-r34.apk', 'E9F54A6ECDCA0D1F1C9DAA4C6DE9180D6C3B8B2838938AD28CB17A5A854044EF2DC147614455B1177384BF2935C8CD26BEF41B1240582CFDF192643F8EFBB1BE', 'busybox-binsh', '1.37.0-r34'],
-    ['ssl_client-1.37.0-r34.apk', '79DFDC2D06243DDFCE41842DA2263340DA08395B2160A02C155BB5D041941F3D9B0279ACFF5CF7DC49EB977A18017CA28CFF60106748F3AC9B4DB5ECA2554CF7', 'ssl_client', '1.37.0-r34'],
+    ['busybox-1.37.0-r35.apk', 'DF847EDCCC5161E004E9253EE97D001AB8E8B5C41436CBB6DE997F6B85BC091A624328E01A6B5B85176D1A77187AA7FF67F4E4565B5357C805CD57ACE5413FEA', 'busybox', '1.37.0-r35'],
+    ['busybox-binsh-1.37.0-r35.apk', '5F07A57E45EDBCBF7DD59C6430189E43F10952965BE10122187E9F5230192569750AC815BF0459F1F677FA64655D0CA00202977923FA64B207DA9BC94CA32CBC', 'busybox-binsh', '1.37.0-r35'],
+    ['ssl_client-1.37.0-r35.apk', '40BAA2D935B9E6BE083E14D1D7F42FEE55F5FD618C3852272CA8DA049E6CA4D5693DFFFE9231D01B7DCF4083327FE8A1D0C1BDBE1118976E65974DBFFB3B4705', 'ssl_client', '1.37.0-r35'],
   ];
 
   assert.match(dockerfile, /apk --repositories-file \/dev\/null add --no-cache/);
@@ -67,7 +67,7 @@ test('runtime dependencies and Dockerfile pin scanner-fixed versions without wea
     assert.ok(dockerfile.includes(`${sha512}  /tmp/${archive}`), `${archive} has its pinned SHA-512`);
     assert.ok(dockerfile.includes(`apk list -I | grep -F '${packageName}-${version} '`), `${packageName} installed version is asserted`);
   }
-  assert.doesNotMatch(dockerfile, /lib(?:ssl|crypto)3-3\.5\.9-r[12]|(?:busybox|busybox-binsh|ssl_client)-1\.37\.0-r31/);
+  assert.doesNotMatch(dockerfile, /lib(?:ssl|crypto)3-3\.5\.9-r[12]|(?:busybox|busybox-binsh|ssl_client)-1\.37\.0-r(?:31|34)/);
   assert.equal(backendPackage.overrides['fast-xml-parser'], '^5.12.1');
   assert.equal(backendLock.packages['node_modules/fast-xml-parser'].version, '5.12.1');
   assert.match(backendLock.packages['node_modules/fast-xml-parser'].resolved, /fast-xml-parser-5\.12\.1\.tgz$/);
