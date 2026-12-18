@@ -15,10 +15,10 @@ LABEL org.opencontainers.image.description="Runs only the checked-in read-only S
 RUN set -eux; \
     openssl_version='3.5.10-r0'; \
     openssl_repository='https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64'; \
-    busybox_version='1.37.0-r34'; \
-    busybox_sha512='26a8a3e17e45528c1c42c99317f604e44073b1b158c8c921a1d89a50e242079a0c65921b3d072ee293d3699c31acc1c632e808529a1d9be1e91748bc73931d0f'; \
-    busybox_binsh_sha512='e9f54a6ecdca0d1f1c9daa4c6de9180d6c3b8b2838938ad28cb17a5a854044ef2dc147614455b1177384bf2935c8cd26bef41b1240582cfdf192643f8efbb1be'; \
-    ssl_client_sha512='79dfdc2d06243ddfce41842da2263340da08395b2160a02c155bb5d041941f3d9b0279acff5cf7dc49eb977a18017ca28cff60106748f3ac9b4db5eca2554cf7'; \
+    busybox_version='1.37.0-r35'; \
+    busybox_sha512='df847edccc5161e004e9253ee97d001ab8e8b5c41436cbb6de997f6b85bc091a624328e01a6b5b85176d1a77187aa7ff67f4e4565b5357c805cd57ace5413fea'; \
+    busybox_binsh_sha512='5f07a57e45edbcbf7dd59c6430189e43f10952965be10122187e9f5230192569750ac815bf0459f1f677fa64655d0ca00202977923fa64b207da9bc94ca32cbc'; \
+    ssl_client_sha512='40baa2d935b9e6be083e14d1d7f42fee55f5fd618c3852272ca8da049e6ca4d5693dfffe9231d01b7dcf4083327fe8a1d0c1bdbe1118976e65974dbffb3b4705'; \
     libcrypto3_sha512='120bf59132e9c31a55bb04ca520621d1a521f3f3936aaa5ccece9de4ed43b7e71326db91b2e5b4cc359e9486b7a526ae0b56bb9971c210ca0371de8ac7f78e17'; \
     libssl3_sha512='aaabf6a796c42ebe151492b1ac122a839cddb44b5c499bdaaebbb6e9ab11ad744ad43559cd3be9b8ff57c0a97328819447253b16e1cc7e1f6e7473a24533d616'; \
     test "$(apk --print-arch)" = x86_64; \
