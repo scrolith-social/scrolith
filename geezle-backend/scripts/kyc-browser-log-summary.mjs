@@ -31,9 +31,13 @@ const acceptanceChecks = new Set([
   'follow_onboarding_language_selected', 'follow_onboarding_required_target_followed',
   'follow_onboarding_completed', 'signup_session_authenticated',
   'scanner_eicar_signature_detected',
+  'supported_eicar_png_valid',
+  'supported_eicar_pdf_valid',
   'duplicate_retry_replayed', 'duplicate_not_retained_twice',
   'second_account_cannot_see_first_document', 'eicar_rejected',
-  'infected_not_retained', 'scanner_outage_rejected', 'outage_not_retained',
+  'infected_audit_events_persisted', 'infected_no_document_or_submission',
+  'infected_no_blob_retained', 'infected_not_retained',
+  'scanner_outage_rejected', 'outage_not_retained',
   'scanner_recovered', 'upload_after_recovery', 'unauthenticated_access_denied'
 ]);
 
@@ -55,7 +59,8 @@ const acceptanceStages = new Set([
   'select-outage-file', 'wait-outage-upload', 'select-recovery-file', 'wait-recovery-upload',
   'wait-clean-saved-label', 'reload-kyc-page', 'reloaded-form-route',
   'reloaded-form-start', 'reloaded-form-slot', 'read-retry-key', 'replay-clean-file',
-  'verify-no-duplicate', 'second-account-isolation', 'eicar-upload', 'scanner-stop',
+  'verify-no-duplicate', 'second-account-isolation', 'eicar-upload',
+  'verify-infected-audit', 'verify-infected-persistence', 'scanner-stop',
   'scanner-outage-upload', 'scanner-restart', 'scanner-health', 'post-recovery-upload',
   'verify-unauthenticated-access', 'persist-acceptance-summary'
 ]);

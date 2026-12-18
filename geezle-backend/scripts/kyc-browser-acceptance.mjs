@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { EICAR_TEST_SIGNATURE, makeEicarUploadPayload } from './kyc-browser-eicar-fixture.mjs';
+import { EICAR_TEST_SIGNATURE, KYC_ACCEPTANCE_TEST_MARKER, makeEicarUploadPayload } from './kyc-browser-eicar-fixture.mjs';
 import { classifyAcceptanceFailure, classifyKycApiDiagnostic, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
@@ -80,11 +80,14 @@ const record = (name, ok, httpResponse = null, safeDetails = null) => {
   if (httpResponse) Object.assign(outcome, summarizeKycHttpResponse(httpResponse.status, httpResponse.code));
   if (safeDetails && name === 'scanner_eicar_signature_detected') {
     const allowedStatuses = ['CLEAN', 'INFECTED', 'UNAVAILABLE', 'ERROR'];
-    const allowedProbes = ['raw', 'png', 'jpeg', 'pdf'];
+    const allowedProbes = ['test-db', 'raw', 'png', 'png-pixels', 'jpeg', 'pdf'];
     if (allowedStatuses.includes(safeDetails.scannerStatus)) outcome.scannerStatus = safeDetails.scannerStatus;
     if (safeDetails.scannerProbes && Object.keys(safeDetails.scannerProbes).every((key) => allowedProbes.includes(key)) &&
         Object.values(safeDetails.scannerProbes).every((value) => allowedStatuses.includes(value))) {
       outcome.scannerProbes = safeDetails.scannerProbes;
+      for (const [probe, status] of Object.entries(safeDetails.scannerProbes)) {
+        process.stdout.write('KYC_ACCEPTANCE_SCANNER_PROBE=' + probe + ':' + status + '\n');
+      }
     }
   }
   outcomes.push(outcome);
@@ -98,6 +101,69 @@ const listBlobs = async () => {
   return names.sort();
 };
 const countDocs = async () => Number((await pg.query('SELECT count(*) AS n FROM "KYCDocument"')).rows[0].n);
+const syntheticEmail = process.env.SCROLITH_E2E_SIGNUP_EMAIL || '';
+const getSyntheticUserId = async () => {
+  if (!/^kyc-synthetic-\d+@example\.invalid$/.test(syntheticEmail)) {
+    throw new Error('Refusing a non-synthetic KYC acceptance account');
+  }
+  const result = await pg.query('SELECT "id" FROM "User" WHERE lower("email") = lower($1)', [syntheticEmail]);
+  if (result.rowCount !== 1) throw new Error('Expected exactly one isolated synthetic KYC account');
+  return result.rows[0].id;
+};
+const getAccountKycState = async (userId) => {
+  const result = await pg.query(`
+    SELECT
+      (SELECT count(*)::int FROM "KYCDocument" WHERE "userId" = $1) AS documents,
+      (SELECT count(*)::int FROM "KYCSubmission" WHERE "userId" = $1) AS submissions,
+      COALESCE((
+        SELECT jsonb_object_agg("status", status_count)
+        FROM (
+          SELECT "status", count(*)::int AS status_count
+          FROM "KYCSubmission"
+          WHERE "userId" = $1
+          GROUP BY "status"
+        ) AS submission_statuses
+      ), '{}'::jsonb)::text AS submission_statuses
+  `, [userId]);
+  return result.rows[0];
+};
+const getAuditEvents = async (correlationId) => {
+  const result = await pg.query(`
+    SELECT "action", "actorType", "actorUserId", "reasonCode", "resultingState",
+      "metadata"->>'engine' AS engine
+    FROM "KYCAuditEvent"
+    WHERE "correlationId" = $1
+  `, [correlationId]);
+  return result.rows;
+};
+const isStructurallyValidEicarPdf = (buffer) => {
+  const content = buffer.toString('latin1');
+  const startXrefMatch = content.match(/startxref\n(\d+)\n%%EOF\n$/);
+  if (!content.startsWith('%PDF-1.4\n') || !startXrefMatch) return false;
+  const xrefOffset = Number(startXrefMatch[1]);
+  if (!Number.isSafeInteger(xrefOffset) || content.slice(xrefOffset, xrefOffset + 4) !== 'xref') return false;
+  const xrefMatch = content.slice(xrefOffset).match(/^xref\n0 7\n([\s\S]*?)\ntrailer/);
+  if (!xrefMatch) return false;
+  const entries = xrefMatch[1].split('\n');
+  if (entries.length !== 7) return false;
+  for (let objectNumber = 1; objectNumber <= 6; objectNumber += 1) {
+    const objectOffset = Number(entries[objectNumber].slice(0, 10));
+    if (!Number.isSafeInteger(objectOffset) || content.slice(objectOffset, objectOffset + 7) !== `${objectNumber} 0 obj`) return false;
+  }
+  if (!/\/EmbeddedFiles << \/Names \[\(eicar\.com\) 5 0 R\] >>/.test(content) ||
+      !/5 0 obj\n<< \/Type \/Filespec \/F \(eicar\.com\) \/UF \(eicar\.com\) \/EF << \/F 6 0 R >> >>/.test(content)) return false;
+  const streamMatch = content.match(/6 0 obj\n<< \/Type \/EmbeddedFile \/Subtype \/application#2Foctet-stream \/Params << \/Size (\d+) >> \/Length (\d+) >>\nstream\n/);
+  if (!streamMatch || Number(streamMatch[1]) !== Buffer.byteLength(EICAR_TEST_SIGNATURE, 'latin1') || streamMatch[1] !== streamMatch[2]) return false;
+  const streamStart = streamMatch.index + streamMatch[0].length;
+  const streamLength = Number(streamMatch[2]);
+  const embeddedStreamIsExactEicar = Number.isSafeInteger(streamLength) &&
+    content.slice(streamStart, streamStart + streamLength) === EICAR_TEST_SIGNATURE &&
+    content.slice(streamStart + streamLength, streamStart + streamLength + 10) === '\nendstream';
+  const pageContentMatch = content.match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n([\s\S]*?)endstream/);
+  return embeddedStreamIsExactEicar && Boolean(pageContentMatch) &&
+    Number(pageContentMatch[1]) === Buffer.byteLength(pageContentMatch[2], 'latin1') &&
+    !pageContentMatch[2].includes(EICAR_TEST_SIGNATURE);
+};
 const captureKycPageContext = async () => {
   const authMarker = page.getByTestId('scrolith-auth-state');
   const authState = await authMarker.getAttribute('data-auth-state').catch(() => null);
@@ -223,17 +289,27 @@ try {
   setStage('scanner-eicar-signature-preflight');
   setStage('connect-database');
   await pg.connect();
+  const syntheticUserId = await getSyntheticUserId();
   setStage('create-synthetic-image');
   const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
   setStage('scanner-eicar-signature-preflight');
+  const testDatabaseProbe = await scanBufferWithClamAv(Buffer.from(KYC_ACCEPTANCE_TEST_MARKER, 'ascii'));
   const rawEicarProbe = await scanBufferWithClamAv(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
-  const eicarCandidates = ['png', 'jpeg', 'pdf'].map(makeEicarUploadPayload);
-  const eicarProbes = { raw: rawEicarProbe.rawStatus };
+  const eicarCandidates = ['png', 'png-pixels', 'jpeg', 'pdf'].map(makeEicarUploadPayload);
+  const supportedEicarPngs = eicarCandidates.filter((candidate) => candidate.mimeType === 'image/png');
+  const supportedEicarPngMetadata = await Promise.all(supportedEicarPngs.map((candidate) => sharp(candidate.buffer).metadata()));
+  record('supported_eicar_png_valid', supportedEicarPngMetadata.length === 2 && supportedEicarPngMetadata.every((metadata) =>
+    metadata.format === 'png' && metadata.width > 0 && metadata.height === 1));
+  const supportedEicarPdf = eicarCandidates.find((candidate) => candidate.kind === 'pdf');
+  record('supported_eicar_pdf_valid', Boolean(supportedEicarPdf && isStructurallyValidEicarPdf(supportedEicarPdf.buffer)));
+  const eicarProbes = { 'test-db': testDatabaseProbe.rawStatus, raw: rawEicarProbe.rawStatus };
   for (const candidate of eicarCandidates) {
     const result = await scanBufferWithClamAv(candidate.buffer);
     eicarProbes[candidate.kind] = result.rawStatus;
   }
-  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable,
+  const infectedSupportedPayload = [...supportedEicarPngs, supportedEicarPdf].find((candidate) => eicarProbes[candidate.kind] === 'INFECTED');
+  record('scanner_eicar_signature_detected', testDatabaseProbe.infected && !testDatabaseProbe.unavailable &&
+    rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && Boolean(infectedSupportedPayload),
     null, { scannerStatus: rawEicarProbe.rawStatus, scannerProbes: eicarProbes });
   setStage('list-existing-blobs');
   const before = await listBlobs();
@@ -283,6 +359,10 @@ try {
   } finally { await second.close(); }
 
   setStage('eicar-upload');
+  const infectedCorrelationId = randomUUID();
+  const infectedPayload = infectedSupportedPayload;
+  const infectedStateBefore = await getAccountKycState(syntheticUserId);
+  const infectedBlobsBefore = await listBlobs();
   const infected = await page.evaluate(async ({ requestUrl, payload, requestId }) => {
     const token = localStorage.getItem('token') || localStorage.getItem('accessToken');
     if (!token) return { status: 0, code: null };
@@ -291,7 +371,7 @@ try {
     form.append('type', 'drivers_license');
     const response = await fetch(requestUrl, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': requestId },
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': requestId, 'x-request-id': requestId },
       body: form
     });
     const result = await response.json().catch(() => null);
@@ -299,14 +379,34 @@ try {
   }, {
     requestUrl: api + '/kyc/uploads',
     payload: {
-      bytes: [...Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')],
-      filename: 'synthetic-eicar.com',
-      mimeType: 'application/octet-stream'
+      bytes: [...infectedPayload.buffer],
+      filename: infectedPayload.filename,
+      mimeType: infectedPayload.mimeType
     },
-    requestId: randomUUID()
+    requestId: infectedCorrelationId
   });
-  record('eicar_rejected', infected.status === 400 && infected.code === 'UNSUPPORTED_TYPE', infected);
-  record('infected_not_retained', await countDocs() === baseline + 1 && JSON.stringify(await listBlobs()) === JSON.stringify(after));
+  record('eicar_rejected', infected.status === 422 && infected.code === 'MALWARE_DETECTED', infected);
+  setStage('verify-infected-audit');
+  const infectedAudit = await getAuditEvents(infectedCorrelationId);
+  const initiated = infectedAudit.find((event) => event.action === 'upload_initiated');
+  const scanStarted = infectedAudit.find((event) => event.action === 'malware_scan_started');
+  const malwareDetected = infectedAudit.find((event) => event.action === 'malware_detected');
+  const auditMatchesRealClamAvVerdict = infectedAudit.length === 3 &&
+    initiated?.actorType === 'USER' && initiated.actorUserId === syntheticUserId &&
+    scanStarted?.actorType === 'SYSTEM' && scanStarted.actorUserId === null &&
+    malwareDetected?.actorType === 'SYSTEM' && malwareDetected.actorUserId === null &&
+    malwareDetected.reasonCode === 'MALWARE_DETECTED' && malwareDetected.resultingState === 'INFECTED' &&
+    malwareDetected.engine === 'clamav';
+  record('infected_audit_events_persisted', auditMatchesRealClamAvVerdict);
+  setStage('verify-infected-persistence');
+  const infectedStateAfter = await getAccountKycState(syntheticUserId);
+  const infectedBlobsAfter = await listBlobs();
+  const noDocumentOrSubmission = JSON.stringify(infectedStateAfter) === JSON.stringify(infectedStateBefore);
+  const noBlobRetained = JSON.stringify(infectedBlobsAfter) === JSON.stringify(infectedBlobsBefore);
+  record('infected_no_document_or_submission', noDocumentOrSubmission);
+  record('infected_no_blob_retained', noBlobRetained);
+  record('infected_not_retained', noDocumentOrSubmission && noBlobRetained && auditMatchesRealClamAvVerdict &&
+    await countDocs() === baseline + 1 && JSON.stringify(infectedBlobsAfter) === JSON.stringify(after));
 
   setStage('scanner-stop');
   execFileSync('docker', ['stop', '--time', '3', 'scrolith-ci-kyc-scanner'], { stdio: 'ignore', timeout: 15000 });
