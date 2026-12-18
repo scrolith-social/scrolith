@@ -19,11 +19,24 @@ jest.mock('../scrolitha.policy', () => ({
   ensureScrolithaConfig: jest.fn()
 }));
 
+jest.mock('../../scrolithaAi/usage', () => ({
+  checkQuota: jest.fn().mockResolvedValue({ allowed: true }),
+  estimateCostUsd: jest.fn(() => 0.001),
+  getMaxAiRequestRuntimeMs: jest.fn(() => 30_000),
+  recordUsage: jest.fn().mockResolvedValue({ withinLimits: true })
+}));
+
 import { generateScrolithaText } from '../scrolitha.ollama';
+import { checkQuota, recordUsage } from '../../scrolithaAi/usage';
+
+const mockCheckQuota = checkQuota as jest.Mock;
+const mockRecordUsage = recordUsage as jest.Mock;
 
 describe('user post enhancement provider routing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCheckQuota.mockResolvedValue({ allowed: true });
+    mockRecordUsage.mockResolvedValue({ withinLimits: true });
   });
 
   it('fails closed without backup providers after Core returns HTTP 503, even when backup is allowed', async () => {
@@ -61,6 +74,12 @@ describe('user post enhancement provider routing', () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(mockGoogleClient).not.toHaveBeenCalled();
       expect(mockOpenAiClient).not.toHaveBeenCalled();
+      expect(mockCheckQuota).toHaveBeenCalledTimes(1);
+      expect(mockRecordUsage).toHaveBeenCalledWith(expect.objectContaining({
+        provider: 'OLLAMA',
+        usageKnown: false,
+        status: 'FAILED'
+      }));
     } finally {
       if (originalGoogleKey === undefined) delete process.env.GOOGLE_API_KEY;
       else process.env.GOOGLE_API_KEY = originalGoogleKey;
