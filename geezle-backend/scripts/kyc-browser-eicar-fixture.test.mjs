@@ -37,18 +37,28 @@ test('EICAR probe is the standard fixed synthetic signature', () => {
   assert.equal(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1').length, 68);
 });
 
-test('supported PNG EICAR upload is a structurally valid 1x1 image with valid CRCs', () => {
-  const payload = makeEicarUploadPayload('png');
-  assert.equal(payload.filename, 'synthetic-eicar.png');
-  assert.equal(payload.mimeType, 'image/png');
-  const chunks = parsePng(payload.buffer);
-  assert.deepEqual(chunks.map(({ type }) => type), ['IHDR', 'tEXt', 'IDAT', 'IEND']);
-  assert.equal(chunks[0].data.readUInt32BE(0), 1);
-  assert.equal(chunks[0].data.readUInt32BE(4), 1);
-  assert.equal(chunks[0].data[8], 8);
-  assert.equal(chunks[0].data[9], 6);
-  assert.equal(chunks[1].data.toString('latin1'), `Comment\0${EICAR_TEST_SIGNATURE}`);
-  assert.deepEqual(inflateSync(chunks[2].data), Buffer.from([0, 0x7c, 0xa0, 0xbc, 0xff]));
+test('supported PNG EICAR variants are structurally valid and preserve valid chunk CRCs', () => {
+  const metadataPayload = makeEicarUploadPayload('png');
+  assert.equal(metadataPayload.filename, 'synthetic-eicar.png');
+  assert.equal(metadataPayload.mimeType, 'image/png');
+  const metadataChunks = parsePng(metadataPayload.buffer);
+  assert.deepEqual(metadataChunks.map(({ type }) => type), ['IHDR', 'tEXt', 'IDAT', 'IEND']);
+  assert.equal(metadataChunks[0].data.readUInt32BE(0), 1);
+  assert.equal(metadataChunks[0].data.readUInt32BE(4), 1);
+  assert.equal(metadataChunks[0].data[8], 8);
+  assert.equal(metadataChunks[0].data[9], 6);
+  assert.equal(metadataChunks[1].data.toString('latin1'), `Comment\0${EICAR_TEST_SIGNATURE}`);
+  assert.deepEqual(inflateSync(metadataChunks[2].data), Buffer.from([0, 0x7c, 0xa0, 0xbc, 0xff]));
+
+  const pixelPayload = makeEicarUploadPayload('png-pixels');
+  assert.equal(pixelPayload.filename, 'synthetic-eicar-pixels.png');
+  assert.equal(pixelPayload.mimeType, 'image/png');
+  const pixelChunks = parsePng(pixelPayload.buffer);
+  assert.deepEqual(pixelChunks.map(({ type }) => type), ['IHDR', 'IDAT', 'IEND']);
+  assert.equal(pixelChunks[0].data.readUInt32BE(0), 17);
+  assert.equal(pixelChunks[0].data.readUInt32BE(4), 1);
+  assert.deepEqual(inflateSync(pixelChunks[1].data), Buffer.concat([Buffer.from([0]), Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')]));
+  assert.ok(pixelChunks[1].data.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')), 'stored DEFLATE block retains the signature bytes in IDAT');
 });
 
 test('JPEG and PDF probes retain fixed diagnostic names, MIME types, and raw signatures', () => {

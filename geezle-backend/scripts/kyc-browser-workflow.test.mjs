@@ -42,12 +42,14 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /captureKycPageContext = async \(\) =>/);
   assert.match(harness, /summarizeKycHttpResponse\(httpResponse\.status, httpResponse\.code\)/);
   assert.match(harness, /record\('eicar_rejected', infected\.status === 422 && infected\.code === 'MALWARE_DETECTED', infected\)/);
-  assert.match(harness, /const eicarCandidates = \['png', 'jpeg', 'pdf'\]\.map\(makeEicarUploadPayload\)/);
-  assert.match(harness, /sharp\(supportedEicarPng\.buffer\)\.metadata\(\)/);
-  assert.match(harness, /record\('supported_eicar_png_valid', supportedEicarPngMetadata\.format === 'png'/);
+  assert.match(harness, /const eicarCandidates = \['png', 'png-pixels', 'jpeg', 'pdf'\]\.map\(makeEicarUploadPayload\)/);
+  assert.match(harness, /supportedEicarPngs\.map\(\(candidate\) => sharp\(candidate\.buffer\)\.metadata\(\)\)/);
+  assert.match(harness, /record\('supported_eicar_png_valid', supportedEicarPngMetadata\.length === 2/);
   assert.match(harness, /scanBufferWithClamAv\(Buffer\.from\(EICAR_TEST_SIGNATURE, 'latin1'\)\)/);
   assert.match(harness, /scanBufferWithClamAv\(candidate\.buffer\)/);
-  assert.match(harness, /eicarProbes\.png === 'INFECTED'/);
+  assert.match(harness, /eicarProbes\[candidate\.kind\] === 'INFECTED'/);
+  assert.match(harness, /KYC_ACCEPTANCE_SCANNER_PROBE=/);
+  assert.match(harness, /const infectedPayload = infectedSupportedPng/);
   assert.match(harness, /form\.append\('file', new File\(\[Uint8Array\.from\(payload\.bytes\)\], payload\.filename, \{ type: payload\.mimeType \}\)\)/);
   assert.match(harness, /Authorization: `Bearer \$\{token\}`/);
   assert.match(harness, /'x-request-id': requestId/);
@@ -60,7 +62,7 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /record\('infected_not_retained', noDocumentOrSubmission && noBlobRetained/);
   assert.match(harness, /outcome\.scannerStatus = safeDetails\.scannerStatus/);
   assert.match(harness, /const allowedStatuses = \['CLEAN', 'INFECTED', 'UNAVAILABLE', 'ERROR'\]/);
-  assert.match(harness, /const allowedProbes = \['raw', 'png', 'jpeg', 'pdf'\]/);
+  assert.match(harness, /const allowedProbes = \['raw', 'png', 'png-pixels', 'jpeg', 'pdf'\]/);
   assert.match(harness, /allowedStatuses\.includes\(safeDetails\.scannerStatus\)/);
   assert.match(harness, /outcome\.scannerProbes = safeDetails\.scannerProbes/);
   assert.match(harness, /Object\.keys\(safeDetails\.scannerProbes\)\.every\(\(key\) => allowedProbes\.includes\(key\)\)/);

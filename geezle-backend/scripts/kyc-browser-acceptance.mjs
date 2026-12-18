@@ -80,11 +80,14 @@ const record = (name, ok, httpResponse = null, safeDetails = null) => {
   if (httpResponse) Object.assign(outcome, summarizeKycHttpResponse(httpResponse.status, httpResponse.code));
   if (safeDetails && name === 'scanner_eicar_signature_detected') {
     const allowedStatuses = ['CLEAN', 'INFECTED', 'UNAVAILABLE', 'ERROR'];
-    const allowedProbes = ['raw', 'png', 'jpeg', 'pdf'];
+    const allowedProbes = ['raw', 'png', 'png-pixels', 'jpeg', 'pdf'];
     if (allowedStatuses.includes(safeDetails.scannerStatus)) outcome.scannerStatus = safeDetails.scannerStatus;
     if (safeDetails.scannerProbes && Object.keys(safeDetails.scannerProbes).every((key) => allowedProbes.includes(key)) &&
         Object.values(safeDetails.scannerProbes).every((value) => allowedStatuses.includes(value))) {
       outcome.scannerProbes = safeDetails.scannerProbes;
+      for (const [probe, status] of Object.entries(safeDetails.scannerProbes)) {
+        process.stdout.write('KYC_ACCEPTANCE_SCANNER_PROBE=' + probe + ':' + status + '\n');
+      }
     }
   }
   outcomes.push(outcome);
@@ -263,17 +266,18 @@ try {
   const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
   setStage('scanner-eicar-signature-preflight');
   const rawEicarProbe = await scanBufferWithClamAv(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
-  const eicarCandidates = ['png', 'jpeg', 'pdf'].map(makeEicarUploadPayload);
-  const supportedEicarPng = eicarCandidates.find((candidate) => candidate.kind === 'png');
-  const supportedEicarPngMetadata = await sharp(supportedEicarPng.buffer).metadata();
-  record('supported_eicar_png_valid', supportedEicarPngMetadata.format === 'png' &&
-    supportedEicarPngMetadata.width === 1 && supportedEicarPngMetadata.height === 1);
+  const eicarCandidates = ['png', 'png-pixels', 'jpeg', 'pdf'].map(makeEicarUploadPayload);
+  const supportedEicarPngs = eicarCandidates.filter((candidate) => candidate.mimeType === 'image/png');
+  const supportedEicarPngMetadata = await Promise.all(supportedEicarPngs.map((candidate) => sharp(candidate.buffer).metadata()));
+  record('supported_eicar_png_valid', supportedEicarPngMetadata.length === 2 && supportedEicarPngMetadata.every((metadata) =>
+    metadata.format === 'png' && metadata.width > 0 && metadata.height === 1));
   const eicarProbes = { raw: rawEicarProbe.rawStatus };
   for (const candidate of eicarCandidates) {
     const result = await scanBufferWithClamAv(candidate.buffer);
     eicarProbes[candidate.kind] = result.rawStatus;
   }
-  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && eicarProbes.png === 'INFECTED',
+  const infectedSupportedPng = supportedEicarPngs.find((candidate) => eicarProbes[candidate.kind] === 'INFECTED');
+  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && Boolean(infectedSupportedPng),
     null, { scannerStatus: rawEicarProbe.rawStatus, scannerProbes: eicarProbes });
   setStage('list-existing-blobs');
   const before = await listBlobs();
@@ -324,7 +328,7 @@ try {
 
   setStage('eicar-upload');
   const infectedCorrelationId = randomUUID();
-  const infectedPayload = makeEicarUploadPayload('png');
+  const infectedPayload = infectedSupportedPng;
   const infectedStateBefore = await getAccountKycState(syntheticUserId);
   const infectedBlobsBefore = await listBlobs();
   const infected = await page.evaluate(async ({ requestUrl, payload, requestId }) => {

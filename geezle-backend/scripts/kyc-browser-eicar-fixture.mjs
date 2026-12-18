@@ -26,19 +26,23 @@ const pngChunk = (type, data) => {
   return chunk;
 };
 
-const makeSupportedEicarPng = () => {
+const makeSupportedEicarPng = (placement) => {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(1, 0);
+  const pixelPayload = placement === 'pixels';
+  ihdr.writeUInt32BE(pixelPayload ? 17 : 1, 0);
   ihdr.writeUInt32BE(1, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // RGBA
-  const text = Buffer.concat([Buffer.from('Comment\0', 'latin1'), Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')]);
-  const scanline = Buffer.from([0, 0x7c, 0xa0, 0xbc, 0xff]); // filter byte followed by one opaque pixel
+  const signature = Buffer.from(EICAR_TEST_SIGNATURE, 'latin1');
+  const text = Buffer.concat([Buffer.from('Comment\0', 'latin1'), signature]);
+  const scanline = pixelPayload
+    ? Buffer.concat([Buffer.from([0]), signature]) // filter byte followed by 17 RGBA pixels
+    : Buffer.from([0, 0x7c, 0xa0, 0xbc, 0xff]); // filter byte followed by one opaque pixel
   return Buffer.concat([
     pngSignature,
     pngChunk('IHDR', ihdr),
-    pngChunk('tEXt', text),
-    pngChunk('IDAT', deflateSync(scanline)),
+    ...(!pixelPayload ? [pngChunk('tEXt', text)] : []),
+    pngChunk('IDAT', pixelPayload ? deflateSync(scanline, { level: 0 }) : deflateSync(scanline)),
     pngChunk('IEND', Buffer.alloc(0))
   ]);
 };
@@ -48,12 +52,12 @@ export function makeEicarUploadPayload(kind) {
     jpeg: { bytes: Buffer.from([0xff, 0xd8, 0xff]), filename: 'synthetic-eicar.jpg', mimeType: 'image/jpeg' },
     pdf: { bytes: Buffer.from('%PDF-1.4\n', 'ascii'), filename: 'synthetic-eicar.pdf', mimeType: 'application/pdf' }
   };
-  if (kind === 'png') {
+  if (kind === 'png' || kind === 'png-pixels') {
     return {
       kind,
-      filename: 'synthetic-eicar.png',
+      filename: kind === 'png' ? 'synthetic-eicar.png' : 'synthetic-eicar-pixels.png',
       mimeType: 'image/png',
-      buffer: makeSupportedEicarPng()
+      buffer: makeSupportedEicarPng(kind === 'png-pixels' ? 'pixels' : 'metadata')
     };
   }
   const diagnostic = diagnostics[kind];
