@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 import { test } from 'node:test';
-import { EICAR_TEST_SIGNATURE, makeEicarUploadPayload } from './kyc-browser-eicar-fixture.mjs';
+import { EICAR_TEST_SIGNATURE, KYC_ACCEPTANCE_TEST_MARKER, makeEicarUploadPayload, makeKycAcceptanceNdb } from './kyc-browser-eicar-fixture.mjs';
 
 const crc32Table = Uint32Array.from({ length: 256 }, (_, value) => {
   let crc = value;
@@ -35,6 +35,14 @@ const parsePng = (buffer) => {
 test('EICAR probe is the standard fixed synthetic signature', () => {
   assert.equal(EICAR_TEST_SIGNATURE, 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
   assert.equal(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1').length, 68);
+});
+
+test('ClamAV acceptance signatures are fixed test-only extended signatures', () => {
+  const lines = makeKycAcceptanceNdb().trimEnd().split('\n');
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], `Scrolith.Kyc.Acceptance.Eicar:0:*:${Buffer.from(EICAR_TEST_SIGNATURE, 'latin1').toString('hex').toUpperCase()}`);
+  assert.equal(lines[1], `Scrolith.Kyc.Acceptance.DatabaseLoaded:0:*:${Buffer.from(KYC_ACCEPTANCE_TEST_MARKER, 'latin1').toString('hex').toUpperCase()}`);
+  assert.ok(lines.every((line) => /^[A-Za-z0-9._-]+:0:\*:[A-F0-9]+$/.test(line)));
 });
 
 test('supported PNG EICAR variants are structurally valid and preserve valid chunk CRCs', () => {

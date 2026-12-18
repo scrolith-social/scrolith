@@ -50,6 +50,10 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(eicarFixture, /ClamAV's PDF scanner extracts embedded objects/);
   assert.match(eicarFixture, /\/Names \[\(eicar\.com\) 5 0 R\]/);
   assert.match(eicarFixture, /\/EF << \/F 6 0 R >>/);
+  assert.match(eicarFixture, /makeKycAcceptanceNdb/);
+  assert.match(workflow, /kyc-acceptance\.ndb/);
+  assert.match(workflow, /scrolith-kyc-acceptance\.ndb,readonly/);
+  assert.match(workflow, /rm -f "\$RUNNER_TEMP\/kyc-acceptance\.ndb"/);
   assert.match(harness, /supportedEicarPngs, supportedEicarPdf/);
   assert.match(harness, /scanBufferWithClamAv\(Buffer\.from\(EICAR_TEST_SIGNATURE, 'latin1'\)\)/);
   assert.match(harness, /scanBufferWithClamAv\(candidate\.buffer\)/);
@@ -68,14 +72,14 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /record\('infected_not_retained', noDocumentOrSubmission && noBlobRetained/);
   assert.match(harness, /outcome\.scannerStatus = safeDetails\.scannerStatus/);
   assert.match(harness, /const allowedStatuses = \['CLEAN', 'INFECTED', 'UNAVAILABLE', 'ERROR'\]/);
-  assert.match(harness, /const allowedProbes = \['raw', 'png', 'png-pixels', 'jpeg', 'pdf'\]/);
+  assert.match(harness, /const allowedProbes = \['test-db', 'raw', 'png', 'png-pixels', 'jpeg', 'pdf'\]/);
   assert.match(harness, /allowedStatuses\.includes\(safeDetails\.scannerStatus\)/);
   assert.match(harness, /outcome\.scannerProbes = safeDetails\.scannerProbes/);
   assert.match(harness, /Object\.keys\(safeDetails\.scannerProbes\)\.every\(\(key\) => allowedProbes\.includes\(key\)\)/);
   assert.match(harness, /Object\.values\(safeDetails\.scannerProbes\)\.every\(\(value\) => allowedStatuses\.includes\(value\)\)/);
   assert.match(eicarFixture, /makeEicarUploadPayload/);
-  assert.match(harness, /record\('scanner_eicar_signature_detected', rawEicarProbe\.infected && !rawEicarProbe\.clean && !rawEicarProbe\.unavailable/);
-  assert.match(harness, /const eicarProbes = \{ raw: rawEicarProbe\.rawStatus \}/);
+  assert.match(harness, /record\('scanner_eicar_signature_detected', testDatabaseProbe\.infected && !testDatabaseProbe\.unavailable/);
+  assert.match(harness, /const eicarProbes = \{ 'test-db': testDatabaseProbe\.rawStatus, raw: rawEicarProbe\.rawStatus \}/);
   assert.ok(kycUploadService.indexOf('validateKycUploadBuffer(') < kycUploadService.indexOf('scanBufferWithClamAv(input.buffer)'), 'upload validation must reject unsupported input before scanner invocation');
   assert.match(harness, /classifyKycApiDiagnostic\(await readFile\(apiLog, 'utf8'\)\.catch\(\(\) => ''\)\)/);
   assert.match(workflow, /export KYC_API_PRIVATE_LOG="\$RUNNER_TEMP\/kyc-api-private\.log"/);

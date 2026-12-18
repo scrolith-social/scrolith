@@ -1,6 +1,14 @@
 import { deflateSync } from 'node:zlib';
 
 export const EICAR_TEST_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+export const KYC_ACCEPTANCE_TEST_MARKER = 'SCROLITH_KYC_CLAMAV_TEST_DATABASE_LOADED';
+
+const ndbLine = (name, bytes) => `${name}:0:*:${Buffer.from(bytes, 'latin1').toString('hex').toUpperCase()}`;
+export const makeKycAcceptanceNdb = () => [
+  ndbLine('Scrolith.Kyc.Acceptance.Eicar', EICAR_TEST_SIGNATURE),
+  ndbLine('Scrolith.Kyc.Acceptance.DatabaseLoaded', KYC_ACCEPTANCE_TEST_MARKER),
+  ''
+].join('\n');
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const crc32Table = Uint32Array.from({ length: 256 }, (_, value) => {

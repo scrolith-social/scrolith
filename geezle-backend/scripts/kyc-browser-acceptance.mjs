@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve } from 'node:path';
-import { EICAR_TEST_SIGNATURE, makeEicarUploadPayload } from './kyc-browser-eicar-fixture.mjs';
+import { EICAR_TEST_SIGNATURE, KYC_ACCEPTANCE_TEST_MARKER, makeEicarUploadPayload } from './kyc-browser-eicar-fixture.mjs';
 import { classifyAcceptanceFailure, classifyKycApiDiagnostic, classifySafeBrowserError, isKnownAcceptanceCheck, isKnownAcceptanceStage, summarizeBrowserContext, summarizeKycHttpResponse } from './kyc-browser-log-summary.mjs';
 
 const outcomes = [];
@@ -80,7 +80,7 @@ const record = (name, ok, httpResponse = null, safeDetails = null) => {
   if (httpResponse) Object.assign(outcome, summarizeKycHttpResponse(httpResponse.status, httpResponse.code));
   if (safeDetails && name === 'scanner_eicar_signature_detected') {
     const allowedStatuses = ['CLEAN', 'INFECTED', 'UNAVAILABLE', 'ERROR'];
-    const allowedProbes = ['raw', 'png', 'png-pixels', 'jpeg', 'pdf'];
+    const allowedProbes = ['test-db', 'raw', 'png', 'png-pixels', 'jpeg', 'pdf'];
     if (allowedStatuses.includes(safeDetails.scannerStatus)) outcome.scannerStatus = safeDetails.scannerStatus;
     if (safeDetails.scannerProbes && Object.keys(safeDetails.scannerProbes).every((key) => allowedProbes.includes(key)) &&
         Object.values(safeDetails.scannerProbes).every((value) => allowedStatuses.includes(value))) {
@@ -293,6 +293,7 @@ try {
   setStage('create-synthetic-image');
   const png = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#7ca0bc' } }).png().toBuffer();
   setStage('scanner-eicar-signature-preflight');
+  const testDatabaseProbe = await scanBufferWithClamAv(Buffer.from(KYC_ACCEPTANCE_TEST_MARKER, 'ascii'));
   const rawEicarProbe = await scanBufferWithClamAv(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
   const eicarCandidates = ['png', 'png-pixels', 'jpeg', 'pdf'].map(makeEicarUploadPayload);
   const supportedEicarPngs = eicarCandidates.filter((candidate) => candidate.mimeType === 'image/png');
@@ -301,13 +302,14 @@ try {
     metadata.format === 'png' && metadata.width > 0 && metadata.height === 1));
   const supportedEicarPdf = eicarCandidates.find((candidate) => candidate.kind === 'pdf');
   record('supported_eicar_pdf_valid', Boolean(supportedEicarPdf && isStructurallyValidEicarPdf(supportedEicarPdf.buffer)));
-  const eicarProbes = { raw: rawEicarProbe.rawStatus };
+  const eicarProbes = { 'test-db': testDatabaseProbe.rawStatus, raw: rawEicarProbe.rawStatus };
   for (const candidate of eicarCandidates) {
     const result = await scanBufferWithClamAv(candidate.buffer);
     eicarProbes[candidate.kind] = result.rawStatus;
   }
   const infectedSupportedPayload = [...supportedEicarPngs, supportedEicarPdf].find((candidate) => eicarProbes[candidate.kind] === 'INFECTED');
-  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && Boolean(infectedSupportedPayload),
+  record('scanner_eicar_signature_detected', testDatabaseProbe.infected && !testDatabaseProbe.unavailable &&
+    rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && Boolean(infectedSupportedPayload),
     null, { scannerStatus: rawEicarProbe.rawStatus, scannerProbes: eicarProbes });
   setStage('list-existing-blobs');
   const before = await listBlobs();
