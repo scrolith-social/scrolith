@@ -1,0 +1,71 @@
+name: API Promotion Broker Offline Validation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/api-promotion-broker-validation.yml'
+      - 'security/api-promotion-broker/**'
+      - 'infra/api-promotion-broker*.bicep'
+      - 'infra/modules/api-promotion-broker-*.bicep'
+      - 'docs/adr/ADR-API-PROMOTION-001-REV2-OWNER-DECISION-RECORD.md'
+      - 'docs/approvals/API-PROMOTION-BROKER-DECISION-PACKAGES.md'
+      - 'docs/runbooks/API-PROMOTION-BROKER.md'
+      - 'docs/security/API-PROMOTION-BROKER-*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-promotion-broker-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  offline-validation:
+    name: Offline broker and IaC contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up pinned Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: security/api-promotion-broker/package-lock.json
+
+      - name: Install locked dependencies without lifecycle scripts
+        working-directory: security/api-promotion-broker
+        run: npm ci --ignore-scripts --registry=https://registry.npmjs.org
+
+      - name: Run syntax checks and offline acceptance tests
+        working-directory: security/api-promotion-broker
+        run: npm run check
+
+      - name: Audit locked dependencies
+        working-directory: security/api-promotion-broker
+        run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
+
+      - name: Install pinned Bicep compiler
+        run: |
+          az bicep install --version v0.49.2
+          az bicep version
+
+      - name: Compile broker IaC and assignment modules offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in \
+            infra/api-promotion-broker.bicep \
+            infra/api-promotion-broker-authorization.bicep \
+            infra/modules/api-promotion-broker-broker-rg-assignments.bicep \
+            infra/modules/api-promotion-broker-api-rg-assignments.bicep \
+            infra/modules/api-promotion-broker-acr-assignment.bicep; do
+            az bicep build --file "$file" --stdout > /dev/null
+          done
