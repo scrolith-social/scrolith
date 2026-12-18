@@ -47,10 +47,38 @@ const makeSupportedEicarPng = (placement) => {
   ]);
 };
 
+const makeSupportedEicarPdf = () => {
+  const stream = Buffer.from(`q\n0 0 1 1 re\nf\n%${EICAR_TEST_SIGNATURE}\nQ\n`, 'latin1');
+  const objects = [
+    Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'ascii'),
+    Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'ascii'),
+    Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Contents 4 0 R >>', 'ascii')
+  ];
+  let output = Buffer.from('%PDF-1.4\n', 'ascii');
+  const offsets = [0];
+  for (let index = 0; index < objects.length; index += 1) {
+    offsets.push(output.length);
+    output = Buffer.concat([output, Buffer.from(`${index + 1} 0 obj\n`, 'ascii'), objects[index], Buffer.from('\nendobj\n', 'ascii')]);
+  }
+  offsets.push(output.length);
+  output = Buffer.concat([
+    output,
+    Buffer.from(`4 0 obj\n<< /Length ${stream.length} >>\nstream\n`, 'ascii'),
+    stream,
+    Buffer.from('endstream\nendobj\n', 'ascii')
+  ]);
+  const xrefOffset = output.length;
+  const xrefRows = ['0000000000 65535 f ', ...offsets.slice(1).map((offset) => `${String(offset).padStart(10, '0')} 00000 n `)];
+  output = Buffer.concat([
+    output,
+    Buffer.from(`xref\n0 ${offsets.length}\n${xrefRows.join('\n')}\ntrailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii')
+  ]);
+  return output;
+};
+
 export function makeEicarUploadPayload(kind) {
   const diagnostics = {
-    jpeg: { bytes: Buffer.from([0xff, 0xd8, 0xff]), filename: 'synthetic-eicar.jpg', mimeType: 'image/jpeg' },
-    pdf: { bytes: Buffer.from('%PDF-1.4\n', 'ascii'), filename: 'synthetic-eicar.pdf', mimeType: 'application/pdf' }
+    jpeg: { bytes: Buffer.from([0xff, 0xd8, 0xff]), filename: 'synthetic-eicar.jpg', mimeType: 'image/jpeg' }
   };
   if (kind === 'png' || kind === 'png-pixels') {
     return {
@@ -58,6 +86,14 @@ export function makeEicarUploadPayload(kind) {
       filename: kind === 'png' ? 'synthetic-eicar.png' : 'synthetic-eicar-pixels.png',
       mimeType: 'image/png',
       buffer: makeSupportedEicarPng(kind === 'png-pixels' ? 'pixels' : 'metadata')
+    };
+  }
+  if (kind === 'pdf') {
+    return {
+      kind,
+      filename: 'synthetic-eicar.pdf',
+      mimeType: 'application/pdf',
+      buffer: makeSupportedEicarPdf()
     };
   }
   const diagnostic = diagnostics[kind];

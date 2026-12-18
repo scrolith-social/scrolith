@@ -136,6 +136,28 @@ const getAuditEvents = async (correlationId) => {
   `, [correlationId]);
   return result.rows;
 };
+const isStructurallyValidEicarPdf = (buffer) => {
+  const content = buffer.toString('latin1');
+  const startXrefMatch = content.match(/startxref\n(\d+)\n%%EOF\n$/);
+  if (!content.startsWith('%PDF-1.4\n') || !startXrefMatch || !content.includes(EICAR_TEST_SIGNATURE)) return false;
+  const xrefOffset = Number(startXrefMatch[1]);
+  if (!Number.isSafeInteger(xrefOffset) || content.slice(xrefOffset, xrefOffset + 4) !== 'xref') return false;
+  const xrefMatch = content.slice(xrefOffset).match(/^xref\n0 5\n([\s\S]*?)\ntrailer/);
+  if (!xrefMatch) return false;
+  const entries = xrefMatch[1].split('\n');
+  if (entries.length !== 5) return false;
+  for (let objectNumber = 1; objectNumber <= 4; objectNumber += 1) {
+    const objectOffset = Number(entries[objectNumber].slice(0, 10));
+    if (!Number.isSafeInteger(objectOffset) || content.slice(objectOffset, objectOffset + 7) !== `${objectNumber} 0 obj`) return false;
+  }
+  const streamMatch = content.match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n/);
+  if (!streamMatch) return false;
+  const streamStart = streamMatch.index + streamMatch[0].length;
+  const streamLength = Number(streamMatch[1]);
+  return Number.isSafeInteger(streamLength) &&
+    content.slice(streamStart, streamStart + streamLength).includes(EICAR_TEST_SIGNATURE) &&
+    content.slice(streamStart + streamLength, streamStart + streamLength + 9) === 'endstream';
+};
 const captureKycPageContext = async () => {
   const authMarker = page.getByTestId('scrolith-auth-state');
   const authState = await authMarker.getAttribute('data-auth-state').catch(() => null);
@@ -271,13 +293,15 @@ try {
   const supportedEicarPngMetadata = await Promise.all(supportedEicarPngs.map((candidate) => sharp(candidate.buffer).metadata()));
   record('supported_eicar_png_valid', supportedEicarPngMetadata.length === 2 && supportedEicarPngMetadata.every((metadata) =>
     metadata.format === 'png' && metadata.width > 0 && metadata.height === 1));
+  const supportedEicarPdf = eicarCandidates.find((candidate) => candidate.kind === 'pdf');
+  record('supported_eicar_pdf_valid', Boolean(supportedEicarPdf && isStructurallyValidEicarPdf(supportedEicarPdf.buffer)));
   const eicarProbes = { raw: rawEicarProbe.rawStatus };
   for (const candidate of eicarCandidates) {
     const result = await scanBufferWithClamAv(candidate.buffer);
     eicarProbes[candidate.kind] = result.rawStatus;
   }
-  const infectedSupportedPng = supportedEicarPngs.find((candidate) => eicarProbes[candidate.kind] === 'INFECTED');
-  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && Boolean(infectedSupportedPng),
+  const infectedSupportedPayload = [...supportedEicarPngs, supportedEicarPdf].find((candidate) => eicarProbes[candidate.kind] === 'INFECTED');
+  record('scanner_eicar_signature_detected', rawEicarProbe.infected && !rawEicarProbe.clean && !rawEicarProbe.unavailable && Boolean(infectedSupportedPayload),
     null, { scannerStatus: rawEicarProbe.rawStatus, scannerProbes: eicarProbes });
   setStage('list-existing-blobs');
   const before = await listBlobs();
@@ -328,7 +352,7 @@ try {
 
   setStage('eicar-upload');
   const infectedCorrelationId = randomUUID();
-  const infectedPayload = infectedSupportedPng;
+  const infectedPayload = infectedSupportedPayload;
   const infectedStateBefore = await getAccountKycState(syntheticUserId);
   const infectedBlobsBefore = await listBlobs();
   const infected = await page.evaluate(async ({ requestUrl, payload, requestId }) => {

@@ -61,18 +61,36 @@ test('supported PNG EICAR variants are structurally valid and preserve valid chu
   assert.ok(pixelChunks[1].data.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')), 'stored DEFLATE block retains the signature bytes in IDAT');
 });
 
-test('JPEG and PDF probes retain fixed diagnostic names, MIME types, and raw signatures', () => {
-  const expected = {
-    jpeg: ['synthetic-eicar.jpg', 'image/jpeg', Buffer.from([0xff, 0xd8, 0xff])],
-    pdf: ['synthetic-eicar.pdf', 'application/pdf', Buffer.from('%PDF-1.4\n', 'ascii')]
-  };
-  for (const [kind, [filename, mimeType, prefix]] of Object.entries(expected)) {
-    const payload = makeEicarUploadPayload(kind);
-    assert.equal(payload.kind, kind);
-    assert.equal(payload.filename, filename);
-    assert.equal(payload.mimeType, mimeType);
-    assert.deepEqual(payload.buffer.subarray(0, prefix.length), prefix);
-    assert.deepEqual(payload.buffer.subarray(prefix.length), Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
+test('supported PDF EICAR fixture has a valid cross-reference and content stream', () => {
+  const payload = makeEicarUploadPayload('pdf');
+  assert.equal(payload.filename, 'synthetic-eicar.pdf');
+  assert.equal(payload.mimeType, 'application/pdf');
+  assert.ok(payload.buffer.subarray(0, 8).equals(Buffer.from('%PDF-1.4', 'ascii')));
+  assert.ok(payload.buffer.subarray(-6).equals(Buffer.from('%%EOF\n', 'ascii')));
+  const startXref = Number(payload.buffer.toString('ascii').match(/startxref\n(\d+)\n%%EOF/)[1]);
+  assert.equal(payload.buffer.toString('ascii', startXref, startXref + 4), 'xref');
+  const xrefText = payload.buffer.toString('ascii', startXref);
+  const xrefRows = xrefText.match(/xref\n0 5\n([\s\S]*?)\ntrailer/)[1].split('\n');
+  assert.equal(xrefRows.length, 5);
+  for (let objectNumber = 1; objectNumber <= 4; objectNumber += 1) {
+    const offset = Number(xrefRows[objectNumber].slice(0, 10));
+    assert.equal(payload.buffer.toString('ascii', offset, offset + 7), `${objectNumber} 0 obj`);
   }
+  const streamStart = payload.buffer.indexOf(Buffer.from('stream\n', 'ascii')) + Buffer.byteLength('stream\n');
+  const streamLength = Number(payload.buffer.toString('ascii').match(/4 0 obj\n<< \/Length (\d+) >>\nstream\n/)[1]);
+  const stream = payload.buffer.subarray(streamStart, streamStart + streamLength);
+  assert.ok(stream.includes(Buffer.from(EICAR_TEST_SIGNATURE, 'latin1')));
+  assert.equal(payload.buffer.toString('ascii', streamStart + streamLength, streamStart + streamLength + 9), 'endstream');
+});
+
+test('JPEG diagnostic probe retains its fixed name, MIME type, and raw signature', () => {
+  const expected = ['synthetic-eicar.jpg', 'image/jpeg', Buffer.from([0xff, 0xd8, 0xff])];
+  const [filename, mimeType, prefix] = expected;
+  const payload = makeEicarUploadPayload('jpeg');
+  assert.equal(payload.kind, 'jpeg');
+  assert.equal(payload.filename, filename);
+  assert.equal(payload.mimeType, mimeType);
+  assert.deepEqual(payload.buffer.subarray(0, prefix.length), prefix);
+  assert.deepEqual(payload.buffer.subarray(prefix.length), Buffer.from(EICAR_TEST_SIGNATURE, 'latin1'));
   assert.throws(() => makeEicarUploadPayload('unknown'), /Unsupported synthetic EICAR payload kind/);
 });

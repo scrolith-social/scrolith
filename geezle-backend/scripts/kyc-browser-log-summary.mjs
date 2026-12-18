@@ -32,6 +32,7 @@ const acceptanceChecks = new Set([
   'follow_onboarding_completed', 'signup_session_authenticated',
   'scanner_eicar_signature_detected',
   'supported_eicar_png_valid',
+  'supported_eicar_pdf_valid',
   'duplicate_retry_replayed', 'duplicate_not_retained_twice',
   'second_account_cannot_see_first_document', 'eicar_rejected',
   'infected_audit_events_persisted', 'infected_no_document_or_submission',

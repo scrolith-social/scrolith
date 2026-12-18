@@ -69,6 +69,7 @@ test('acceptance failures expose only allowlisted check names, categories, and s
   assert.equal(isKnownAcceptanceCheck('signup_session_authenticated'), true);
   assert.equal(isKnownAcceptanceCheck('scanner_eicar_signature_detected'), true);
   assert.equal(isKnownAcceptanceCheck('supported_eicar_png_valid'), true);
+  assert.equal(isKnownAcceptanceCheck('supported_eicar_pdf_valid'), true);
   assert.equal(isKnownAcceptanceCheck('infected_audit_events_persisted'), true);
   assert.equal(isKnownAcceptanceCheck('infected_no_document_or_submission'), true);
   assert.equal(isKnownAcceptanceCheck('infected_no_blob_retained'), true);

@@ -45,11 +45,13 @@ test('acceptance retains only a redacted summary artifact on success and failure
   assert.match(harness, /const eicarCandidates = \['png', 'png-pixels', 'jpeg', 'pdf'\]\.map\(makeEicarUploadPayload\)/);
   assert.match(harness, /supportedEicarPngs\.map\(\(candidate\) => sharp\(candidate\.buffer\)\.metadata\(\)\)/);
   assert.match(harness, /record\('supported_eicar_png_valid', supportedEicarPngMetadata\.length === 2/);
+  assert.match(harness, /record\('supported_eicar_pdf_valid', Boolean\(supportedEicarPdf && isStructurallyValidEicarPdf\(supportedEicarPdf\.buffer\)\)\)/);
+  assert.match(harness, /supportedEicarPngs, supportedEicarPdf/);
   assert.match(harness, /scanBufferWithClamAv\(Buffer\.from\(EICAR_TEST_SIGNATURE, 'latin1'\)\)/);
   assert.match(harness, /scanBufferWithClamAv\(candidate\.buffer\)/);
   assert.match(harness, /eicarProbes\[candidate\.kind\] === 'INFECTED'/);
   assert.match(harness, /KYC_ACCEPTANCE_SCANNER_PROBE=/);
-  assert.match(harness, /const infectedPayload = infectedSupportedPng/);
+  assert.match(harness, /const infectedPayload = infectedSupportedPayload/);
   assert.match(harness, /form\.append\('file', new File\(\[Uint8Array\.from\(payload\.bytes\)\], payload\.filename, \{ type: payload\.mimeType \}\)\)/);
   assert.match(harness, /Authorization: `Bearer \$\{token\}`/);
   assert.match(harness, /'x-request-id': requestId/);
